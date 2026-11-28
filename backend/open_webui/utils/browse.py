@@ -29,6 +29,7 @@ MAX_USER_PAIRING = 2
 MAX_WS_MESSAGE = 64 * 1024 * 1024
 MAX_HANDOFF_SECONDS = 600
 HANDOFF_TOOLS = {'handoff', 'demonstrate'}
+NAVIGATE_NEW_TAB_OPTIONS = {'group', 'allowedOrigins', 'readOnly', 'keepVisible', 'browser'}
 BROWSE_TOOLS = {
     'status', 'tabs', 'navigate', 'snapshot', 'screenshot', 'screenshot_diff', 'console', 'network',
     'click', 'fill', 'type', 'press', 'select', 'hover', 'drag', 'scroll', 'wait_for', 'dialog',
@@ -222,8 +223,10 @@ class BrowseManager:
             return None
         return binding
 
-    async def json_request(self, binding, method, path, *, timeout=5, **kwargs):
-        headers = {'Authorization': f'Bearer {binding.relay_token}'} if binding.relay_token else {}
+    async def json_request(self, binding, method, path, *, timeout=5, headers=None, **kwargs):
+        headers = dict(headers or {})
+        if binding.relay_token:
+            headers['Authorization'] = f'Bearer {binding.relay_token}'
         async with self.session.request(
             method,
             f'{binding.url}{path}',
@@ -395,7 +398,16 @@ class BrowseManager:
     async def tool_call(self, user_id, session_id, binding_id, name, default_tab, properties, arguments):
         binding, current = await self.ready(user_id, session_id, binding_id)
         args = {key: value for key, value in arguments.items() if key in properties}
-        if name != 'tabs' and default_tab is not None and 'tab' in properties and args.get('tab') is None:
+        has_new_tab_options = name == 'navigate' and any(
+            args.get(key) is not None for key in NAVIGATE_NEW_TAB_OPTIONS
+        )
+        if (
+            not has_new_tab_options
+            and name != 'tabs'
+            and default_tab is not None
+            and 'tab' in properties
+            and args.get('tab') is None
+        ):
             args['tab'] = default_tab
         timeout = 180
         if name in HANDOFF_TOOLS:
@@ -435,7 +447,9 @@ class BrowseManager:
     async def tools(self, user_id, session_id, binding_id, default_tab):
         binding, current = await self.ready(user_id, session_id, binding_id)
         try:
-            specs = await self.json_request(binding, 'GET', '/tools')
+            specs = await self.json_request(
+                binding, 'GET', '/tools', headers={'OpenCode-Browser-Client': 'open-webui'}
+            )
         except (aiohttp.ClientError, TimeoutError) as exc:
             raise HTTPException(503, 'Browse tools are unavailable') from exc
         if not self.socket_live(binding, current):
