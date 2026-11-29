@@ -116,6 +116,7 @@ export type TerminalFeatures = {
 	git?: boolean;
 	events?: boolean;
 	workspace_isolation?: boolean;
+	atomic_upload_rename?: boolean;
 };
 
 // Missing flags mean unsupported; never probe a new endpoint on an older server.
@@ -221,6 +222,8 @@ export type TerminalTarget = {
 	baseUrl: string;
 	key: string;
 	system: boolean;
+	scope?: TerminalServer['scope'];
+	features?: TerminalFeatures;
 	/** userId names another person's instance; only someone who manages the terminal may reach it. */
 	context: { userId?: string | null; chatId: string | null; modelId: string | null };
 };
@@ -248,6 +251,8 @@ export const resolveTerminalTarget = (
 		if (server.scope === 'model' && !context.modelId) return null;
 		return {
 			selector,
+			scope: server.contexts?.chat?.context_id === 'chat_id' ? 'chat' : server.scope,
+			features: server.features,
 			baseUrl: `${WEBUI_API_BASE_URL}/terminals/${encodeURIComponent(selector)}`,
 			context: {
 				userId: context.userId ?? null,
@@ -631,8 +636,70 @@ export const uploadToTerminal = async (
 	return res;
 };
 
-// ponytail: serialize new uploads in this page; cross-client races need server-side protection.
-let newFileUploadQueue: Promise<void> = Promise.resolve();
+const legacyUploadQueues = new Map<string, Promise<void>>();
+const uploadFeatureCache = new Map<string, { enabled: boolean; expires: number }>();
+const uploadTargetKey = (target: TerminalTarget) => [
+	target.baseUrl.replace(/\/$/, ''),
+	target.key.trim(),
+	target.context.userId ?? null,
+	target.context.modelId ?? null
+];
+
+const supportsAtomicUpload = async (target: TerminalTarget, signal: AbortSignal) => {
+	if (typeof target.features?.atomic_upload_rename === 'boolean')
+		return target.features.atomic_upload_rename;
+	const key = JSON.stringify([...uploadTargetKey(target), target.context.chatId]);
+	const cached = uploadFeatureCache.get(key);
+	if (cached && cached.expires > Date.now()) return cached.enabled;
+	let enabled: boolean;
+	try {
+		const config = await terminalRequest<{ features?: TerminalFeatures }>(target, '/api/config', { signal });
+		enabled = config?.features?.atomic_upload_rename === true;
+	} catch (error) {
+		signal.throwIfAborted();
+		if (!(error instanceof TerminalRequestError) || ![404, 405].includes(error.status)) throw error;
+		enabled = false;
+	}
+	if (uploadFeatureCache.size >= 64) {
+		const oldest = uploadFeatureCache.keys().next().value;
+		if (oldest !== undefined) uploadFeatureCache.delete(oldest);
+	}
+	uploadFeatureCache.set(key, { enabled, expires: Date.now() + 60000 });
+	return enabled;
+};
+
+const queueLegacyUpload = <T>(target: TerminalTarget, directory: string, run: () => Promise<T>) => {
+	const normalized = directory.replace(/\/{2,}/g, '/').replace(/\/$/, '') || '/';
+	const absolute = normalized.startsWith('/') || /^[A-Za-z]:[\\/]/.test(normalized);
+	const chat = target.scope === 'chat' || !absolute ? target.context.chatId : null;
+	const key = JSON.stringify([...uploadTargetKey(target), chat, normalized]);
+	const result = (legacyUploadQueues.get(key) ?? Promise.resolve()).then(run);
+	const pending = result.then(() => undefined, () => undefined);
+	legacyUploadQueues.set(key, pending);
+	void pending.then(() => {
+		if (legacyUploadQueues.get(key) === pending) legacyUploadQueues.delete(key);
+	});
+	return result;
+};
+
+const withUploadTimeout = async <T>(signal: AbortSignal | undefined, run: (signal: AbortSignal) => Promise<T>) => {
+	signal?.throwIfAborted();
+	const controller = new AbortController();
+	const cancel = () => controller.abort();
+	signal?.addEventListener('abort', cancel, { once: true });
+	const timeout = setTimeout(() => controller.abort(new TerminalRequestError('文件上传超时（120 秒），请重试。', 408)), 120000);
+	try {
+		const result = await run(controller.signal);
+		controller.signal.throwIfAborted();
+		return result;
+	} catch (cause) {
+		controller.signal.throwIfAborted();
+		throw cause;
+	} finally {
+		clearTimeout(timeout);
+		signal?.removeEventListener('abort', cancel);
+	}
+};
 
 export const uploadNewFileToTerminal = async (
 	target: TerminalTarget,
@@ -640,18 +707,32 @@ export const uploadNewFileToTerminal = async (
 	file: File,
 	signal?: AbortSignal
 ): Promise<{ path: string; size: number } | null> => {
-	const upload = newFileUploadQueue.then(async () => {
-		signal?.throwIfAborted();
-		const controller = new AbortController();
-		const cancel = () => controller.abort();
-		signal?.addEventListener('abort', cancel, { once: true });
-		let timedOut = false;
-		const timeout = setTimeout(() => { timedOut = true; controller.abort(); }, 120000);
-		try {
-			const listing = await listFiles(target, directory, controller.signal);
-			controller.signal.throwIfAborted();
-			if (!listing) return null;
-
+	const scopedTarget = {
+		...target,
+		baseUrl: target.baseUrl.replace(/\/$/, ''),
+		key: target.key,
+		context: { ...target.context }
+	};
+	const atomic = await withUploadTimeout(signal, (signal) => supportsAtomicUpload(scopedTarget, signal));
+	if (atomic) {
+		return withUploadTimeout(signal, async (signal) => {
+			const body = new FormData();
+			body.append('file', file);
+			const result = await terminalRequest<{ path: string; size: number }>(
+				scopedTarget,
+				`/files/upload/new?directory=${encodeURIComponent(directory)}`,
+				{ method: 'POST', body, signal }
+			);
+			if (typeof result?.path !== 'string' || !result.path)
+				throw new TerminalRequestError('Terminal 未返回上传文件的路径', 502);
+			return result;
+		});
+	}
+	return queueLegacyUpload(scopedTarget, directory, () =>
+		withUploadTimeout(signal, async (signal) => {
+			const listing = await listFiles(scopedTarget, directory, signal);
+			signal.throwIfAborted();
+			if (!Array.isArray(listing?.entries)) return null;
 			const names = new Set(listing.entries.map((entry) => entry.name));
 			const extensionIndex = file.name.startsWith('.') ? -1 : file.name.lastIndexOf('.');
 			const stem = extensionIndex > 0 ? file.name.slice(0, extensionIndex) : file.name;
@@ -660,22 +741,9 @@ export const uploadNewFileToTerminal = async (
 			for (let suffix = 1; names.has(name); suffix++) name = `${stem} (${suffix})${extension}`;
 			const uploadFile = name === file.name
 				? file : new File([file], name, { type: file.type, lastModified: file.lastModified });
-			const result = await uploadToTerminal(target, directory, uploadFile, controller.signal);
-			controller.signal.throwIfAborted();
-			return result;
-		} catch (cause) {
-			if (timedOut) throw new TerminalRequestError('文件上传超时（120 秒），请重试。', 408);
-			throw cause;
-		} finally {
-			clearTimeout(timeout);
-			signal?.removeEventListener('abort', cancel);
-		}
-	});
-	newFileUploadQueue = upload.then(
-		() => undefined,
-		() => undefined
+			return uploadToTerminal(scopedTarget, directory, uploadFile, signal);
+		})
 	);
-	return upload;
 };
 
 export const createDirectory = async (

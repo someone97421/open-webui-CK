@@ -5728,13 +5728,11 @@
 			await tick();
 			if (history !== _history || signal.aborted) return '';
 
-			if (!embedded || tabbed) await refreshChatList(localStorage.token);
-			if (history !== _history || signal.aborted) return '';
-
 			if (selectedFolderId) {
-				await refreshFolderChatLists(selectedFolderId, chat);
+				void refreshFolderChatLists(selectedFolderId, createdChat).catch((error) => console.warn('更新项目会话列表失败', error));
+			} else if (!embedded || tabbed) {
+				void refreshChatList(token).catch((error) => console.warn('更新会话列表失败', error));
 			}
-			if (history !== _history || signal.aborted) return '';
 
 			if ($chatId === _chatId && $selectedFolder?.id === selectedFolderId) selectedFolder.set(null);
 		} else {

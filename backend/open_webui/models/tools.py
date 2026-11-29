@@ -4,6 +4,8 @@ from __future__ import annotations
 
 import logging
 import time
+from copy import deepcopy
+from typing import Awaitable, Callable
 
 from fastapi import HTTPException
 
@@ -353,23 +355,30 @@ class ToolsTable:
         except Exception:
             return None
 
+    def get_user_valves_reader(
+        self, user_id: str, db: AsyncSession | None = None
+    ) -> Callable[[str], Awaitable[dict | None]]:
+        """Reuse one user's settings snapshot while reading individual tools' valves."""
+        user_settings = None
+
+        async def read(tool_id: str) -> dict | None:
+            nonlocal user_settings
+            try:
+                if user_settings is None:
+                    user = await Users.get_user_by_id(user_id, db=db)
+                    user_settings = user.settings.model_dump() if user.settings else {}
+                valves = user_settings.get('tools', {}).get('valves', {})
+                return decrypt_valves(deepcopy(valves.get(tool_id)))
+            except Exception as e:
+                log.exception(f'Error getting user values by id {tool_id} and user_id {user_id}: {e}')
+                return None
+
+        return read
+
     async def get_user_valves_by_id_and_user_id(
         self, id: str, user_id: str, db: AsyncSession | None = None
     ) -> dict | None:
-        try:
-            user = await Users.get_user_by_id(user_id, db=db)
-            user_settings = user.settings.model_dump() if user.settings else {}
-
-            # Check if user has "tools" and "valves" settings
-            if 'tools' not in user_settings:
-                user_settings['tools'] = {}
-            if 'valves' not in user_settings['tools']:
-                user_settings['tools']['valves'] = {}
-
-            return decrypt_valves(user_settings['tools']['valves'].get(id))
-        except Exception as e:
-            log.exception(f'Error getting user values by id {id} and user_id {user_id}: {e}')
-            return None
+        return await self.get_user_valves_reader(user_id, db=db)(id)
 
     async def update_user_valves_by_id_and_user_id(
         self, id: str, user_id: str, valves: dict, db: AsyncSession | None = None

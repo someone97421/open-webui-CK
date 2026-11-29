@@ -396,11 +396,13 @@ class ChannelTable:
                 for channel in channels
             ]
 
-    async def get_channels_by_user_id(self, user_id: str, db: Optional[AsyncSession] = None) -> list[ChannelModel]:
+    async def get_channels_by_user_id(
+        self, user_id: str, db: Optional[AsyncSession] = None, *, user_group_ids: list[str] | None = None
+    ) -> list[ChannelModel]:
         async with get_async_db_context(db) as db:
-            user_group_ids = [
-                group.id for group in await Groups.get_groups_by_member_id(user_id, db=db, include_inherited=True)
-            ]
+            if user_group_ids is None:
+                groups = await Groups.get_groups_by_member_id(user_id, db=db, include_inherited=True)
+                user_group_ids = [group.id for group in groups]
 
             result = await db.execute(
                 select(Channel)

@@ -896,8 +896,11 @@ async def list_skill_packages(
     chat_id: str | None = None, query: str | None = None,
     user=Depends(get_verified_user), db: AsyncSession = Depends(get_async_session),
 ):
-    skills = await Skills.get_skills(user_id=None if user.role == 'admin' and BYPASS_ADMIN_ACCESS_CONTROL else user.id, db=db)
-    items = [await workspace_item(skill, user, db) for skill in skills]
+    bypass_admin = user.role == 'admin' and BYPASS_ADMIN_ACCESS_CONTROL
+    skills = await Skills.get_skills(user_id=None if bypass_admin else user.id, db=db)
+    shared_ids = [] if bypass_admin else [skill.id for skill in skills if skill.user_id != user.id]
+    writable_ids = await AccessGrants.get_accessible_resource_ids(user.id, 'skill', shared_ids, 'write', db=db)
+    items = [await workspace_item(skill, user, db, writable_ids=writable_ids) for skill in skills]
     statuses = []
     if terminal_id or project_id:
         try:

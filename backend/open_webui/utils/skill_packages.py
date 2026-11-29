@@ -96,11 +96,13 @@ def terminal_item(item, terminal_id, *, expected_scope=None, expected_scope_id=N
     }
 
 
-async def workspace_item(skill, user, db=None, *, detail=False, version_id=None):
+async def workspace_item(skill, user, db=None, *, detail=False, version_id=None, writable_ids: set[str] | None = None):
     from open_webui.models.skills import get_skill_snapshot
     writable = (
         (user.role == 'admin' and BYPASS_ADMIN_ACCESS_CONTROL) or user.id == skill.user_id
-        or await AccessGrants.has_access(user_id=user.id, resource_type='skill', resource_id=skill.id, permission='write', db=db)
+        or (skill.id in writable_ids if writable_ids is not None else await AccessGrants.has_access(
+            user_id=user.id, resource_type='skill', resource_id=skill.id, permission='write', db=db
+        ))
     )
     result = {
         **skill.model_dump(exclude={'content', 'data'}), 'source': 'workspace', 'scope': 'workspace',

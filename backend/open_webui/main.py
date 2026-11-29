@@ -1090,6 +1090,13 @@ async def chat_completion(
 
     model_id = form_data.get('model', None)
     request.state.model_id = model_id
+    entry_model_infos = {}
+
+    async def get_entry_model_info(id):
+        if id not in entry_model_infos:
+            entry_model_infos[id] = await Models.get_model_by_id(id)
+        return entry_model_infos[id]
+
     tasks = form_data.pop('background_tasks', None)
     browser_binding_id = form_data.pop('browser_binding_id', None)
     browser_tab_id = form_data.pop('browser_tab_id', None)
@@ -1113,7 +1120,7 @@ async def chat_completion(
             raise Exception('Model not found')
 
         model = request.app.state.MODELS[model_id]
-        model_info = await Models.get_model_by_id(model_id)
+        model_info = await get_entry_model_info(model_id)
         missing_base_model = bool(
             model_info and model_info.base_model_id and model_info.base_model_id not in request.app.state.MODELS
         )
@@ -1138,9 +1145,11 @@ async def chat_completion(
                     if fallback_model is not None
                     else model_info
                 )
-                await check_model_access(user, model, model_info=access_model_info)
+                await check_model_access(
+                    user, model, model_info=access_model_info, get_model_info=get_entry_model_info
+                )
                 if fallback_model is not None:
-                    await check_model_access(user, fallback_model)
+                    await check_model_access(user, fallback_model, get_model_info=get_entry_model_info)
             except Exception as e:
                 raise e
 
@@ -1219,7 +1228,7 @@ async def chat_completion(
         user_message = form_data.pop('user_message', None) or form_data.pop('parent_message', None)
         chat_id = form_data.pop('chat_id', None) or ''
         chat_variables = form_data.pop('chat_variables', None)
-        existing_chat = await Chats.get_chat_by_id(chat_id) if is_saved_chat_id(chat_id) else None
+        existing_chat = await Chats.get_chat_completion_state(chat_id) if is_saved_chat_id(chat_id) else None
         if existing_chat and existing_chat.user_id != user.id:
             chat_variables = {}
         elif chat_variables is None:
@@ -1520,8 +1529,8 @@ async def chat_completion(
 
                         asyncio.create_task(run_initial_title_generation())
                 else:
-                    chat = await Chats.get_accessible_chat_by_id(chat_id, user, permission='write', chat=existing_chat)
-                    if not chat:
+                    chat = existing_chat or await Chats.get_chat_completion_state(chat_id)
+                    if not chat or not await Chats.has_chat_access(chat_id, user, permission='write', chat=chat):
                         raise HTTPException(status_code=404, detail=ERROR_MESSAGES.NOT_FOUND)
 
                     user_message = metadata.get('user_message') or {}
@@ -1574,7 +1583,7 @@ async def chat_completion(
                         if metadata.get('files') is not None:
                             chat_fields['files'] = metadata['files']
                         # Rewriting the stored chat is slow on long chats; skip it when nothing changed.
-                        if any((chat.chat or {}).get(key) != value for key, value in chat_fields.items()):
+                        if any(getattr(chat, key) != value for key, value in chat_fields.items()):
                             await Chats.update_chat_by_id(chat_id, chat_fields, touch=False)
                         if chat_variables != chat.variables:
                             await Chats.update_chat_variables_by_id(chat_id, chat_variables)
@@ -1621,8 +1630,11 @@ async def chat_completion(
                             response_meta.pop('response_ended_at', None)
                             message['meta'] = response_meta
                             message['done'] = False
+                target_id = form_data['model']
                 target = (
-                    model_info if form_data['model'] == model_id else await Models.get_model_by_id(form_data['model'])
+                    entry_model_infos[target_id]
+                    if target_id in entry_model_infos
+                    else await Models.get_model_by_id(target_id)
                 )
                 controls = target.params.model_dump().get('model_controls', {}) if target else {}
                 form_data['params'] = apply_model_controls(
@@ -1641,9 +1653,17 @@ async def chat_completion(
                     return {'status': True, 'chat_id': metadata.get('chat_id'), 'paused': True}
 
                 retry_budget = RetryBudget()
-                response = await request_with_retry(
-                    lambda: chat_completion_handler(request, form_data, user), retry_budget, 'Chat completion request'
-                )
+
+                def generate_attempt():
+                    # Keep model configuration local to the matching first dispatch. Retries reload it.
+                    model_infos = (
+                        {target_id: target}
+                        if retry_budget.attempt == 1 and target is not None and target_id == form_data['model']
+                        else None
+                    )
+                    return chat_completion_handler(request, form_data, user, model_infos=model_infos)
+
+                response = await request_with_retry(generate_attempt, retry_budget, 'Chat completion request')
 
                 if isinstance(response, Response) and response.status_code >= 400:
                     error_detail = get_response_error_detail(response)

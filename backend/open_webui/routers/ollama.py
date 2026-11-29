@@ -1132,6 +1132,10 @@ async def generate_chat_completion(
     user=Depends(get_verified_user),  # noqa: B008
 ):
     """Forward a chat completion request to an Ollama backend."""
+    return await generate_chat_completion_with_lookup(request, form_data, user, Models.get_model_by_id, url_idx=url_idx)
+
+
+async def generate_chat_completion_with_lookup(request, form_data, user, get_model_info, *, url_idx=None):
     if not await Config.get('ollama.enable'):
         raise HTTPException(status_code=503, detail=ERROR_MESSAGES.OLLAMA_API_DISABLED)
 
@@ -1161,7 +1165,7 @@ async def generate_chat_completion(
     model_id = payload['model']
     if not hasattr(request.state, 'model_id'):
         request.state.model_id = model_id
-    model_info = await Models.get_model_by_id(model_id)
+    model_info = await get_model_info(model_id)
 
     if model_info is not None:
         if model_info.base_model_id:

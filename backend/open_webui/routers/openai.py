@@ -1540,6 +1540,10 @@ async def generate_chat_completion(
     form_data: dict,
     user=Depends(get_verified_user),
 ):
+    return await generate_chat_completion_with_lookup(request, form_data, user, Models.get_model_by_id)
+
+
+async def generate_chat_completion_with_lookup(request, form_data, user, get_model_info):
     if not await Config.get('openai.enable'):
         raise HTTPException(status_code=503, detail='OpenAI API is disabled')
 
@@ -1563,7 +1567,7 @@ async def generate_chat_completion(
     # keep the model the client asked for when reached from /api/chat/completions
     if not hasattr(request.state, 'model_id'):
         request.state.model_id = model_id
-    model_info = await Models.get_model_by_id(model_id)
+    model_info = await get_model_info(model_id)
     # The user's own connection, reached through their Tether. Only they can resolve it.
     tether_model = None if model_info else await get_tether_model(request, user, model_id)
 

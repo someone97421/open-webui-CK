@@ -6,10 +6,15 @@ markup, and repetition checks. Callers own execution, history, and persistence.
 
 import ast
 import copy
+import inspect
 import json
 import math
 import re
 from uuid import uuid4
+
+from jsonschema import Draft202012Validator
+from referencing import Registry
+from referencing.exceptions import Unresolvable
 
 FINAL_ANSWER_PROMPT = (
     'Tool use has stopped for this response. Use the results already available to answer the user. '
@@ -200,11 +205,14 @@ def _coerce(value, schema, depth=0):
 
 
 def normalize_arguments(raw, schema=None):
-    params = parse_arguments(raw)
+    return _normalize_parsed_arguments(parse_arguments(raw), schema)
+
+
+def _normalize_parsed_arguments(params, schema):
     if schema is not None:
         # Provider schemas strip nullability; use them for coercion, leaving validation to the tool.
         params = _coerce(params, schema)
-    _check_json_value(params)
+        _check_json_value(params)
     return params
 
 
@@ -305,8 +313,73 @@ def tool_repetition_error(call, previous_calls):
     return None
 
 
-def prepare_tool_call(call, schema=None, *, display_labels=False, approval_review=False):
-    """Normalize a call before approval; return an actionable error for the model."""
+def select_tool_call_params(params, tool):
+    """Keep legacy declared arguments and admit extras only with a schema and a compatible transport."""
+    tool_type = tool.get('type')
+    if tool_type == 'mcp':
+        return params
+    schema = tool.get('spec', {}).get('parameters') or {}
+    properties = schema.get('properties', {})
+    selected = {key: value for key, value in params.items() if key in properties and not key.startswith('__')}
+    extras = {key: value for key, value in params.items() if key not in properties and not key.startswith('__')}
+    additional = schema.get('additionalProperties')
+    pattern_properties = schema.get('patternProperties') or {}
+    allows_additional = additional is True or isinstance(additional, dict)
+    if not extras or (not allows_additional and not pattern_properties):
+        return selected
+    if schema.get('type', 'object') != 'object' or any(
+        key in schema for key in ('$ref', 'allOf', 'anyOf', 'oneOf', 'if', 'not')
+    ):
+        return selected
+
+    if tool_type in {None, '', 'builtin'}:
+        function = tool.get('callable')
+        try:
+            signature = inspect.signature(function)
+        except (TypeError, ValueError):
+            return selected
+        if not any(param.kind == inspect.Parameter.VAR_KEYWORD for param in signature.parameters.values()):
+            return selected
+        extras = {
+            key: value
+            for key, value in extras.items()
+            if key not in signature.parameters or signature.parameters[key].kind == inspect.Parameter.VAR_KEYWORD
+        }
+    elif tool_type not in {'external', 'terminal'}:
+        return selected
+
+    validator = Draft202012Validator(schema, registry=Registry())
+    for key, value in extras.items():
+        try:
+            patterns = [subschema for pattern, subschema in pattern_properties.items() if re.search(pattern, key)]
+            if not patterns and not allows_additional:
+                continue
+            value_schemas = patterns or [additional]
+            if next(validator.descend(key, schema.get('propertyNames', True)), None) is not None:
+                raise ValueError(f'Tool argument name {key!r} does not match the schema.')
+            if len(value_schemas) == 1 and next(validator.descend(value, value_schemas[0]), None) is not None:
+                value = _coerce(value, value_schemas[0])
+            if any(next(validator.descend(value, subschema), None) is not None for subschema in value_schemas):
+                raise ValueError(f'Tool argument {key!r} does not match the schema.')
+        except Unresolvable as exc:
+            raise ValueError(f'Tool argument {key!r} has an unresolved schema reference.') from exc
+        except re.error as exc:
+            raise ValueError('Tool argument schema has an invalid pattern.') from exc
+        selected[key] = value
+    _check_json_value(selected)
+    return selected
+
+
+def record_tool_call_params(call, params):
+    original_arguments = call.get('arguments', '{}')
+    normalized = json.dumps(params, ensure_ascii=False)
+    if normalized != original_arguments:
+        call.setdefault('original_arguments', original_arguments)
+    call['arguments'] = normalized
+
+
+def prepare_tool_call_params(call, schema=None, *, display_labels=False, approval_review=False):
+    """Return execution parameters and any preparation error while recording the call for replay."""
     original_arguments = call.get('arguments', '{}')
     try:
         arguments = dict(parse_arguments(original_arguments))
@@ -322,14 +395,16 @@ def prepare_tool_call(call, schema=None, *, display_labels=False, approval_revie
             approval = arguments.pop('__approval__')
             valid = isinstance(approval, dict) and set(approval) == {'required'} and type(approval['required']) is bool
             call['permission_review'] = {'engine': '', 'required': approval['required'] if valid else True}
-        arguments = normalize_arguments(arguments, schema)
+        arguments = _normalize_parsed_arguments(arguments, schema)
     except ValueError as exc:
-        return f'Error: {exc} Correct the arguments before retrying.'
-    normalized = json.dumps(arguments, ensure_ascii=False)
-    if normalized != original_arguments:
-        call.setdefault('original_arguments', original_arguments)
-    call['arguments'] = normalized
-    return None
+        return {}, f'Error: {exc} Correct the arguments before retrying.'
+    record_tool_call_params(call, arguments)
+    return arguments, None
+
+
+def prepare_tool_call(call, schema=None, *, display_labels=False, approval_review=False):
+    _, error = prepare_tool_call_params(call, schema, display_labels=display_labels, approval_review=approval_review)
+    return error
 
 
 def final_answer_payload(payload):

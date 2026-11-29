@@ -1,4 +1,5 @@
 import logging
+from collections.abc import Sequence
 from copy import deepcopy
 from typing import Any
 
@@ -8,7 +9,7 @@ from open_webui.models.access_grants import (
     normalize_access_grants,
     strip_anyone_access_grants,
 )
-from open_webui.models.groups import Groups
+from open_webui.models.groups import GroupModel, Groups
 from open_webui.models.users import UserModel
 from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -72,12 +73,15 @@ async def has_permission(
     permission_key: str,
     default_permissions: dict[str, Any] = {},
     db: AsyncSession | None = None,
+    *,
+    user_groups: Sequence[GroupModel] | None = None,
 ) -> bool:
     """
     Check if a user has a specific permission by checking the group permissions
     and fall back to default permissions if not found in any group.
 
     Permission keys can be hierarchical and separated by dots ('.').
+    Pass inherited user_groups to reuse a membership snapshot, including an empty one.
     """
 
     def get_permission(permissions: dict[str, Any], keys: list[str]) -> bool:
@@ -91,8 +95,8 @@ async def has_permission(
 
     permission_hierarchy = permission_key.split('.')
 
-    # Retrieve user group permissions
-    user_groups = await Groups.get_groups_by_member_id(user_id, db=db, include_inherited=True)
+    if user_groups is None:
+        user_groups = await Groups.get_groups_by_member_id(user_id, db=db, include_inherited=True)
 
     for group in user_groups:
         if get_permission(group.permissions or {}, permission_hierarchy):

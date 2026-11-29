@@ -1,6 +1,40 @@
 import type { ListeningPort, TerminalTarget } from './index';
 import { openTerminalSocket } from './socket';
 
+export function coalesceFileRefresh(refresh: (signal: AbortSignal) => Promise<void>) {
+	const controller = new AbortController();
+	let timer: ReturnType<typeof setTimeout> | undefined;
+	let pending = false;
+	let running = false;
+	const schedule = () => {
+		if (controller.signal.aborted || !pending || running || timer !== undefined) return;
+		timer = setTimeout(async () => {
+			timer = undefined;
+			if (controller.signal.aborted) return;
+			pending = false;
+			running = true;
+			try {
+				await refresh(controller.signal);
+			} catch (error) {
+				if (!controller.signal.aborted) console.error('Terminal file refresh failed:', error);
+			} finally {
+				running = false;
+				schedule();
+			}
+		}, 100);
+	};
+	return {
+		request: () => {
+			pending = true;
+			schedule();
+		},
+		stop: () => {
+			controller.abort();
+			clearTimeout(timer);
+		}
+	};
+}
+
 function watchTerminalEvents(
 	target: TerminalTarget,
 	subscription: { path?: string; ports?: boolean },

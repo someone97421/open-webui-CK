@@ -152,7 +152,9 @@ async def get_function_models(request):
     return pipe_models
 
 
-async def generate_function_chat_completion(request, form_data, user, models: dict | None = None):
+async def generate_function_chat_completion(
+    request, form_data, user, models: dict | None = None, *, get_model_info=None
+):
     if models is None:
         models = {}
 
@@ -222,7 +224,7 @@ async def generate_function_chat_completion(request, form_data, user, models: di
     form_data = {**form_data}
 
     model_id = form_data.get('model')
-    model_info = await Models.get_model_by_id(model_id)
+    model_info = await (get_model_info or Models.get_model_by_id)(model_id)
 
     metadata = form_data.pop('metadata', {})
 

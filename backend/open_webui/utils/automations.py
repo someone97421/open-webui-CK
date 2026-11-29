@@ -99,9 +99,10 @@ async def scheduler_worker_loop(app) -> None:
                 continue
             # Jitter to spread automation/calendar load across instances; timers keep a tight poll.
             next_scheduler_poll = now + SCHEDULER_POLL_INTERVAL + random.uniform(0, 2)
+            scheduler_config = await Config.get_many('automations.enable', 'calendar.enable')
 
             # Automations
-            if await Config.get('automations.enable'):
+            if scheduler_config.get('automations.enable'):
                 try:
                     async with get_async_db() as db:
                         batch = await Automations.claim_due(int(time.time_ns()), limit=10, db=db)
@@ -113,7 +114,7 @@ async def scheduler_worker_loop(app) -> None:
                     log.exception('Scheduler: automation error')
 
             # Calendar alerts
-            if await Config.get('calendar.enable'):
+            if scheduler_config.get('calendar.enable'):
                 try:
                     await _check_calendar_alerts(app)
                 except Exception:
@@ -176,24 +177,24 @@ async def _resolve_model_defaults(app, model_id: str) -> dict:
         return defaults
 
     capabilities = meta.get('capabilities') or {}
-    features = {}
 
     # code_interpreter is excluded: it requires the frontend event emitter
     # and does not work in headless backend execution.
-    feature_checks = {
-        'web_search': await Config.get('web.search.enable'),
-        'image_generation': await Config.get('image_generation.enable'),
-        'video_generation': await Config.get('video_generation.enable'),
+    feature_config_keys = {
+        'web_search': 'web.search.enable',
+        'image_generation': 'image_generation.enable',
+        'video_generation': 'video_generation.enable',
     }
-
-    for feature_id in default_feature_ids:
-        if feature_id in feature_checks:
-            # Feature must be: in defaultFeatureIds + capability enabled + admin enabled
-            if capabilities.get(feature_id) and feature_checks[feature_id]:
-                features[feature_id] = True
-
-    if features:
-        defaults['features'] = features
+    candidates = {
+        feature_id: feature_config_keys[feature_id]
+        for feature_id in default_feature_ids
+        if feature_id in feature_config_keys and capabilities.get(feature_id)
+    }
+    if candidates:
+        feature_config = await Config.get_many(*candidates.values())
+        features = {feature_id: True for feature_id, key in candidates.items() if feature_config.get(key)}
+        if features:
+            defaults['features'] = features
     return defaults
 
 

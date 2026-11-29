@@ -133,11 +133,14 @@ async def search_workspace(  # noqa: C901 — keep permission scoping and source
     scope: str = '',
     page: int = 1,
     enabled: tuple[str, ...] = ('chat', 'message', 'note'),
+    *,
+    group_ids: list[str] | None = None,
 ) -> SearchResponse:
-    groups = [g.id for g in await Groups.get_groups_by_member_id(user.id, db=db, include_inherited=True)]
+    if group_ids is None:
+        group_ids = [group.id for group in await Groups.get_groups_by_member_id(user.id, db=db, include_inherited=True)]
     principal = or_(
         and_(AccessGrant.principal_type == 'user', AccessGrant.principal_id == user.id),
-        and_(AccessGrant.principal_type == 'group', AccessGrant.principal_id.in_(groups)),
+        and_(AccessGrant.principal_type == 'group', AccessGrant.principal_id.in_(group_ids)),
     )
 
     def granted(resource, resource_id, public=False):
@@ -180,7 +183,7 @@ async def search_workspace(  # noqa: C901 — keep permission scoping and source
         )
     ).all()
     folder_map = {f.id: f for f in folder_rows}
-    channels = await Channels.get_channels_by_user_id(user.id, db=db) if 'message' in enabled else []
+    channels = await Channels.get_channels_by_user_id(user.id, db=db, user_group_ids=group_ids) if 'message' in enabled else []
     channel_map = {c.id: c for c in channels}
     channel_names = {c.id: c.name for c in channels}
     direct_message_ids = [c.id for c in channels if c.type == 'dm' and not c.name]
@@ -356,7 +359,7 @@ async def search_workspace(  # noqa: C901 — keep permission scoping and source
             .exists()
         )
         stmt = AccessGrants.has_permission_filter(
-            select(Note, pinned, note_shared), Note, {'user_id': user.id, 'group_ids': groups}, 'note', 'read', db=db
+            select(Note, pinned, note_shared), Note, {'user_id': user.id, 'group_ids': group_ids}, 'note', 'read', db=db
         )
         stmt = stmt.where(sharing_filter(Note.user_id))
         stmt = apply_match(
@@ -501,15 +504,28 @@ async def search(
     user=Depends(get_verified_user),
     db: AsyncSession = Depends(get_async_session),
 ):
-    enabled = ['chat']
     permissions = await Config.get('user.permissions')
-    for feature, result_kind in [('channels', 'message'), ('notes', 'note')]:
-        if await Config.get(feature + '.enable') and (
-            user.role == 'admin' or await has_permission(user.id, 'features.' + feature, permissions, db=db)
-        ):
-            enabled.append(result_kind)
+    features = [
+        (feature, result_kind)
+        for feature, result_kind in [('channels', 'message'), ('notes', 'note')]
+        if await Config.get(feature + '.enable')
+    ]
+
+    async def run_search() -> SearchResponse:
+        user_groups = await Groups.get_groups_by_member_id(user.id, db=db, include_inherited=True)
+
+        enabled = ['chat']
+        for feature, result_kind in features:
+            if user.role == 'admin' or await has_permission(
+                user.id, 'features.' + feature, permissions, db=db, user_groups=user_groups
+            ):
+                enabled.append(result_kind)
+        return await search_workspace(
+            db, user, q, kind, sharing, scope, page, tuple(enabled), group_ids=[group.id for group in user_groups]
+        )
+
     try:
-        return await search_workspace(db, user, q, kind, sharing, scope, page, tuple(enabled))
+        return await run_search()
     except DBAPIError as e:
         # PostgreSQL can't read \u0000 out of json; rows stored before writes stripped it get cleaned once.
         if getattr(e.orig, 'sqlstate', None) != '22P05':
@@ -517,4 +533,4 @@ async def search(
         log.warning('Stripping \\u0000 from stored JSON so search can read it')
         await db.rollback()
         await strip_nul_from_json(db)
-        return await search_workspace(db, user, q, kind, sharing, scope, page, tuple(enabled))
+        return await run_search()

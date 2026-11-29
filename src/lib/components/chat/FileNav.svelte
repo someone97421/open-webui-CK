@@ -6,7 +6,7 @@
 	import type { TerminalContext } from '$lib/types';
 	import type { TerminalTarget } from '$lib/apis/terminal';
 	import { gitRequest, type GitStatus, type GitFile } from '$lib/apis/terminal/git';
-	import { watchTerminalFiles } from '$lib/apis/terminal/events';
+	import { coalesceFileRefresh, watchTerminalFiles } from '$lib/apis/terminal/events';
 	import { reverseGitDiff } from './Messages/diff';
 	import FileGitDiff from './FileNav/FileGitDiff.svelte';
 	import CloneRepository from './FileNav/CloneRepository.svelte';
@@ -993,8 +993,13 @@
 	// Detect terminal or chat changes — the explicit store references ensure
 	// Svelte re-runs this block when any of them update.
 	// The `mounted` flag prevents the initial run from racing with onMount.
-	let prevTerminalUrl = '';
-	let prevModelId: string | null | undefined;
+	const terminalConnectionKey = (terminal: TerminalTarget | null) => terminal
+		? JSON.stringify([
+				terminal.baseUrl, terminal.key, terminal.context.userId ?? null,
+				terminal.context.chatId, terminal.context.modelId
+			])
+		: '';
+	let prevTerminalConnection = '';
 	let prevTerminalId = effectiveTerminalId;
 	let prevChatId = chatId;
 	let prevFolderDirectory: string | null = null;
@@ -1028,14 +1033,11 @@
 		const folderChanged = folderDirectory !== prevFolderDirectory;
 		prevFolderDirectory = folderDirectory;
 
-		const terminalChanged =
-			terminal &&
-			(terminal.baseUrl !== prevTerminalUrl ||
-				terminal.context.modelId !== prevModelId ||
-				effectiveTerminalId !== prevTerminalId);
+		const connection = terminalConnectionKey(terminal);
+		const terminalChanged = terminal &&
+			(connection !== prevTerminalConnection || effectiveTerminalId !== prevTerminalId);
 		if (terminalChanged) {
-			prevTerminalUrl = terminal.baseUrl;
-			prevModelId = terminal.context.modelId;
+			prevTerminalConnection = connection;
 			prevTerminalId = effectiveTerminalId;
 		}
 
@@ -1445,7 +1447,7 @@
 
 	// Re-lists the shown folders in place: no spinner, and selection and preview stay put.
 	let refreshes = 0;
-	const refreshBrowser = async () => {
+	const refreshDirectoryListing = async (signal?: AbortSignal) => {
 		if (!savedPathLoaded) {
 			await retryWorkspace();
 			return;
@@ -1454,9 +1456,11 @@
 		if (!terminal || loading) return;
 		const refresh = ++refreshes;
 		const generation = loadGeneration;
+		const connection = terminalConnectionKey(terminal);
 		const paths = [currentPath, ...expandedDirs];
-		const listings = await Promise.all(paths.map((path) => listFiles(terminal, path)));
-		if (refresh !== refreshes || generation !== loadGeneration || loading) return;
+		const listings = await Promise.all(paths.map((path) => listFiles(terminal, path, signal)));
+		if (disposed || signal?.aborted || refresh !== refreshes || generation !== loadGeneration ||
+			loading || currentPath !== paths[0] || connection !== terminalConnectionKey(selectedTerminal)) return;
 		if (listings[0]) {
 			error = null;
 			currentWritable = listings[0].writable !== false;
@@ -1474,31 +1478,47 @@
 		treeCache = cache;
 		saveTreeState();
 	};
+	const refreshBrowser = () => refreshDirectoryListing();
 
 	// The terminal's watcher reports real changes, including ones made outside the chat.
 	let watchedFolder = '';
 	let stopWatching: (() => void) | undefined;
-	let watcherConnected = false;
-	const watchFolder = async (terminal: TerminalTarget | null, directory: string, on: boolean) => {
-		const folder = on && terminal ? JSON.stringify([terminal.baseUrl, terminal.context, directory]) : '';
+	let folderRefresh: ReturnType<typeof coalesceFileRefresh> | undefined;
+	const watchFolder = async (terminal: TerminalTarget | null, directory: string, on: boolean, session: string | null) => {
+		const connection = terminalConnectionKey(terminal);
+		const folder = on && terminal ? JSON.stringify([connection, session, directory]) : '';
 		if (folder === watchedFolder) return;
 		watchedFolder = folder;
 		stopWatching?.();
 		stopWatching = undefined;
-		watcherConnected = false;
-		if (!terminal || !folder || !(await getTerminalFeatures(terminal)).events) return;
-		if (folder !== watchedFolder || disposed) return;
-		stopWatching = watchTerminalFiles(
+		folderRefresh = undefined;
+		if (!terminal || !folder) return;
+		const controller = new AbortController();
+		const current = () => !disposed && !controller.signal.aborted && directory === currentPath &&
+			session === (chatId ?? null) && connection === terminalConnectionKey(selectedTerminal);
+		const batch = coalesceFileRefresh(async (signal) => {
+			if (current() && !loading && !selectedFile && !comparison) await refreshDirectoryListing(signal);
+		});
+		folderRefresh = batch;
+		let stopSocket: (() => void) | undefined;
+		stopWatching = () => {
+			controller.abort();
+			batch.stop();
+			stopSocket?.();
+		};
+		if (!(terminal.features?.events ?? (await getTerminalFeatures(terminal, controller.signal)).events) || !current()) return;
+		stopSocket = watchTerminalFiles(
 			terminal,
 			directory,
-			() => !selectedFile && refreshBrowser(),
-			(message) => (watcherConnected = !message)
+			batch.request,
+			() => {}
 		);
 	};
 	$: void watchFolder(
 		selectedTerminal,
 		currentPath,
-		mounted && active && savedPathLoaded && !onSelectDirectory
+		mounted && active && savedPathLoaded && !loading && !selectedFile && !comparison && !onSelectDirectory,
+		chatId ?? null
 	);
 
 	const toggleExpand = async (path: string) => {
@@ -1814,7 +1834,9 @@
 		const terminal = selectedTerminal;
 		if (!terminal || !currentWritable || uploading) return;
 		const destination = currentPath;
-		const sessionId = chatId ?? undefined;
+		const sessionId = chatId;
+		const connection = terminalConnectionKey(terminal);
+		const current = () => !disposed && chatId === sessionId && terminalConnectionKey(selectedTerminal) === connection;
 		uploading = true;
 		try {
 			for (const entry of await input) {
@@ -1836,12 +1858,15 @@
 				if (!result) throw new Error(entry.path);
 			}
 		} catch (error) {
-			toast.error(`${$i18n.t('Upload failed')}: ${error instanceof Error ? error.message : error}`);
+			if (current()) toast.error(`${$i18n.t('Upload failed')}: ${errorMessage(error)}`);
 		} finally {
 			uploading = false;
-			if (selectedTerminal?.baseUrl === terminal.baseUrl && (chatId ?? undefined) === sessionId) {
+			if (current()) {
 				invalidateTreeCache(destination);
-				if (currentPath === destination && !selectedFile) await refreshBrowser();
+				if (currentPath === destination && !selectedFile) {
+					if (folderRefresh) folderRefresh.request();
+					else await refreshBrowser();
+				}
 			}
 		}
 	};
@@ -1907,14 +1932,21 @@
 
 		const terminal = selectedTerminal;
 		if (!terminal || !currentWritable) return;
-
+		const destination = currentPath;
+		const sessionId = chatId;
+		const connection = terminalConnectionKey(terminal);
+		const current = () => !disposed && chatId === sessionId && terminalConnectionKey(selectedTerminal) === connection;
 		const emptyFile = new File([''], name, { type: 'application/octet-stream' });
-		const result = await uploadToTerminal(terminal, currentPath, emptyFile);
+		const result = await uploadToTerminal(terminal, destination, emptyFile);
+		if (!current()) return;
 		toast[result ? 'success' : 'error'](
 			result ? $i18n.t('File created') : $i18n.t('Failed to create file')
 		);
-		invalidateTreeCache(currentPath);
-		await refreshBrowser();
+		invalidateTreeCache(destination);
+		if (currentPath === destination && !selectedFile) {
+			if (folderRefresh) folderRefresh.request();
+			else await refreshBrowser();
+		}
 	};
 
 	// Delete
@@ -2473,8 +2505,9 @@
 					const fileName = selectedFile.split('/').pop() ?? '';
 					await openEntry({ name: fileName, type: 'file', size: 0 }, { refresh: true });
 				}
-			} else if (dirShown && !watcherConnected) {
-				await refreshBrowser();
+			} else if (dirShown) {
+				if (folderRefresh) folderRefresh.request();
+				else await refreshBrowser();
 			}
 		});
 
@@ -2729,8 +2762,14 @@
 			}}
 			onRefresh={async () => {
 				if (selectedFile) {
-					const fileName = selectedFile.split('/').pop() ?? '';
+					const file = selectedFile;
+					const fileName = file.split('/').pop() ?? '';
+					const generation = loadGeneration;
+					const session = chatId;
+					const connection = terminalConnectionKey(selectedTerminal);
 					await refreshBrowser();
+					if (disposed || generation !== loadGeneration || session !== chatId ||
+						connection !== terminalConnectionKey(selectedTerminal) || selectedFile !== file) return;
 					openEntry(
 						entries.find((entry) => entry.name === fileName) ?? {
 							name: fileName,

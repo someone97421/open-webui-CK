@@ -4,6 +4,7 @@ from __future__ import annotations
 
 from contextlib import asynccontextmanager
 from copy import deepcopy
+from dataclasses import dataclass
 import logging
 import re
 import time
@@ -313,6 +314,25 @@ class ChatModel(BaseModel):
     @classmethod
     def normalize_variables(cls, value):
         return value if isinstance(value, dict) else {}
+
+
+@dataclass(frozen=True)
+class ChatAccessState:
+    user_id: str
+    meta: dict | None
+    folder_id: str | None
+
+
+@dataclass(frozen=True)
+class ChatCompletionState(ChatAccessState):
+    variables: dict
+    models: Any
+    files: Any
+
+
+@dataclass(frozen=True)
+class ChatPayloadState(ChatAccessState):
+    attachment_overrides: Any
 
 
 class ChatFile(Base):
@@ -1992,6 +2012,43 @@ class ChatTable:
                 'total': total,
             }
 
+    async def get_chat_completion_state(self, id: str) -> ChatCompletionState | None:
+        try:
+            async with get_async_db_context() as session:
+                result = await session.execute(
+                    select(
+                        Chat.user_id, Chat.meta, Chat.folder_id, Chat.variables, Chat.chat['models'], Chat.chat['files']
+                    ).filter_by(id=id)
+                )
+                row = result.one_or_none()
+                if row is None:
+                    return None
+                user_id, meta, folder_id, variables, models, files = row
+                return ChatCompletionState(
+                    user_id,
+                    meta,
+                    folder_id,
+                    variables if isinstance(variables, dict) else {},
+                    self._clean_null_bytes(models),
+                    self._clean_null_bytes(files),
+                )
+        except Exception:
+            return None
+
+    async def get_chat_payload_state(self, id: str) -> ChatPayloadState | None:
+        try:
+            async with get_async_db_context() as session:
+                result = await session.execute(
+                    select(Chat.user_id, Chat.meta, Chat.folder_id, Chat.chat['attachment_overrides']).filter_by(id=id)
+                )
+                row = result.one_or_none()
+                if row is None:
+                    return None
+                user_id, meta, folder_id, overrides = row
+                return ChatPayloadState(user_id, meta, folder_id, self._clean_null_bytes(overrides))
+        except Exception:
+            return None
+
     # retrieve conversation
     async def get_chat_by_id(
         self,
@@ -2075,7 +2132,7 @@ class ChatTable:
         db: AsyncSession | None = None,
         *,
         permission: Literal['read', 'write'] = 'read',
-        chat: Chat | ChatModel | None = None,
+        chat: Chat | ChatModel | ChatAccessState | None = None,
     ) -> bool:
         if user.role not in {'user', 'admin'}:
             return False

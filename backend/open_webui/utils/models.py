@@ -532,7 +532,7 @@ async def add_tether_model(request: Request, user, model_id, models=None):
     return {**dict(models.items()), model_id: tether_model} if tether_model else models
 
 
-async def check_model_access(user, model, model_info=None, db=None):
+async def check_model_access(user, model, model_info=None, db=None, *, get_model_info=None):
     if model.get('owner_id') is not None and model.get('owner_id') == getattr(user, 'id', None):
         # The caller's own connection, resolved from their settings.
         return
@@ -555,9 +555,11 @@ async def check_model_access(user, model, model_info=None, db=None):
             )
             raise Exception('Model not found')
     else:
-        # Callers that already fetched the row (chat completion entry) pass it in
         if model_info is None or model_info.id != model.get('id'):
-            model_info = await Models.get_model_by_id(model.get('id'), db=db)
+            model_id = model.get('id')
+            model_info = (
+                await get_model_info(model_id) if get_model_info else await Models.get_model_by_id(model_id, db=db)
+            )
         if not model_info:
             log.warning(
                 'Model access denied: user_id=%r model_id=%r reason=model_unregistered',

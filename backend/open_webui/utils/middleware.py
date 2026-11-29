@@ -175,8 +175,10 @@ from open_webui.utils.tool_calling import (
     INCOMPLETE_CALL_ERROR,
     add_tool_call_metadata,
     final_answer_payload,
-    prepare_tool_call,
+    prepare_tool_call_params,
     recover_tool_calls,
+    record_tool_call_params,
+    select_tool_call_params,
     set_tool_call_metadata,
     split_tool_calls,
     tool_repetition_error,
@@ -2172,7 +2174,7 @@ async def process_chat_payload(request, form_data, user, metadata, model, *, bro
     chat_id = metadata.get('chat_id')
     user_message_id = metadata.get('user_message_id')
     pending_assistant_message = None
-    chat = await Chats.get_chat_by_id(chat_id) if is_saved_chat_id(chat_id) else None
+    chat = await Chats.get_chat_payload_state(chat_id) if is_saved_chat_id(chat_id) else None
     is_note_chat = bool(chat and (chat.meta or {}).get('internal') is True and (chat.meta or {}).get('type') == 'note')
     use_builtin_tools = is_note_chat or (
         bool(metadata.get('session_id'))
@@ -2382,9 +2384,11 @@ async def process_chat_payload(request, form_data, user, metadata, model, *, bro
     project = None
     saved_chat = None
     if user and is_saved_chat_id(chat_id):
-        saved_chat = await Chats.get_accessible_chat_by_id(chat_id, user, permission='write')
-        if not saved_chat and await Chats.is_chat_owner(chat_id, user.id):
-            saved_chat = await Chats.get_chat_by_id(chat_id)
+        saved_chat = await Chats.get_chat_payload_state(chat_id)
+        if not saved_chat or not await Chats.has_chat_access(chat_id, user, permission='write', chat=saved_chat):
+            saved_chat = (
+                await Chats.get_chat_payload_state(chat_id) if await Chats.is_chat_owner(chat_id, user.id) else None
+            )
         if not saved_chat:
             raise HTTPException(status_code=404, detail='Chat expired or unavailable')
         folder_id = saved_chat.folder_id
@@ -2412,7 +2416,7 @@ async def process_chat_payload(request, form_data, user, metadata, model, *, bro
     metadata['skill_project_id'] = attachment_defaults['project_id']
     overrides = attachment_overrides(form_data.pop(
         'attachment_overrides',
-        (saved_chat.chat or {}).get('attachment_overrides') if saved_chat else None,
+        saved_chat.attachment_overrides if saved_chat else None,
     ))
     metadata['attachment_overrides'] = overrides
 
@@ -3345,27 +3349,19 @@ async def build_chat_response_context(request, form_data, user, model, metadata,
     }
 
 
-async def execute_tool_call(form_data, metadata, event_caller, tool_call, history=None):
-    """Execute a resolved call; resumed approvals use the same validation and loop policy."""
+def prepare_resolved_tool_call(metadata, tool_call):
     name = tool_call.get('name', '')
     tool = metadata.get('tools', {}).get(name)
-    error = (
-        prepare_tool_call(
-            tool_call,
-            tool.get('spec', {}).get('parameters'),
-            display_labels=tool.get('display_labels', False),
-            approval_review=tool.get('approval_review', False),
-        )
-        if tool
-        else f'Error: Tool "{name}" not found.'
+    if not tool:
+        return None, {}, f'Error: Tool "{name}" not found.'
+    params, error = prepare_tool_call_params(
+        tool_call,
+        tool.get('spec', {}).get('parameters'),
+        display_labels=tool.get('display_labels', False),
+        approval_review=tool.get('approval_review', False),
     )
-    if history is not None:
-        error = error or tool_repetition_error(tool_call, history)
-        history.append(tool_call)
-    tool_call['status'] = 'failed' if error else 'in_progress'
     if error:
-        return {}, error, None, None
-    params = JSONCodec.loads(tool_call['arguments'])
+        return None, {}, error
     if name == 'display_file' and (
         str(params.get('path', '')).startswith('/api/v1/files/')
         or re.fullmatch(r'[0-9a-fA-F]{8}(?:-[0-9a-fA-F]{4}){3}-[0-9a-fA-F]{12}', str(params.get('path', '')))
@@ -3373,12 +3369,27 @@ async def execute_tool_call(form_data, metadata, event_caller, tool_call, histor
         if tool.get('file_tool'):
             tool = tool['file_tool']
         elif tool.get('type') == 'terminal':
-            tool_call['status'] = 'failed'
-            return params, 'Error: Uploaded file display is not available.', None, None
+            return None, {}, 'Error: Uploaded file display is not available.'
+    try:
+        selected = select_tool_call_params(params, tool)
+    except ValueError as exc:
+        return None, {}, f'Error: {exc} Correct the arguments before retrying.'
+    if selected != params:
+        record_tool_call_params(tool_call, selected)
+    return tool, selected, None
+
+
+async def execute_tool_call(form_data, metadata, event_caller, tool_call, history=None):
+    """Execute a resolved call; resumed approvals use the same validation and loop policy."""
+    name = tool_call.get('name', '')
+    tool, params, error = prepare_resolved_tool_call(metadata, tool_call)
+    if history is not None:
+        error = error or tool_repetition_error(tool_call, history)
+        history.append(tool_call)
+    tool_call['status'] = 'failed' if error else 'in_progress'
+    if error:
+        return {}, error, None, None
     tool_type = tool.get('type', '')
-    if tool_type != 'mcp':
-        allowed_params = tool.get('spec', {}).get('parameters', {}).get('properties', {})
-        params = {key: value for key, value in params.items() if key in allowed_params}
     requires_approval = await requires_tool_approval(form_data, metadata, tool_call, tool, params)
     if (
         requires_approval
@@ -3622,6 +3633,14 @@ async def pause_for_tool_approval(chat_id: str, message_id: str, output: list[di
             and item.get('call_id') not in result_call_ids
             and item.get('status') != 'rejected'
         ):
+            if item.get('name') != 'ask_user':
+                tool, params, error = prepare_resolved_tool_call(metadata, item)
+                if (
+                    not error
+                    and tool.get('type') != 'mcp'
+                    and metadata.get('params', {}).get('tool_approval_mode') == 'ask'
+                ):
+                    await requires_tool_approval(form_data, metadata, item, tool, params)
             if not has_pending_approval:
                 item['status'] = 'pending'
                 has_pending_approval = True
@@ -6228,16 +6247,8 @@ async def streaming_chat_response_handler(response, ctx):
                             status='failed' if error else item.get('status', 'in_progress'),
                         )
                         tool = metadata.get('tools', {}).get(item['name'])
-                        error = error or (
-                            prepare_tool_call(
-                                item,
-                                tool.get('spec', {}).get('parameters'),
-                                display_labels=tool.get('display_labels', False),
-                                approval_review=tool.get('approval_review', False),
-                            )
-                            if tool
-                            else f'Error: Tool "{item["name"]}" not found.'
-                        )
+                        if not error:
+                            _, _, error = prepare_resolved_tool_call(metadata, item)
                         blocked = tool_repetition_error(item, tool_history)
                         is_incomplete = tool_call.get('execution_error') == INCOMPLETE_CALL_ERROR
                         stop_reason = (

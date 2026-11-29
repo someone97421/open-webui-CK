@@ -294,6 +294,9 @@ async def connect_mcp_server(
         raise
 
 
+KEYWORD_PARAMETER_KINDS = {inspect.Parameter.POSITIONAL_OR_KEYWORD, inspect.Parameter.KEYWORD_ONLY}
+
+
 # Let no function be called without need, and let what
 # it yields justify the cost of running it.
 async def get_async_tool_function_and_apply_extra_params(
@@ -310,10 +313,10 @@ async def get_async_tool_function_and_apply_extra_params(
 
     def coerce_kwargs(kwargs):
         for name, value in kwargs.items():
-            if name not in sig.parameters or value is None:
+            parameter = sig.parameters.get(name)
+            if parameter is None or parameter.kind not in KEYWORD_PARAMETER_KINDS or value is None:
                 continue
-
-            annotation = type_hints.get(name, sig.parameters[name].annotation)
+            annotation = type_hints.get(name, parameter.annotation)
             args = set(get_args(annotation))
             if isinstance(value, str) and (annotation is int or args == {int, type(None)}):
                 kwargs[name] = int(value)
@@ -325,7 +328,11 @@ async def get_async_tool_function_and_apply_extra_params(
                 kwargs[name] = str(value)
         return kwargs
 
-    extra_params = {k: v for k, v in extra_params.items() if k in sig.parameters}
+    extra_params = {
+        name: value
+        for name, value in extra_params.items()
+        if name in sig.parameters and sig.parameters[name].kind in KEYWORD_PARAMETER_KINDS
+    }
     partial_func = partial(function, **extra_params)
 
     # Remove the 'frozen' keyword arguments from the signature
@@ -410,6 +417,9 @@ async def get_tools(request: Request, tool_ids: list[str], user: UserModel, extr
     # Batch-fetch all DB tools in one query instead of one per tool_id
     local_tool_ids = [tool_id for tool_id in tool_ids if not tool_id.startswith('server:')]
     tool_models = await Tools.get_tools_by_ids(local_tool_ids) if local_tool_ids else {}
+    read_user_valves = Tools.get_user_valves_reader(user.id)
+    server_connections = ToolServerConnections()
+    tool_servers = None
 
     for tool_id in tool_ids:
         tool = tool_models.get(tool_id)
@@ -447,9 +457,7 @@ async def get_tools(request: Request, tool_ids: list[str], user: UserModel, extr
                 valves = await Tools.get_tool_valves_by_id(tool_id) or {}
                 module.valves = module.Valves(**valves)
             if hasattr(module, 'UserValves'):
-                __user__['valves'] = module.UserValves(  # type: ignore
-                    **await Tools.get_user_valves_by_id_and_user_id(tool_id, user.id)
-                )
+                __user__['valves'] = module.UserValves(**await read_user_valves(tool_id))  # type: ignore
 
             for spec in tool.specs:
                 # TODO: Fix hack for OpenAI API
@@ -526,18 +534,16 @@ async def get_tools(request: Request, tool_ids: list[str], user: UserModel, extr
                         continue
                     tool_server_data, tool_server_connection = loaded
                 elif type == 'openapi':
-                    tool_server_data = None
-                    for server in await get_tool_servers(request):
-                        if server['id'] == server_id:
-                            tool_server_data = server
-                            break
+                    if tool_servers is None:
+                        tool_servers = await get_tool_servers(request, connections=server_connections)
+                    tool_server_data = next((server for server in tool_servers if server['id'] == server_id), None)
 
                     if tool_server_data is None:
                         log.warning(f'Tool server data not found for {server_id}')
                         continue
 
                     tool_server_idx = tool_server_data.get('idx', 0)
-                    connections = await Config.get('tool_server.connections', [])
+                    connections = await server_connections.get()
                     if tool_server_idx >= len(connections):
                         log.warning(
                             f'Tool server index {tool_server_idx} out of range '
@@ -1220,43 +1226,61 @@ def get_tool_specs(tool_module: object) -> list[dict]:
 # Valid HTTP methods per OpenAPI 3.x – used to skip extension keys (x-*)
 # and non-operation path-item fields (summary, description, servers, parameters).
 OPENAPI_HTTP_METHODS = {'get', 'put', 'post', 'delete', 'options', 'head', 'patch', 'trace'}
+OPENAPI_JSON_BODY_METHODS = {'post', 'put', 'patch', 'delete'}
+
+
+def openapi_extra_body_schema(method, schema):
+    if method not in OPENAPI_JSON_BODY_METHODS or schema.get('type', 'object') != 'object':
+        return {}
+    if any(key in schema for key in ('$ref', 'allOf', 'anyOf', 'oneOf', 'if', 'not')):
+        return {}
+    additional = schema.get('additionalProperties')
+    if additional is not True and not isinstance(additional, dict) and not schema.get('patternProperties'):
+        return {}
+    return {
+        key: schema[key]
+        for key in ('additionalProperties', 'patternProperties', 'propertyNames', '$defs')
+        if key in schema
+    }
 
 
 def resolve_schema(schema, components, resolved_schemas=None):
     """
     Recursively resolves a JSON schema using OpenAPI components.
     """
-    if not schema:
-        return {}
+    if not isinstance(schema, dict):
+        return copy.deepcopy(schema)
 
     if resolved_schemas is None:
         resolved_schemas = set()
 
     if '$ref' in schema:
         ref_path = schema['$ref']
-        schema_name = ref_path.split('/')[-1]
-
-        if schema_name in resolved_schemas:
+        if not ref_path.startswith('#/components/'):
+            return copy.deepcopy(schema)
+        if ref_path in resolved_schemas:
             # Avoid infinite recursion on circular references
             return {}
 
         ref_parts = ref_path.strip('#/').split('/')
         resolved = components
-        for part in ref_parts[1:]:  # Skip the initial 'components'
-            resolved = resolved.get(part, {})
-        # Per-path visited set so sibling refs to the same schema still resolve
-        return resolve_schema(resolved, components, resolved_schemas | {schema_name})
+        for part in ref_parts[1:]:
+            key = part.replace('~1', '/').replace('~0', '~')
+            if not isinstance(resolved, dict) or key not in resolved:
+                return copy.deepcopy(schema)
+            resolved = resolved[key]
+        return resolve_schema(resolved, components, resolved_schemas | {ref_path})
 
     resolved_schema = copy.deepcopy(schema)
 
     # Recursively resolve inner schemas
-    if 'properties' in resolved_schema:
-        for prop, prop_schema in resolved_schema['properties'].items():
-            resolved_schema['properties'][prop] = resolve_schema(prop_schema, components, resolved_schemas)
+    for keyword in ('properties', 'patternProperties', '$defs'):
+        for name, subschema in resolved_schema.get(keyword, {}).items():
+            resolved_schema[keyword][name] = resolve_schema(subschema, components, resolved_schemas)
 
-    if 'items' in resolved_schema:
-        resolved_schema['items'] = resolve_schema(resolved_schema['items'], components, resolved_schemas)
-
+    for keyword in ('items', 'additionalProperties', 'propertyNames'):
+        if keyword in resolved_schema:
+            resolved_schema[keyword] = resolve_schema(resolved_schema[keyword], components, resolved_schemas)
     # Resolve composition keywords (oneOf, anyOf, allOf) which may contain $ref
     for keyword in ('oneOf', 'anyOf', 'allOf'):
         if keyword in resolved_schema and isinstance(resolved_schema[keyword], list):
@@ -1352,8 +1376,10 @@ def convert_openapi_to_tool_payload(openapi_spec):
                     if json_schema:
                         resolved_schema = resolve_schema(json_schema, openapi_spec.get('components', {}))
 
-                        if resolved_schema.get('properties'):
-                            tool['parameters']['properties'].update(resolved_schema['properties'])
+                        extra_body_schema = openapi_extra_body_schema(method, resolved_schema)
+                        if resolved_schema.get('properties') or extra_body_schema:
+                            tool['parameters'].update(extra_body_schema)
+                            tool['parameters']['properties'].update(resolved_schema.get('properties', {}))
                             if 'required' in resolved_schema:
                                 tool['parameters']['required'] = list(
                                     dict.fromkeys(tool['parameters']['required'] + resolved_schema['required'])
@@ -1366,12 +1392,27 @@ def convert_openapi_to_tool_payload(openapi_spec):
     return tool_payload
 
 
-async def set_tool_servers(request: Request):
+class ToolServerConnections:
+    """Reuse a successful connection configuration read within one call."""
+
+    def __init__(self) -> None:
+        self._loaded = False
+        self._connections: Any = None
+
+    async def get(self) -> Any:
+        if not self._loaded:
+            self._connections = await Config.get('tool_server.connections', [])
+            self._loaded = True
+        return self._connections
+
+
+async def set_tool_servers(request: Request, *, connections: ToolServerConnections | None = None):
     if not ENABLE_TOOL_SERVERS:
         return []
 
     try:
-        request.app.state.TOOL_SERVERS = await get_tool_servers_data(await Config.get('tool_server.connections', []))
+        connections = connections if connections is not None else ToolServerConnections()
+        request.app.state.TOOL_SERVERS = await get_tool_servers_data(await connections.get())
     except Exception as e:
         log.error(f'Error fetching tool server data: {e}')
         request.app.state.TOOL_SERVERS = getattr(request.app.state, 'TOOL_SERVERS', None) or []
@@ -1387,9 +1428,11 @@ async def set_tool_servers(request: Request):
     return request.app.state.TOOL_SERVERS
 
 
-async def get_tool_servers(request: Request):
+async def get_tool_servers(request: Request, *, connections: ToolServerConnections | None = None):
     if not ENABLE_TOOL_SERVERS:
         return []
+
+    connections = connections if connections is not None else ToolServerConnections()
 
     try:
         tool_servers = None
@@ -1400,7 +1443,7 @@ async def get_tool_servers(request: Request):
                     tool_servers = JSONCodec.loads(data)
                     if tool_servers or not any(
                         connection.get('config', {}).get('enable') and connection.get('type', 'openapi') == 'openapi'
-                        for connection in await Config.get('tool_server.connections', []) or []
+                        for connection in await connections.get() or []
                     ):
                         request.app.state.TOOL_SERVERS = tool_servers
                     else:
@@ -1409,7 +1452,7 @@ async def get_tool_servers(request: Request):
                 log.error(f'Error fetching tool_servers from Redis: {e}')
 
         if tool_servers is None:
-            tool_servers = await set_tool_servers(request)
+            tool_servers = await set_tool_servers(request, connections=connections)
 
         return tool_servers
     except Exception as e:
@@ -2064,7 +2107,7 @@ async def execute_tool_server(
             is_composed_schema = any(keyword in resolved_body_schema for keyword in ('allOf', 'anyOf', 'oneOf'))
             body_properties = {} if is_composed_schema else (resolved_body_schema.get('properties') or {})
             # Strict servers reject declared parameters in the body, unless the body schema declares them too.
-            if body_properties:
+            if body_properties or openapi_extra_body_schema(http_method, resolved_body_schema):
                 body_params = {k: v for k, v in params.items() if k in body_properties or k not in declared_param_names}
             else:
                 body_params = params
@@ -2078,7 +2121,7 @@ async def execute_tool_server(
         ) as session:
             request_method = getattr(session, http_method.lower())
 
-            if http_method in ['post', 'put', 'patch', 'delete']:
+            if http_method in OPENAPI_JSON_BODY_METHODS:
                 async with request_method(
                     final_url,
                     json=body_params,

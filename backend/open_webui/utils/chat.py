@@ -9,13 +9,13 @@ from aiocache import cached
 from fastapi import HTTPException, Request, status
 from open_webui.env import BYPASS_MODEL_ACCESS_CONTROL, GLOBAL_LOG_LEVEL, REDIS_KEY_PREFIX
 from open_webui.functions import generate_function_chat_completion
-from open_webui.models.models import Models
+from open_webui.models.models import ModelModel, Models
 from open_webui.models.users import UserModel
 from open_webui.routers.ollama import (
-    generate_chat_completion as generate_ollama_chat_completion,
+    generate_chat_completion_with_lookup as generate_ollama_chat_completion,
 )
 from open_webui.routers.openai import (
-    generate_chat_completion as generate_openai_chat_completion,
+    generate_chat_completion_with_lookup as generate_openai_chat_completion,
 )
 from open_webui.routers.pipelines import (
     process_pipeline_inlet_filter,
@@ -109,10 +109,19 @@ async def generate_chat_completion(
     user: Any,
     bypass_filter: bool = False,
     bypass_system_prompt: bool = False,
+    *,
+    model_infos: dict[str, ModelModel | None] | None = None,
 ):
     log.debug('generate_chat_completion: %s', form_data)
     if BYPASS_MODEL_ACCESS_CONTROL:
         bypass_filter = True
+
+    model_infos = {} if model_infos is None else model_infos.copy()
+
+    async def get_model_info(id: str) -> ModelModel | None:
+        if id not in model_infos:
+            model_infos[id] = await Models.get_model_by_id(id)
+        return model_infos[id]
 
     # Propagate bypass_filter and bypass_system_prompt via request.state so that
     # downstream route handlers (openai/ollama) can read them without exposing
@@ -140,7 +149,7 @@ async def generate_chat_completion(
     # Check if user has access to the model
     if not bypass_filter and user.role == 'user':
         try:
-            await check_model_access(user, model)
+            await check_model_access(user, model, get_model_info=get_model_info)
         except Exception as e:
             raise e
 
@@ -182,7 +191,7 @@ async def generate_chat_completion(
         if not bypass_filter and user.role == 'user':
             selected_model = request.app.state.MODELS.get(selected_model_id)
             if selected_model:
-                await check_model_access(user, selected_model)
+                await check_model_access(user, selected_model, get_model_info=get_model_info)
 
     if selected_model_id:
         if form_data.get('stream') == True:
@@ -198,6 +207,7 @@ async def generate_chat_completion(
                 user,
                 bypass_filter=True,
                 bypass_system_prompt=bypass_system_prompt,
+                model_infos=model_infos,
             )
             # Upstream errors come back as a response object.
             if not isinstance(response, StreamingResponse):
@@ -214,6 +224,7 @@ async def generate_chat_completion(
                 user,
                 bypass_filter=True,
                 bypass_system_prompt=bypass_system_prompt,
+                model_infos=model_infos,
             )
             if not isinstance(response, dict):
                 return response
@@ -221,11 +232,13 @@ async def generate_chat_completion(
 
     if model.get('pipe'):
         # Below does not require bypass_filter because this is the only route the uses this function and it is already bypassing the filter
-        return await generate_function_chat_completion(request, form_data, user=user, models=models)
+        return await generate_function_chat_completion(
+            request, form_data, user=user, models=models, get_model_info=get_model_info
+        )
     if model.get('owned_by') == 'ollama':
         # Apply before Ollama conversion so tool follow-ups keep the model system prompt
         if not bypass_system_prompt:
-            model_info = await Models.get_model_by_id(form_data['model'])
+            model_info = await get_model_info(form_data['model'])
             if model_info:
                 system = model_info.params.model_dump().get('system')
                 form_data = await apply_system_prompt_to_body(system, form_data, metadata, user)
@@ -237,6 +250,7 @@ async def generate_chat_completion(
             request=request,
             form_data=form_data,
             user=user,
+            get_model_info=get_model_info,
         )
         if form_data.get('stream'):
             response.headers['content-type'] = 'text/event-stream'
@@ -252,6 +266,7 @@ async def generate_chat_completion(
             request=request,
             form_data=form_data,
             user=user,
+            get_model_info=get_model_info,
         )
 
 

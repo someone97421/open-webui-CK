@@ -32,7 +32,6 @@ from open_webui.models.tools import (
     Tools,
     ToolUserResponse,
 )
-from open_webui.utils.tools import get_tether_tool_servers
 from open_webui.utils.access_control import (
     filter_allowed_access_grants,
     has_connection_access,
@@ -53,7 +52,7 @@ from open_webui.utils.plugin import (
     resolve_valves_schema_options,
     set_tool_module_in_cache,
 )
-from open_webui.utils.tools import connect_mcp_server, get_tool_servers
+from open_webui.utils.tools import ToolServerConnections, connect_mcp_server, get_tether_tool_servers, get_tool_servers
 from open_webui.utils.tools import get_tool_specs as get_local_tool_specs
 from pydantic import BaseModel, ConfigDict, Field, HttpUrl, model_validator
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -117,6 +116,8 @@ async def get_tools(
                 )
             )
 
+    connection_config = ToolServerConnections()
+
     # Tool servers that forward the user's SSO token fail once that SSO session is gone.
     # Only flag them for browsers signed in through SSO, where signing in again fixes it.
     oauth_session_expired = (
@@ -124,7 +125,7 @@ async def get_tools(
         and 'oauth_session_id' in request.cookies
         and any(
             connection.get('auth_type') == 'system_oauth' and (connection.get('config') or {}).get('enable')
-            for connection in await Config.get('tool_server.connections', [])
+            for connection in await connection_config.get()
         )
         and await get_system_oauth_token(request, user) is None
     )
@@ -136,9 +137,9 @@ async def get_tools(
 
     # OpenAPI Tool Servers
     server_connections = {}
-    for server in await get_tool_servers(request):
+    for server in await get_tool_servers(request, connections=connection_config):
         server_idx = server.get('idx', 0)
-        connections = await Config.get('tool_server.connections', [])
+        connections = await connection_config.get()
         if server_idx >= len(connections):
             log.warning(
                 f'Tool server index {server_idx} out of range '
@@ -175,7 +176,7 @@ async def get_tools(
         )
 
     # MCP Tool Servers
-    for server in (await Config.get('tool_server.connections', [])) if ENABLE_TOOL_SERVERS else []:
+    for server in (await connection_config.get()) if ENABLE_TOOL_SERVERS else []:
         if server.get('type', 'openapi') == 'mcp' and (server.get('config') or {}).get('enable'):
             info = server.get('info') or {}
             server_id = info.get('id')
