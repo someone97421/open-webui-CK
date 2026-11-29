@@ -203,6 +203,8 @@
 		!!$user?.permissions?.chat?.temporary &&
 		!!$user?.permissions?.chat?.temporary_enforced;
 	const selectedFolder = embedded ? writable<FolderDetails | null>(null) : _selectedFolder;
+	let projectNewChat = false;
+	$: showFolderOverview = !!$selectedFolder && !projectNewChat;
 	const showTabs = embedded ? writable(get(_showTabs)) : _showTabs;
 	// the call lives in the main chat's voice tab, so a side chat is never in it
 	const voiceCall = embedded ? writable(false) : _voiceCall;
@@ -488,6 +490,7 @@
 	let attachmentFolderKey = '';
 	let attachmentRequest = 0;
 	let attachmentsLoading = false;
+	let folderAttachmentsRequest: Promise<void>;
 	const loadFolderAttachments = async (folder: any, key: string) => {
 		attachmentFolderKey = key;
 		const request = ++attachmentRequest;
@@ -525,7 +528,7 @@
 	};
 	$: attachmentFolderSignature = folderAttachmentSignature(activeFolder, $folders);
 	$: if (attachmentFolderSignature !== attachmentFolderKey) {
-		void loadFolderAttachments(activeFolder, attachmentFolderSignature);
+		folderAttachmentsRequest = loadFolderAttachments(activeFolder, attachmentFolderSignature);
 	}
 	$: attachmentMode = folderAttachments?.mode ?? (project ? 'project' : activeFolder ? 'assistant' : 'chat');
 	$: attachmentModels = selectedModelIds.map((id) => $models.find((model) => model.id === id)).filter(Boolean);
@@ -2840,6 +2843,7 @@
 		routeInitialized = true;
 		await tick();
 		if ($page.route.id === '/(app)/c/[id]') {
+			projectNewChat = false;
 			chatIdProp = $page.params.id ?? '';
 		} else if ($page.params.folderId || $page.url.pathname === '/') {
 			selectedFolder.set($page.data.folder ?? null);
@@ -3010,7 +3014,18 @@
 		if (url?.pathname === '/') {
 			mainChatHref += url.search + url.hash;
 		}
-		if (destinationFolder?.id) mainChatHref = `/folders/${destinationFolder.id}`;
+		const folderHref = destinationFolder?.id ? `/folders/${destinationFolder.id}` : '';
+		const destinationProject = readProject(destinationFolder);
+		projectNewChat =
+			!!destinationFolder &&
+			!!destinationProject &&
+			!destinationProject.archived &&
+			($user?.role === 'admin' ||
+				destinationFolder.user_id === $user?.id ||
+				!!destinationFolder.write_access) &&
+			url?.pathname === folderHref &&
+			searchParams.get('new-chat') === 'true';
+		if (folderHref) mainChatHref = `${folderHref}${projectNewChat ? '?new-chat=true' : ''}`;
 
 		if (preserveTabs) tabs?.carryPagesToNewChat();
 		else tabs?.resetForChatSwitch();
@@ -4552,6 +4567,10 @@
 			try {
 				const id = await getChatId(uploadHistory, !!project, true);
 				await tick();
+				while (attachmentsLoading && !signal.aborted && history === uploadHistory) {
+					await folderAttachmentsRequest;
+					await tick();
+				}
 				if (!current()) return;
 				if (!id || id !== $chatId || !messageInput) throw new Error('上传前无法准备当前会话。');
 				fileItem.session_id = id;
@@ -6436,7 +6455,7 @@
 						class="flex min-h-0 flex-col flex-auto z-10 w-full @container overflow-auto"
 					>
 						<div class="sr-only" aria-live="polite" aria-atomic="true">{liveStatus}</div>
-						{#if (!tabbed && $settings?.landingPageMode === 'chat' && !$selectedFolder) || (!contextOnly && createMessagesList(history, history.currentId).length > 0)}
+						{#if (!tabbed && $settings?.landingPageMode === 'chat' && !$selectedFolder && !projectNewChat) || (!contextOnly && createMessagesList(history, history.currentId).length > 0)}
 							<div
 								class=" pb-2.5 flex flex-col justify-between w-full flex-auto overflow-auto h-0 max-w-full z-10 scrollbar-hidden"
 								id={messagesContainerId}
@@ -6714,13 +6733,14 @@
 							</div>
 						{:else}
 							<div
-								class="flex h-full {$selectedFolder
+								class="flex h-full {showFolderOverview
 									? 'min-h-0 flex-1 overflow-hidden'
 									: 'items-center'}"
 							>
 								<Placeholder
 									browserSidebarEnabled={!isShared && (!embedded || tabbed)}
 									{selectedFolder}
+									{showFolderOverview}
 									bind:folderTabActions
 									{selectedTerminalId}
 									{terminalSkills}
@@ -6800,7 +6820,7 @@
 					bind:mainChatStyle
 					bind:mainChatGroupId
 					title={$chatTitle || $i18n.t('New Chat')}
-					mainTabFolder={!$chatId && $selectedFolder
+					mainTabFolder={!$chatId && showFolderOverview && $selectedFolder
 						? {
 								id: $selectedFolder.id,
 								name: $selectedFolder.name,
@@ -6816,7 +6836,7 @@
 					onRenameFolder={renameFolder}
 					tabActions={loading
 						? undefined
-						: !$chatId && $selectedFolder
+						: !$chatId && showFolderOverview
 							? folderTabActions
 							: tabActions}
 					tabBarActions={loading ? undefined : tabBarActions}

@@ -588,7 +588,8 @@
 		if (isProjectFolder(res)) {
 			showProjects = true;
 			selectedFolder.set(res);
-			await goto(`/folders/${res.id}`);
+			closeMobileSidebar();
+			await goto(`/folders/${res.id}?new-chat=true`);
 		} else {
 			showFolders = true;
 		}

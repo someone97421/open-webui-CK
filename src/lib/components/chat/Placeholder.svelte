@@ -47,6 +47,7 @@
 	export let history;
 	export let chatId = '';
 	export let selectedFolder: Writable<FolderDetails | null>;
+	export let showFolderOverview: boolean;
 	export let folderTabActions: import('svelte').Snippet | undefined = undefined;
 
 	export let prompt = '';
@@ -180,7 +181,7 @@
 {/snippet}
 
 <div
-	class="w-full {$selectedFolder
+	class="w-full {showFolderOverview
 		? 'flex h-full min-h-0 flex-col overflow-hidden'
 		: 'm-auto max-w-[58rem] px-1 md:@3xl:px-20 translate-y-6 py-24'} text-center"
 >
@@ -197,7 +198,7 @@
 		</Tooltip>
 	{/if}
 
-	{#if $selectedFolder}
+	{#if showFolderOverview && $selectedFolder}
 		<div
 			class="relative min-h-0 w-full flex-1"
 			style="--folder-composer-space: {folderReadOnly || folderSection !== 'chats'
@@ -347,9 +348,11 @@
 				aria-hidden="true"
 				class="pointer-events-none absolute -inset-x-8 -inset-y-3 rounded-[3rem] bg-white/40 blur-2xl dark:bg-gray-900/40"
 			></div>
-			<div class="relative">
-				{@render composer($i18n.t('How can I help you today?'))}
-			</div>
+			{#if !folderReadOnly}
+				<div class="relative">
+					{@render composer($i18n.t('How can I help you today?'))}
+				</div>
+			{/if}
 		</div>
 	{/if}
 </div>
