@@ -4542,6 +4542,39 @@
 		}
 	};
 	setContext('ensureTerminalChat', (_history = history) => getChatId(_history, !!project, true));
+	const terminalUploads = new Map<any, Promise<void>>();
+	setContext('uploadChatTerminalFile', (fileItem: any, uploadHistory: typeof history) => {
+		const signal = chatLoadController.signal;
+		const owner = $user?.id;
+		const current = () => !signal.aborted && history === uploadHistory && $user?.id === owner &&
+			$selectedTerminalId === fileItem.terminal_id && files.includes(fileItem);
+		const upload = (async () => {
+			try {
+				const id = await getChatId(uploadHistory, !!project, true);
+				await tick();
+				if (!current()) return;
+				if (!id || id !== $chatId || !messageInput) throw new Error('上传前无法准备当前会话。');
+				fileItem.session_id = id;
+				if (await messageInput.uploadTerminalFile(fileItem, id)) {
+					if (current()) await onUpdate({ file: fileItem });
+				}
+			} catch (error) {
+				if (current()) {
+					fileItem.error = `${error}`;
+					toast.error(fileItem.error);
+				}
+			} finally {
+				if (files.includes(fileItem) && fileItem.status === 'uploading') {
+					fileItem.status = 'error';
+					fileItem.error ||= '上传已中断，请移除附件后重新选择。';
+					files = [...files];
+				}
+				terminalUploads.delete(fileItem);
+			}
+		})();
+		terminalUploads.set(fileItem, upload);
+		return upload;
+	});
 	setContext('ensureChat', (_history = history) => getChatId(_history, false, true));
 	let workspacePreparation = 0;
 	setContext('ensureWorkspaceChat', async () => {
@@ -4721,7 +4754,9 @@
 			if (_chatId === null) return { status: 'rejected' };
 
 			if (history !== currentHistory || $selectedTerminalId !== currentTerminalId) return { status: 'rejected' };
-			await messageInput?.waitForTerminalUploads();
+			while (files.some((file) => terminalUploads.has(file))) {
+				await Promise.all(files.map((file) => terminalUploads.get(file)));
+			}
 			if (history !== currentHistory || $selectedTerminalId !== currentTerminalId) return { status: 'rejected' };
 			if (
 				files.some((file) => file.status === 'pending' && file.file instanceof File) &&
@@ -4736,7 +4771,12 @@
 			if (history === currentHistory) processing = '';
 		}
 
-		if (files.some((file) => ['uploading', 'error'].includes(file.status))) {
+		const failedFile = files.find((file) => file.status === 'error');
+		if (failedFile) {
+			toast.error(failedFile.error || $i18n.t('Failed to upload file.'));
+			return { status: 'rejected' };
+		}
+		if (files.some((file) => file.status === 'uploading')) {
 			toast.error($i18n.t('Waiting for upload'));
 			return { status: 'rejected' };
 		}

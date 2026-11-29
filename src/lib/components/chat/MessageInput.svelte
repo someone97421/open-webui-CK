@@ -146,7 +146,7 @@
 	const { models, temporary, getCurrentDirectory } = getChatContext();
 
 	const i18n: any = getContext('i18n');
-	const ensureTerminalChat = getContext<((history: any) => Promise<string | null>) | undefined>('ensureTerminalChat');
+	const uploadChatTerminalFile = getContext<(item: any, history: any) => Promise<void>>('uploadChatTerminalFile');
 	const ensureChat = getContext<((history: any) => Promise<string | null>) | undefined>('ensureChat');
 	const chatMode = getContext<Readable<any> | undefined>('chatMode') ?? readable(null);
 	let uploadDisposed = false;
@@ -1142,7 +1142,7 @@
 		);
 	};
 
-	const uploadTerminalFile = async (fileItem, sessionId: string | null) => {
+	export const uploadTerminalFile = async (fileItem, sessionId: string | null) => {
 		const uploadHistory = history;
 		const uploadUserId = $_user?.id;
 		const selector = $selectedTerminalId;
@@ -1231,18 +1231,7 @@
 		return !files.some((item) => item.status === 'pending' && item.file instanceof File);
 	};
 
-	const terminalUploads = new Set<Promise<any>>();
-	export const waitForTerminalUploads = async () => {
-		while (terminalUploads.size) await Promise.all([...terminalUploads]);
-	};
-	const uploadFileHandler = (file, process = true, itemData = {}) => {
-		const terminalUpload = !!getFilesystemUploadTerminal();
-		const upload = performUpload(file, process, itemData);
-		if (!terminalUpload) return upload;
-		terminalUploads.add(upload);
-		return upload.finally(() => terminalUploads.delete(upload));
-	};
-	const performUpload = async (file, process = true, itemData = {}) => {
+	const uploadFileHandler = async (file, process = true, itemData = {}) => {
 		const uploadHistory = history;
 		const uploadUserId = $_user?.id;
 		const uploadProjectId = $chatMode?.project?.terminal_id ?? null;
@@ -1284,6 +1273,12 @@
 		}
 
 		files = [...files, fileItem];
+		if (filesystemUploadTerminal) {
+			fileItem.type = 'filesystem';
+			fileItem.file = file;
+			fileItem.terminal_id = $selectedTerminalId;
+			return uploadChatTerminalFile(fileItem, uploadHistory);
+		}
 		if ($chatMode && !uploadProjectId && !$temporary) {
 			try {
 				const id = ensureChat ? await ensureChat(uploadHistory) : chatId;
@@ -1303,35 +1298,6 @@
 			$_user?.id === uploadUserId && chatId === uploadChatId && files.includes(fileItem) &&
 			($chatMode?.project?.terminal_id ?? null) === uploadProjectId;
 
-		if (filesystemUploadTerminal) {
-			fileItem.type = 'filesystem';
-			fileItem.file = file;
-			fileItem.terminal_id = $selectedTerminalId;
-			const uploadHistory = history;
-			const selector = $selectedTerminalId;
-			try {
-				const sessionId = ensureTerminalChat ? await ensureTerminalChat(uploadHistory) : chatId;
-				await tick();
-				if (uploadDisposed || history !== uploadHistory || !files.includes(fileItem)) return;
-				if (selector !== $selectedTerminalId) {
-					files = files.filter((item) => item !== fileItem);
-					return;
-				}
-				if (!sessionId || sessionId !== chatId) throw new Error('A chat is required for terminal uploads.');
-				fileItem.session_id = sessionId;
-				if (!(await uploadTerminalFile(fileItem, sessionId))) {
-					if (history === uploadHistory) files = files.filter((item) => item !== fileItem);
-					return;
-				}
-				if (history === uploadHistory && selector === $selectedTerminalId) onUpdate({ file: fileItem });
-			} catch (error) {
-				if (!uploadDisposed && history === uploadHistory && selector === $selectedTerminalId) {
-					files = files.filter((item) => item !== fileItem);
-					toast.error(`${error}`);
-				}
-			}
-			return;
-		}
 
 		if (!$temporary) {
 			try {
