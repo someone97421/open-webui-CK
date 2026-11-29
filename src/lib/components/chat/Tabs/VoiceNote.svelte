@@ -3,7 +3,7 @@
 	import { user, config, settings } from '$lib/stores';
 	import { getChatContext } from '../context';
 	import { transcribeAudio } from '$lib/apis/audio';
-	import { getCwd, uploadNewFileToTerminal, type TerminalTarget } from '$lib/apis/terminal';
+	import { getCwd, uploadNewFileToMachine, type MachineTarget } from '$lib/apis/machines';
 	import { matchKeybinding, Shortcut } from '$lib/shortcuts';
 	import Icon from '../FileNav/Icon.svelte';
 	type VoiceNoteDraft = {
@@ -39,7 +39,7 @@
 	const { chatId: activeChatId } = getChatContext();
 	const i18n = getContext<typeof import('$lib/i18n').default>('i18n');
 	const ensureWorkspaceChat = getContext<(() => Promise<string | null>) | undefined>('ensureWorkspaceChat');
-	export let target: TerminalTarget;
+	export let target: MachineTarget;
 
 	export let chatId: string | null = null;
 	export let directory: string | undefined = undefined;
@@ -269,7 +269,7 @@
 			if (!current() || (originalChatId && sessionId !== originalChatId)) return;
 			workspaceChatId = sessionId;
 			if (!recordingDraft.audioPath) {
-				const result = await uploadNewFileToTerminal(
+				const result = await uploadNewFileToMachine(
 					{ ...destination, context: { ...destination.context, chatId: sessionId } }, recordingDraft.directory,
 					new File([recordingDraft.audio], `${recordingDraft.name.trim()}.${voiceNoteExtension(recordingDraft.audio.type)}`, {
 						type: recordingDraft.audio.type
@@ -280,7 +280,7 @@
 				recordingDraft.audioPath = result.path;
 			}
 			if (!current()) return;
-			const note = await uploadNewFileToTerminal(
+			const note = await uploadNewFileToMachine(
 				{ ...destination, context: { ...destination.context, chatId: sessionId } }, recordingDraft.directory,
 				new File([voiceNoteMarkdown(recordingDraft)], `${recordingDraft.name.trim()}.md`, { type: 'text/markdown' }),
 				controller.signal

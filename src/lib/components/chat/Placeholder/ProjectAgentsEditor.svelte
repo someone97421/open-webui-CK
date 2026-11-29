@@ -3,7 +3,7 @@
 	import { toast } from 'svelte-sonner';
 	import Spinner from '$lib/components/common/Spinner.svelte';
 	import Tooltip from '$lib/components/common/Tooltip.svelte';
-	import { getProjectAgents, updateProjectAgents } from '$lib/apis/terminal';
+	import { getProjectAgents, updateProjectAgents } from '$lib/apis/machines';
 
 	export let projectId: string;
 	export let readOnly = false;

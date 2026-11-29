@@ -53,9 +53,9 @@
 		await updateUserSettings(localStorage.token, { ui: { pinnedModels: $settings.pinnedModels } });
 	};
 
-	$: if (selectedModels.length > 0 && $models.length > 0) {
+	$: if (selectedModels.length > 0 && ($models ?? []).length > 0) {
 		const _selectedModels = selectedModels.map((model) =>
-			model.startsWith('agent:') || $models.map((m) => m.id).includes(model) ? model : ''
+			model.startsWith('agent:') || ($models ?? []).map((m) => m.id).includes(model) ? model : ''
 		);
 
 		if (!equal(_selectedModels, selectedModels)) {

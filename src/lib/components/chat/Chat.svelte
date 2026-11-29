@@ -1,6 +1,6 @@
 <script lang="ts">
 	import { resolveToolApprovalMode } from '$lib/utils/toolPermissions';
-	import type { AppLayoutContext, TerminalContext } from '$lib/types';
+	import type { AppLayoutContext, MachineContext } from '$lib/types';
 	import { setChatContext } from './context';
 	import {
 		estimateTokens,
@@ -46,13 +46,13 @@
 		chatTitle as _chatTitle,
 		tools,
 		skills,
-		terminalSkills as _terminalSkills,
-		terminalServers,
+		machineSkills as _machineSkills,
+		machines,
 		functions,
 		selectedFolder as _selectedFolder,
 		folders,
 		showEmbeds as _showEmbeds,
-		selectedTerminalId as _selectedTerminalId,
+		selectedMachineId as _selectedMachineId,
 		showFileNavPath,
 		showFileNavDir,
 		chatRequestQueues,
@@ -64,11 +64,20 @@
 	import { updateFolderById } from '$lib/apis/folders';
 	import {
 		isCancelledFolderRequest,
+		findFolderChat,
+		loadFolderDetails,
 		updateFolderChatLists,
 		updateFolderDetails,
 		type FolderDetails
 	} from '$lib/stores/folderStates';
 	import { closeChatTabs } from '$lib/stores/chatViewStates';
+	import {
+		cacheChat,
+		cachedChats,
+		getCachedChat,
+		pendingChatRequest,
+		requestChat
+	} from '$lib/stores/chatCache';
 
 	import { WEBUI_API_BASE_URL } from '$lib/constants';
 
@@ -93,7 +102,7 @@
 	import { acquireWakeLock } from '$lib/utils/wakeLock';
 	import { routeAvatarAnimation } from '$lib/utils/voice-avatar';
 	import { createTemporaryChatId, isSavedChatId, isTemporaryChatId } from '$lib/utils/chatId';
-	import { registerTemporaryChat } from '$lib/apis/terminal';
+	import { registerTemporaryChat } from '$lib/apis/machines';
 	import { canUseTemporaryChats } from '$lib/utils/settings-access';
 	import { resumeTemporaryChat } from '$lib/apis';
 	import { getFolderById, getFolderAttachments, type FolderAttachments } from '$lib/apis/folders';
@@ -120,7 +129,6 @@
 		forkChatById,
 		getAllTags,
 		getChatById,
-		getTagsById,
 		importChats,
 		resolveChatMessageToolCall,
 		updateChatById,
@@ -128,10 +136,10 @@
 		updateChatFolderIdById
 	} from '$lib/apis/chats';
 	import {
-		resolveTerminalTarget,
+		resolveMachineTarget,
 		setCwd,
 		type FilesystemFile
-	} from '$lib/apis/terminal';
+	} from '$lib/apis/machines';
 	import { generateOpenAIChatCompletion, getErrorMessage } from '$lib/apis/openai';
 	import { processUrl, processWebSearch } from '$lib/apis/retrieval';
 	import {
@@ -164,6 +172,7 @@
 	import { browserRequestContext } from '$lib/utils/browserSidebar';
 	import Messages from '$lib/components/chat/Messages.svelte';
 	import Navbar from '$lib/components/chat/Navbar.svelte';
+	import ChatStatus from './ChatStatus.svelte';
 	import Sparkles from '$lib/components/layout/Sidebar/icons/Sparkles.svelte';
 	import Tabs from './Tabs.svelte';
 	import EventConfirmDialog from '../common/ConfirmDialog.svelte';
@@ -180,11 +189,19 @@
 	import Sidebar from '../icons/Sidebar.svelte';
 	import Image from '../common/Image.svelte';
 	import XMark from '../icons/XMark.svelte';
+	import ChevronDown from '../icons/ChevronDown.svelte';
 	import EmbeddedChatHistoryDropdown from './EmbeddedChatHistoryDropdown.svelte';
 	import ChatMenu from '$lib/components/layout/Navbar/Menu.svelte';
 	import ShareChatModal from './ShareChatModal.svelte';
 	import EllipsisHorizontal from '../icons/EllipsisHorizontal.svelte';
 	import InputVariablesModal from './MessageInput/InputVariablesModal.svelte';
+	import {
+		isMachine,
+		isMachineRef,
+		machineEventName,
+		machineIdOf,
+		metaMachineIdOf
+	} from '$lib/utils/machines';
 
 	export let chatIdProp = '';
 	export let initialPage = '';
@@ -209,8 +226,8 @@
 	// the call lives in the main chat's voice tab, so a side chat is never in it
 	const voiceCall = embedded ? writable(false) : _voiceCall;
 	const showEmbeds = embedded ? writable(false) : _showEmbeds;
-	const selectedTerminalId = tabbed ? writable(get(_selectedTerminalId)) : _selectedTerminalId;
-	const terminalSkills = tabbed ? writable<any[]>([]) : _terminalSkills;
+	const selectedMachineId = tabbed ? writable(get(_selectedMachineId)) : _selectedMachineId;
+	const machineSkills = tabbed ? writable<any[]>([]) : _machineSkills;
 	const models = tabbed ? writable(get(_models)) : _models;
 	setChatContext({
 		chatId,
@@ -218,13 +235,17 @@
 		temporary: temporaryChat,
 		audioQueue,
 		submitPrompt: (prompt) => submitHandler(prompt),
-		getCurrentDirectory: (terminalId) => tabs?.getCurrentDirectory(terminalId)
+		getCurrentDirectory: (machineId) => tabs?.getCurrentDirectory(machineId)
 	});
-	setContext('selectedTerminalId', selectedTerminalId);
+	setContext('selectedMachineId', selectedMachineId);
 	export let embeddedTitle = '';
 	export let embeddedChats = [];
 	export let embeddedDraftKey = '';
 	export let embeddedDraft: {
+		machineId?: string | null;
+		machineContext?: MachineContext | null;
+		chatVariables?: Record<string, any>;
+		submit?: boolean;
 		selectedModels: string[];
 		params: Record<string, any>;
 		attachment_overrides?: typeof attachment_overrides;
@@ -246,6 +267,12 @@
 	export let onBeforeNoteSubmit: (() => Promise<void>) | null = null;
 	export let onInsertToNote: ((content: string) => void) | null = null;
 	export let onCloseEmbedded: (() => void) | null = null;
+	// Collapsed embedded chats render only the composer; the host expands them on demand.
+	export let embeddedCollapsed = false;
+	export let onCollapseEmbedded: (() => void) | null = null;
+	// Pads the header and messages when the host draws the composer flush to its frame.
+	export let embeddedInset = false;
+	export let onRecordedAudio: ((file: File) => unknown) | null = null;
 	export let onNewEmbeddedChat: (() => void | Promise<void>) | null = null;
 	export let onCreateEmbeddedChat:
 		| ((chat: {
@@ -294,14 +321,14 @@
 
 	const eventTarget = new EventTarget();
 
-	let messageInput: MessageInput | undefined;
+	export let messageInput: MessageInput | undefined = undefined;
 	let messagesRef: Messages | undefined;
 
 	let autoScroll = true;
-	let lastScrollTop = 0;
-	let isNearTop = true;
 	let processing = '';
 	let messagesContainerElement: HTMLDivElement;
+	$: lastScrollTop = messagesContainerElement?.scrollTop ?? 0;
+	$: isNearTop = lastScrollTop <= 100;
 
 	let showEventConfirmation = false;
 	let pendingUrlActions: { urls: string[]; call: boolean } | null = null;
@@ -346,7 +373,7 @@
 		: ($selectedFolder as { meta?: { background_image_url?: string } } | null)?.meta
 				?.background_image_url ||
 			atSelectedModel?.info?.meta?.background_image_url ||
-			$models.find((model) => model.id === selectedModels[selectedModelIdx])?.info?.meta
+			($models ?? []).find((model) => model.id === selectedModels[selectedModelIdx])?.info?.meta
 				?.background_image_url ||
 			($settings?.backgroundImageUrl ?? $config?.license_metadata?.background_image_url);
 
@@ -368,7 +395,8 @@
 			projectMode ? $models.filter(isProjectModelCompatible) : $models,
 			modelIds,
 			$settings?.models,
-			$config?.default_models?.split(',')
+			$config?.default_models?.split(','),
+			$config?.fallback_default_models?.split(',')
 		);
 		return selected.length ? selected : [''];
 	};
@@ -379,7 +407,7 @@
 
 		if (
 			chatIdProp === '' &&
-			$models.length > 0 &&
+			($models ?? []).length > 0 &&
 			!selectedModels?.some((modelId) => modelId) &&
 			!modelSearchParam
 		) {
@@ -460,7 +488,7 @@
 	$: contextThreshold = contextCompactionEnabled
 		? (getContextThreshold(
 				atSelectedModel?.id ?? selectedModels.find((id) => id),
-				$models,
+				$models ?? [],
 				params
 			) ??
 			serverContextUsage?.threshold ??
@@ -535,36 +563,36 @@
 	$: attachmentCaps = runtimeAttachmentCapabilities(attachmentModels, $config, $user, attachmentMode,
 		{ web_search: webSearchActive, image_generation: imageGenerationEnabled, code_interpreter: codeInterpreterEnabled },
 		{ ...$settings?.params, ...params }, !!$socket?.id, chat?.meta?.internal === true && chat?.meta?.type === 'note');
-	$: attachmentTerminalAvailable = attachmentMode === 'project' && !!modeTerminalId && attachmentCaps.terminal !== false && terminalCatalogAvailable;
+	$: attachmentMachineAvailable = attachmentMode === 'project' && !!modeMachineId && attachmentCaps.terminal !== false && machineCatalogAvailable;
 	let skillCatalogKey = '';
 	let skillCatalogRequest = 0;
-	let terminalCatalogAvailable = false;
+	let machineCatalogAvailable = false;
 	const refreshSkillCatalog = async (key: string, policy: Partial<AttachmentPolicy>) => {
 		skillCatalogKey = key;
 		const request = ++skillCatalogRequest;
-		terminalCatalogAvailable = false;
-		terminalSkills.set([]);
+		machineCatalogAvailable = false;
+		machineSkills.set([]);
 		try {
 			const result = await loadSkillCatalog(localStorage.token, policy);
 			if (request !== skillCatalogRequest) return;
 			skills.set(result.items.filter((skill) => skill.source !== 'terminal'));
-			terminalSkills.set(result.items.filter((skill) => skill.source === 'terminal'));
-			terminalCatalogAvailable = result.statuses.some((status) => status.source === 'terminal' && status.available === true);
+			machineSkills.set(result.items.filter((skill) => skill.source === 'terminal'));
+			machineCatalogAvailable = result.statuses.some((status) => status.source === 'terminal' && status.available === true);
 		} catch (error) {
 			if (request === skillCatalogRequest) console.error('[skill catalog]', error);
 		}
 	};
 	onDestroy(() => { attachmentRequest += 1; skillCatalogRequest += 1; });
-	$: if (JSON.stringify([attachmentMode, folderAttachments?.project_id, modeTerminalId, attachmentCaps.terminal, attachmentFolderSignature]) !== skillCatalogKey) {
-		void refreshSkillCatalog(JSON.stringify([attachmentMode, folderAttachments?.project_id, modeTerminalId, attachmentCaps.terminal, attachmentFolderSignature]),
-			{ mode: attachmentMode, projectId: folderAttachments?.project_id, terminalId: modeTerminalId, capabilities: attachmentCaps });
+	$: if (JSON.stringify([attachmentMode, folderAttachments?.project_id, modeMachineId, attachmentCaps.terminal, attachmentFolderSignature]) !== skillCatalogKey) {
+		void refreshSkillCatalog(JSON.stringify([attachmentMode, folderAttachments?.project_id, modeMachineId, attachmentCaps.terminal, attachmentFolderSignature]),
+			{ mode: attachmentMode, projectId: folderAttachments?.project_id, terminalId: modeMachineId, capabilities: attachmentCaps });
 	}
 	$: modelSkillDefaults = attachmentModels.flatMap((model) => model.info?.meta?.skillIds ?? []);
 	$: modelToolDefaults = attachmentModels.flatMap((model) => model.info?.meta?.toolIds ?? ($settings as any)?.tools ?? []);
 	$: attachmentPolicy.set({
-		mode: attachmentMode, capabilities: attachmentCaps, terminalAvailable: attachmentTerminalAvailable,
-		projectId: folderAttachments?.project_id, terminalId: modeTerminalId,
-		skillSources: Object.fromEntries([...modelSkillDefaults.map((id) => [canonicalSkillId(id, scopedSkills($skills ?? [], $terminalSkills ?? [])), '模型默认']), ...(folderAttachments?.skill_ids ?? []).map((id) => [canonicalSkillId(id, scopedSkills($skills ?? [], $terminalSkills ?? [])), `分组默认：${folderAttachments?.skill_source_id ?? ''}`])]),
+		mode: attachmentMode, capabilities: attachmentCaps, machineAvailable: attachmentMachineAvailable,
+		projectId: folderAttachments?.project_id, terminalId: modeMachineId,
+		skillSources: Object.fromEntries([...modelSkillDefaults.map((id) => [canonicalSkillId(id, scopedSkills($skills ?? [], $machineSkills ?? [])), '模型默认']), ...(folderAttachments?.skill_ids ?? []).map((id) => [canonicalSkillId(id, scopedSkills($skills ?? [], $machineSkills ?? [])), `分组默认：${folderAttachments?.skill_source_id ?? ''}`])]),
 		toolSources: Object.fromEntries([...modelToolDefaults.map((id) => [id, '模型默认']), ...(folderAttachments?.tool_ids ?? []).map((id) => [id, `分组默认：${folderAttachments?.tool_source_id ?? ''}`])])
 	});
 	$: if (!loading && !folderModeError && !attachmentsLoading && selectedModelIds.some(Boolean) && attachmentModels.length === selectedModelIds.length) {
@@ -576,7 +604,7 @@
 			};
 			if (!equal(next, attachment_overrides)) attachment_overrides = next;
 		}
-		const catalog = scopedSkills($skills ?? [], $terminalSkills ?? []);
+		const catalog = scopedSkills($skills ?? [], $machineSkills ?? []);
 		const normalized = {
 			...attachment_overrides,
 			skills: { added: canonicalSkillIds(attachment_overrides.skills.added, catalog), removed: canonicalSkillIds(attachment_overrides.skills.removed, catalog) }
@@ -590,7 +618,7 @@
 				: folderAttachments?.tool_source_id ? folderAttachments.tool_ids : modelToolDefaults);
 		if (!equal(frozen, attachment_overrides)) attachment_overrides = frozen;
 		const nextSkills = effectiveAttachments(canonicalSkillIds(attachment_overrides.defaults!.skills, catalog), attachment_overrides.skills)
-			.filter((id) => skillAvailable(catalog.find((skill) => skill.id === id), attachmentMode, attachmentCaps, attachmentTerminalAvailable));
+			.filter((id) => skillAvailable(catalog.find((skill) => skill.id === id), attachmentMode, attachmentCaps, attachmentMachineAvailable));
 		const nextTools = effectiveAttachments(attachment_overrides.defaults!.tools, attachment_overrides.tools)
 			.filter((id) => toolAvailable(($tools ?? []).find((tool) => tool.id === id), attachmentCaps));
 		previousSkillIds = nextSkills;
@@ -639,7 +667,7 @@
 	$: project = folderAttachments?.mode === 'project'
 		? { version: 1 as const, archived: readProject(activeFolder)?.archived ?? false, terminal_id: folderAttachments.terminal_id!, id: folderAttachments.project_id }
 		: readProject(activeFolder);
-	$: modeTerminalId = project?.terminal_id ?? null;
+	$: modeMachineId = project?.terminal_id ?? null;
 	$: chatMode.set({ project, ready: !loading && !folderModeError && !attachmentsLoading && attachmentsInitialized });
 	$: if (!loading && !folderModeError && !attachmentsLoading && project && $models.length > 0) {
 		const incompatibleIds = new Set(
@@ -652,7 +680,7 @@
 			atSelectedModel = undefined;
 		}
 	}
-	$: if ($selectedTerminalId !== modeTerminalId) selectedTerminalId.set(modeTerminalId);
+	$: if ($selectedMachineId !== modeMachineId) selectedMachineId.set(modeMachineId);
 	$: if (project) {
 		if (codeInterpreterEnabled) codeInterpreterEnabled = false;
 		if ($temporaryChat) temporaryChat.set(false);
@@ -663,7 +691,7 @@
 			($user?.role === 'admin' || !!$user?.permissions?.features?.code_interpreter) &&
 			selectedModelIds.length > 0 && selectedModelIds.every((id) =>
 				$models.find((model) => model.id === id)?.info?.meta?.capabilities?.code_interpreter ?? true);
-		const key = `${$chatId}:${modeTerminalId}:${selectedModelIds.join(',')}:${allowed}`;
+		const key = `${$chatId}:${modeMachineId}:${selectedModelIds.join(',')}:${allowed}`;
 		if (interpreterModeKey !== key) {
 			interpreterModeKey = key;
 			codeInterpreterEnabled = !project && allowed;
@@ -683,7 +711,8 @@
 		const currentModels = atSelectedModel?.id ? [atSelectedModel.id] : selectedModels;
 		const allModelsSupportWebSearch =
 			currentModels.filter(
-				(model) => $models.find((m) => m.id === model)?.info?.meta?.capabilities?.web_search ?? true
+				(model) =>
+					($models ?? []).find((m) => m.id === model)?.info?.meta?.capabilities?.web_search ?? true
 			).length === currentModels.length;
 
 		webSearchActive = Boolean(
@@ -701,6 +730,7 @@
 	};
 
 	const handleWebSearchToggle = (enabled: boolean) => {
+		if ($selectedFolder && !$chatId) return;
 		if (enabled && $config?.features?.enable_web_search_confirmation && !webSearchConfirmed) {
 			webSearchEnabled = false;
 			pendingWebSearchPrompt = null;
@@ -733,7 +763,18 @@
 	$: canOpenArtifacts = !embedded || !!onOpenArtifacts;
 
 	let chat: any = null;
-	let tags = [];
+	// A folder on a machine fixes it for its chats. One per chat or model is only suggested.
+	let machineFixed = false;
+	$: canUseMachine = !machineFixed || !!($machines ?? []).find((machine) => machine.id === $selectedMachineId);
+	const checkFolderMachine = async (id: string | null) => {
+		machineFixed = false;
+		const folder = id ? await loadFolderDetails(localStorage.token, id).catch(() => null) : null;
+		const machineId = machineIdOf(folder?.data);
+		const scope = ($machines ?? []).find((machine) => machine.id === machineId)?.scope;
+		if (id === chatFolderId) machineFixed = !!machineId && scope !== 'chat' && scope !== 'model';
+	};
+	$: chatFolderId = (chat ? chat.folder_id : (draftFolderId ?? $selectedFolder?.id)) ?? null;
+	$: if ($machines) void checkFolderMachine(chatFolderId);
 
 	// Non-owners may reply when the sharing mode allows it, but cannot save chat edits.
 	$: isShared = chat != null && chat.user_id !== $user?.id;
@@ -827,19 +868,19 @@
 	export let prompt = '';
 	let chatFiles: any[] = [];
 	export let files: any[] = [];
-	let terminalContext: TerminalContext | null = null;
-	let initializedTerminalChatId = '';
-	const initializeTerminalDirectory = async (id: string, signal: AbortSignal) => {
-		const context = terminalContext;
-		if (!id || initializedTerminalChatId === id || !modeTerminalId || !context?.currentDirectory ||
-			context.terminalId !== modeTerminalId || signal.aborted) return;
-		const target = resolveTerminalTarget(modeTerminalId, $terminalServers ?? [], localStorage.token, {
+	let machineContext: MachineContext | null = null;
+	let initializedMachineChatId = '';
+	const initializeMachineDirectory = async (id: string, signal: AbortSignal) => {
+		const context = machineContext;
+		if (!id || initializedMachineChatId === id || !modeMachineId || !context?.currentDirectory ||
+			context.machineId !== modeMachineId || signal.aborted) return;
+		const target = resolveMachineTarget(modeMachineId, $machines ?? [], localStorage.token, {
 			chatId: id, modelId: selectedModels[0] ?? null
 		});
 		if (!target) throw new Error($i18n.t('Terminal Not Found'));
 		const result = await setCwd(target, context.currentDirectory);
 		if (!result?.cwd) throw new Error($i18n.t('Working directory is unavailable. Check the terminal connection and path.'));
-		if (!signal.aborted && $chatId === id) initializedTerminalChatId = id;
+		if (!signal.aborted && $chatId === id) initializedMachineChatId = id;
 	};
 	const askFile = async (instruction: string, file: FilesystemFile) => {
 		if (selectedModels.includes('')) throw new Error($i18n.t('Model not selected'));
@@ -976,9 +1017,12 @@
 		return null;
 	};
 
-	const messageHasPendingAskUser = (message) => {
-		return !!getPendingAskUserFromMessage(message);
-	};
+	// With no active tasks, only finish our own replies that aren't waiting on a tool.
+	const canFinish = (message) =>
+		message?.role === 'assistant' &&
+		(message.user_id ?? chat?.user_id) === $user?.id &&
+		!message.done &&
+		!message.output?.some((item) => item?.type === 'function_call' && item.status === 'pending');
 
 	const answerPendingAskUser = async (messageId, callId, answers, timedOut = false) => {
 		if (!$chatId || !messageId || !callId) {
@@ -1246,7 +1290,32 @@
 		return chatLoadController.signal;
 	};
 	onDestroy(() => chatLoadController.abort());
+	const cacheOpenChat = () => {
+		if (loading || generating || taskIds?.length || $temporaryChat || chat?.id !== $chatId) return;
+		cacheChat({
+			...chat,
+			variables: chatVariables,
+			tasks: chatTasks,
+			task_ids: [],
+			context_usage: serverContextUsage,
+			current_message_id: history.currentId,
+			chat: {
+				...chat.chat,
+				title: $chatTitle,
+				history,
+				params,
+				files: chatFiles,
+				machine_id: $selectedMachineId,
+				working_directory:
+					machineContext?.machineId === $selectedMachineId
+						? machineContext?.currentDirectory
+						: undefined
+			}
+		});
+	};
+
 	const navigateHandler = async () => {
+		cacheOpenChat();
 		loading = true;
 		selectedFolder.set(null);
 		tabs?.resetForChatSwitch();
@@ -1297,9 +1366,9 @@
 	};
 
 	const initEmbeddedDraft = async () => {
-		startChatLoad();
+		const signal = startChatLoad();
 		modelDefaults = null;
-		terminalContext = null;
+		machineContext = embeddedDraft?.machineContext ?? null;
 		clearTimeout(saveControlsTimer);
 		await saveControls(null, true);
 		attachment_overrides = attachmentOverrides();
@@ -1312,7 +1381,6 @@
 		loading = true;
 		loadedChatIdProp = '';
 		chat = null;
-		tags = [];
 		taskIds = null;
 		chatTasks = [];
 		serverContextUsage = null;
@@ -1355,9 +1423,10 @@
 			messageInput?.setText(prompt);
 		}
 		if (!$mobile) messageInput?.focus({ preventScroll: true });
-		if (initialPrompt) {
+		if (embeddedDraft?.submit || initialPrompt) {
 			await tick();
-			submitHandler(initialPrompt);
+			if (!signal.aborted)
+				submitHandler(embeddedDraft?.submit ? embeddedDraft.prompt : initialPrompt);
 		}
 	};
 
@@ -1453,7 +1522,9 @@
 			)
 				return;
 
-			const currentModels: any[] = modelIds.map((id) => $models.find((model) => model.id === id));
+			const currentModels: any[] = modelIds.map((id) =>
+				($models ?? []).find((model) => model.id === id)
+			);
 			if (!currentModels.length || currentModels.some((model) => !model)) return;
 			const supports = (feature: string) =>
 				currentModels.every((model) => model.info?.meta?.capabilities?.[feature] ?? true);
@@ -1490,7 +1561,7 @@
 				)
 					? (currentModels[0]?.info?.meta?.videoModelId ?? '')
 					: '',
-				terminalId: modeTerminalId
+				machineId: modeMachineId
 			};
 
 			if (preserveSelections) {
@@ -1502,7 +1573,7 @@
 					codeInterpreterEnabled,
 					selectedImageModelId,
 					selectedVideoModelId,
-					terminalId: $selectedTerminalId
+					machineId: $selectedMachineId
 				};
 				if (!modelDefaults) {
 					modelDefaults = structuredClone(defaults);
@@ -1521,7 +1592,7 @@
 							...new Set([...defaults[key].filter((id: string) => !removed.includes(id)), ...added])
 						];
 					} else if (
-						(key !== 'terminalId' || equal(modelIds, defaultsModelIds)) &&
+						(key !== 'machineId' || equal(modelIds, defaultsModelIds)) &&
 						current[key] !== previous
 					) {
 						defaults[key] = current[key];
@@ -1543,9 +1614,9 @@
 			defaults.videoGenerationEnabled &&= !!featureAvailable('video_generation');
 			defaults.codeInterpreterEnabled &&= !project && !!featureAvailable('code_interpreter');
 			if (!currentModels.some((model) => model.info?.meta?.capabilities?.terminal ?? true)) {
-				defaults.terminalId = null;
+				defaults.machineId = null;
 			}
-			if (defaults.terminalId) defaults.codeInterpreterEnabled = false;
+			if (defaults.machineId) defaults.codeInterpreterEnabled = false;
 			defaultsModelIds = modelIds;
 			({
 				selectedFilterIds,
@@ -1556,7 +1627,7 @@
 				selectedImageModelId,
 				selectedVideoModelId
 			} = defaults);
-			selectedTerminalId.set(modeTerminalId);
+			selectedMachineId.set(modeMachineId);
 
 			pendingOAuthTools = [];
 			selectedToolIds.forEach((id) => {
@@ -1627,25 +1698,26 @@
 		});
 	};
 
-	const terminalEventHandler = (type: string, data: any, message: any) => {
+	const machineEventHandler = (type: string, data: any, message: any) => {
 		if (embedded) return;
 		const attachment = history.messages[message?.parentId]?.files?.find(
 			(file: any) => file.type === 'filesystem'
 		);
 		if (attachment) {
-			if (attachment.terminal_id && attachment.terminal_id !== $selectedTerminalId) return;
-			if (type === 'terminal:display_file' && terminalContext?.file?.path === data.path)
+			if (machineIdOf(attachment) && machineIdOf(attachment) !== $selectedMachineId) return;
+			if (machineEventName(type) === 'display_file' && machineContext?.file?.path === data.path)
 				showFileNavDir.set(data.path);
 			return;
 		}
-		if (type === 'terminal:display_file') {
+		const event = machineEventName(type);
+		if (event === 'display_file') {
 			if (!data?.path) return;
 			if ($settings?.terminalFileDisplay !== 'sidebar') return;
 			displayFileHandler(data.path, { showTabs, showFileNavPath }, { page: data?.page });
-		} else if (type === 'terminal:write_file' || type === 'terminal:replace_file_content') {
+		} else if (event === 'write_file' || event === 'replace_file_content') {
 			if (!data?.path) return;
 			showFileNavDir.set(data.path);
-		} else if (type === 'terminal:run_command' && !terminalContext?.file) {
+		} else if (event === 'run_command' && !machineContext?.file) {
 			showFileNavDir.set('/');
 		}
 	};
@@ -1690,6 +1762,7 @@
 	) => {
 		const currentId = history.currentId;
 		const next = incoming?.messages ?? {};
+		const idleRefresh = baseline && chat?.task_ids?.length === 0 && !taskIds?.length && !generating;
 		// An edited prompt adds a sibling; other viewers should keep their selected branch.
 		const hasNewBranch = Object.values(next).some(
 			(message: any) =>
@@ -1720,13 +1793,12 @@
 				(taskIds?.length || generating);
 			if (!local || (!ownActive && (!baseline || baseline[id] === local))) {
 				history.messages[id] = { ...local, ...message };
-				// Keep recovered replies finished unless their task is active or has been replaced.
+				const taskId = local?.meta?.task_id;
 				if (
 					local?.done === true &&
 					message.done === false &&
-					local.meta?.task_id &&
-					local.meta.task_id === message.meta?.task_id &&
-					!taskIds?.includes(local.meta.task_id)
+					taskId === message.meta?.task_id &&
+					(taskId ? !taskIds?.includes(taskId) : idleRefresh && canFinish(message))
 				) {
 					history.messages[id].done = true;
 				}
@@ -1755,7 +1827,13 @@
 			try {
 				const fresh = await getChatById(localStorage.token, id, signal);
 				if ($chatId !== id || joinedChatId !== id || signal.aborted) return;
+				// Nothing happened since the chat was shown from the cache: load the server's copy.
+				if (fresh && cachedHistory && !loading && !generating && equal(history, cachedHistory)) {
+					await loadChat(signal, fresh);
+					return;
+				}
 				chat = fresh;
+				serverContextUsage = fresh.context_usage ?? null;
 				mergeChatMessages(fresh.chat.history, baseline);
 			} catch (error) {
 				if ($chatId === id && joinedChatId === id && !signal.aborted) {
@@ -1907,6 +1985,14 @@
 				await loadChat();
 				return;
 			}
+			// A reply this page has not loaded yet ended.
+			if (
+				type === 'chat:active' &&
+				!event.data.data?.active &&
+				!$temporaryChat &&
+				!history.messages[event.message_id]
+			)
+				await loadChat();
 			if (type === 'chat:list') {
 				return;
 			}
@@ -2116,8 +2202,8 @@
 					eventConfirmationInputValue = data?.value ?? '';
 					eventConfirmationInputType = data?.input?.type ?? data?.type ?? '';
 					eventConfirmationInputOptions = data?.input?.options ?? data?.options ?? [];
-				} else if (type.startsWith('terminal:')) {
-					terminalEventHandler(type, data, message);
+				} else if (machineEventName(type)) {
+					machineEventHandler(type, data, message);
 				} else {
 					console.log('Unknown message type', data);
 				}
@@ -2342,11 +2428,12 @@
 		if (embedded) init();
 		else
 			void tick().then(() => {
-				if (!routeInitialized) void followRoute();
+				if (!routeInitialized) routeChanged = true;
 			});
 
 		return () => {
 			try {
+				cacheOpenChat();
 				cancelBrowserInteractions();
 				clearTimeout(saveControlsTimer);
 				const outgoingChatId = $chatId || chatIdProp;
@@ -2775,12 +2862,12 @@
 			context: () => {
 				const model =
 					selectedModelIds.length === 1
-						? $models.find((model) => model.id === selectedModelIds[0])
+						? ($models ?? []).find((model) => model.id === selectedModelIds[0])
 						: null;
 				return {
 					chatId: isTemporaryChatId($chatId) ? undefined : $chatId || undefined,
 					modelId: model ? model.id : '',
-					terminalId: $selectedTerminalId || undefined,
+					machineId: $selectedMachineId || undefined,
 					voiceModel: $config?.audio?.realtime?.model,
 					voice: model?.info?.meta?.voice?.voice || $config?.audio?.realtime?.voice,
 					messages: createMessagesList(history, history.currentId).map((message) => {
@@ -2836,6 +2923,39 @@
 		});
 		return () => bridge?.end();
 	});
+	/** A chat in a folder opens as one of the folder's tabs. */
+	const openInFolder = async (id: string, preserveTabs: boolean) => {
+		// Phones show one chat at a time, and links into a message need the chat itself.
+		if ($mobile || $page.url.search || $page.url.hash) return false;
+		const mounted = $openEmbeddedChatIds.has(id);
+		if (!$pendingChatRequest && !mounted && !getCachedChat(id)) void requestChat(id);
+		const found: any =
+			findFolderChat(id) ??
+			cachedChats.get(id) ??
+			(await ($pendingChatRequest?.promise ?? requestChat(id)).catch(() => null));
+		const folder = found?.folder_id
+			? await loadFolderDetails(localStorage.token, found.folder_id).catch(() => null)
+			: null;
+		if ($page.params.id !== id) return true;
+		if (!folder) return false;
+		if (mounted) pendingChatRequest.set(null);
+		const href = `/folders/${folder.id}`;
+		if ($selectedFolder?.id !== folder.id || $chatId || mainChatHref !== href) {
+			selectedFolder.set(folder);
+			await initNewChat({ preserveTabs, url: new URL(href, location.origin) });
+			await tick();
+			if ($page.params.id !== id) return true;
+		}
+		tabs?.openPageTab({ href: `/c/${id}`, label: found?.title ?? '' });
+		void tabs?.joinChatSessions(id);
+		return true;
+	};
+	const refreshFolder = async (id: string) => {
+		const folder = await loadFolderDetails(localStorage.token, id, true).catch(() => null);
+		// The sidebar copies the rest.
+		if (folder && $selectedFolder?.id === id && !equal($selectedFolder.data, folder.data))
+			selectedFolder.set({ ...$selectedFolder, data: folder.data });
+	};
 	// The layout keeps this component mounted; route changes update only the main pane.
 	let routeInitialized = false;
 	const followRoute = async () => {
@@ -2847,15 +2967,32 @@
 			chatIdProp = $page.params.id ?? '';
 		} else if ($page.params.folderId || $page.url.pathname === '/') {
 			selectedFolder.set($page.data.folder ?? null);
-			await initNewChat({ preserveTabs, url: $page.url });
+			if ($page.data.folder) void refreshFolder($page.data.folder.id);
+			// On a first load the input is on screen before set-up, so what was entered there stays.
+			await initNewChat({ preserveTabs, preserveInput: !preserveTabs, url: $page.url });
 		} else if (initialPage) {
 			if (!preserveTabs) await initNewChat();
 			loading = false;
 			tabs?.openPageTab({ href: initialPage, label: '' });
 		}
 	};
+	// Set-up checks its choices against the model list, so a page is followed once the list is in.
+	let routeChanged = false;
+	$: if (routeChanged && $models !== null) {
+		routeChanged = false;
+		void followRoute();
+	}
+	// A chat opened by link needs no model list, so its request starts before the list is in.
+	$: if (
+		routeChanged &&
+		$models === null &&
+		$page.route.id === '/(app)/c/[id]' &&
+		$page.params.id &&
+		$page.params.id !== $pendingChatRequest?.id
+	)
+		void requestChat($page.params.id);
 	afterNavigate(() => {
-		if (!embedded) void followRoute();
+		routeChanged = !embedded;
 		stopAudio();
 	});
 	beforeNavigate(({ from, to }) => {
@@ -3004,6 +3141,7 @@
 
 	const initNewChat: NonNullable<AppLayoutContext['initNewChat']> = async ({
 		preserveTabs = false,
+		preserveInput = false,
 		temporary,
 		url = initialPage || preserveTabs ? undefined : $page.url
 	} = {}) => {
@@ -3029,6 +3167,7 @@
 
 		if (preserveTabs) tabs?.carryPagesToNewChat();
 		else tabs?.resetForChatSwitch();
+		cacheOpenChat();
 		loading = true;
 		if (!embedded && $showTabs) showTabs.set(false);
 		const signal = startChatLoad();
@@ -3051,7 +3190,7 @@
 		attachmentsInitialized = false;
 		selectedToolIds = [];
 		selectedSkillIds = [];
-		if ($chatId) terminalContext = null;
+		if ($chatId) machineContext = null;
 		cancelBrowserInteractions();
 		bridge?.end();
 		console.log('initNewChat');
@@ -3070,7 +3209,7 @@
 					(temporary ?? (param ? param === 'true' : !!$settings?.temporaryChatByDefault)))
 		);
 
-		const availableModels = $models
+		const availableModels = ($models ?? [])
 			.filter((m) => !(m?.info?.meta?.hidden ?? false))
 			.filter((model) => !readProject($selectedFolder) || isProjectModelCompatible(model))
 			.map((m) => m.id);
@@ -3098,7 +3237,7 @@
 			const urlModels = (searchParams.get('models') || searchParams.get('model') || '')?.split(',');
 
 			if (urlModels.length === 1) {
-				if (!$models.find((m) => m.id === urlModels[0])) {
+				if (!($models ?? []).find((m) => m.id === urlModels[0])) {
 					// Model not found; open model selector and prefill
 					modelSearch = urlModels[0];
 				} else {
@@ -3190,7 +3329,6 @@
 			chatIdProp = '';
 			loadedChatIdProp = '';
 			chat = null;
-			tags = [];
 			serverContextUsage = null;
 		}
 		await chatTitle.set('');
@@ -3259,11 +3397,12 @@
 		};
 
 		if (signal.aborted) return;
+		if (preserveTabs) tabs?.focusMainChat();
 		loading = false;
 		await tick();
 		if (signal.aborted) return;
-		// Mounting the editor clears prompt, so apply the saved text afterward.
-		if (chatInputPrompt !== null) messageInput?.setText(chatInputPrompt);
+		// The new-chat input stays mounted through set-up, so set its text either way.
+		messageInput?.setText(chatInputPrompt || '');
 		if (modelSearch) await openModelSelectorWithSearch(modelSearch);
 
 		if ($desktopEvent) {
@@ -3298,14 +3437,17 @@
 		);
 
 		await tick();
-		if (preserveTabs) tabs?.focusMainChat();
 		if (!$mobile) messageInput?.focus({ preventScroll: true });
 	};
 
-	const loadChat = async (signal = startChatLoad()) => {
-		if (chatIdProp && chatIdProp !== $chatId) tabs?.resetForChatSwitch();
-		if (chatIdProp && chatIdProp !== $chatId) {
-			terminalContext = null;
+	// The history of a chat shown from the cache, until the server's copy replaces it.
+	let cachedHistory: typeof history | null = null;
+	const loadChat = async (signal = startChatLoad(), fresh: any = null) => {
+		const switching = chatIdProp && chatIdProp !== $chatId;
+		const activeTaskIds = taskIds;
+		if (switching) {
+			tabs?.resetForChatSwitch();
+			machineContext = null;
 			history = { messages: {}, currentId: null };
 		}
 		const initialHistory = { ...history, messages: { ...history.messages } };
@@ -3320,15 +3462,24 @@
 		}
 
 		const id = $chatId;
-		const loadedChat = await getChatById(localStorage.token, id, signal).catch(async (error) => {
-			if (tabbed && !signal.aborted) toast.error(`${error}`);
-			console.error('[note-chat] getChatById failed', {
-				chatIdProp,
-				activeChatId: $chatId,
-				error
-			});
-			return null;
-		});
+		// Queued messages are sent once the chat loads, so they wait for the server's copy.
+		const cached = switching && !$chatRequestQueues[id]?.length ? getCachedChat(id) : null;
+		// Loading changes the copy it is given; leaving the chat caches it again.
+		cachedChats.delete(id);
+		const pending = $pendingChatRequest?.id === id ? $pendingChatRequest.promise : null;
+		if (pending) pendingChatRequest.set(null);
+		const loadedChat =
+			fresh ??
+			cached ??
+			(await (pending ?? getChatById(localStorage.token, id, signal)).catch((error) => {
+				if (tabbed && !signal.aborted) toast.error(`${error}`);
+				console.error('[note-chat] getChatById failed', {
+					chatIdProp,
+					activeChatId: $chatId,
+					error
+				});
+				return null;
+			}));
 		if (signal.aborted) return;
 		noteChatDebug('getChatById completed', {
 			found: !!loadedChat,
@@ -3350,18 +3501,7 @@
 			chatFolder = folder;
 			chatFolderChatId = id;
 			folderModeError = folderLookupFailed || (!!loadedChat.folder_id && !folder && !!readProject(($folders ?? []).find((item) => item.id === loadedChat.folder_id)));
-			const loadedTags = await getTagsById(localStorage.token, id, signal).catch(async (error) => {
-				console.warn('[note-chat] getTagsById failed; continuing without tags', {
-					chatIdProp,
-					activeChatId: $chatId,
-					error
-				});
-				return [];
-			});
-			if (signal.aborted) return;
 			chat = loadedChat;
-			tags = loadedTags;
-			noteChatDebug('getTagsById completed', { tagCount: tags?.length ?? 0 });
 
 			const chatContent = chat.chat;
 			attachment_overrides = attachmentOverrides(chatContent?.attachment_overrides, chatContent);
@@ -3400,7 +3540,7 @@
 				}
 
 				chatContent.history ??= convertMessagesToHistory(chatContent.messages);
-				// Keep live updates received while the chat and tags were loading.
+				// Keep live updates received while the chat was loading.
 				for (const [id, message] of Object.entries(history.messages)) {
 					if (initialHistory.messages[id] !== message)
 						chatContent.history.messages[id] = { ...chatContent.history.messages[id], ...message };
@@ -3415,6 +3555,7 @@
 				// Sanitize history: repair orphaned references and structurally-malformed
 				// nodes from failed regenerations (#24424, #24157, #20474)
 				sanitizeHistory(history);
+				cachedHistory = cached ? { ...history, messages: { ...history.messages } } : null;
 
 				chatTitle.set(chatContent.title);
 				branchPointMessageId =
@@ -3431,7 +3572,7 @@
 				chatTasks = chat?.tasks ?? [];
 				serverContextUsage = chat?.context_usage ?? null;
 
-				autoScroll = true;
+				if (!fresh) autoScroll = true;
 				await tick();
 				if (signal.aborted) return;
 
@@ -3452,18 +3593,7 @@
 				// Reconcile active tasks with message state:
 				// If the response is already done, remaining tasks are just background
 				// work (follow-ups, title gen) that shouldn't block the input.
-				const activeTaskIds = taskIds;
-				const pendingTaskIds = await getTaskIdsByChatId(localStorage.token, id, signal)
-					.then((res) => res?.task_ids ?? [])
-					.catch((error) => {
-						console.warn('[note-chat] getTaskIdsByChatId failed; continuing without tasks', {
-							chatIdProp,
-							activeChatId: $chatId,
-							error
-						});
-						return [];
-					});
-				if (signal.aborted) return;
+				const pendingTaskIds = loadedChat.task_ids ?? [];
 				const currentMessage = history.currentId ? history.messages[history.currentId] : null;
 				noteChatDebug('task reconciliation completed', {
 					pendingTaskCount: pendingTaskIds.length,
@@ -3479,15 +3609,7 @@
 						// No active tasks and message incomplete → generation was interrupted
 						if (pendingTaskIds.length === 0) {
 							for (const message of Object.values(history.messages)) {
-								if (
-									message?.role === 'assistant' &&
-									(message.user_id ?? chat?.user_id) === $user?.id &&
-									!message.done &&
-									!messageHasPendingAskUser(message) &&
-									!message.output?.some(
-										(item) => item?.type === 'function_call' && item?.status === 'pending'
-									)
-								) {
+								if (canFinish(message)) {
 									message.done = true;
 									history = history;
 								}
@@ -3756,6 +3878,20 @@
 		void processNextInQueue($chatId);
 	};
 
+	// Takes back a message whose chat could not be set up; it returns to the input after any draft.
+	const unsendMessage = async (id: string) => {
+		const message = history.messages[id];
+		const parent = history.messages[message?.parentId];
+		if (parent) parent.childrenIds = parent.childrenIds.filter((childId: string) => childId !== id);
+		delete history.messages[id];
+		if (history.currentId === id) history.currentId = message.parentId;
+		history = history;
+		files = [...files, ...(message.files ?? [])];
+		// An emptied chat shows the placeholder's input again.
+		await tick();
+		await draftPrompt(message.content);
+	};
+
 	const chatCompletedHandler = async (_chatId, modelId, responseMessageId, messages) => {
 		// Backend handles outlet filters and persistence inline.
 		// Just refresh the sidebar chat list.
@@ -3846,7 +3982,7 @@
 
 			const responseMessages = [];
 			for (const [modelIdx, modelId] of selectedModels.entries()) {
-				const model = $models.filter((m) => m.id === modelId).at(0);
+				const model = ($models ?? []).filter((m) => m.id === modelId).at(0);
 
 				if (model) {
 					const responseMessageId = uuidv4();
@@ -3904,16 +4040,18 @@
 				scrollToBottom();
 			}
 
-			if (!$chatId) {
-				await initChatHandler(history);
+			const _chatId = $chatId || (await getChatId(history));
+			if (_chatId === null) return;
+			if (_chatId) {
+				await saveChatHandler(_chatId, history);
 			} else {
-				await saveChatHandler($chatId, history);
+				await initChatHandler(history);
 			}
 		}
 	};
 
 	const addMessages = async ({ modelId, parentId, messages }) => {
-		const model = $models.filter((m) => m.id === modelId).at(0);
+		const model = ($models ?? []).filter((m) => m.id === modelId).at(0);
 
 		let parentMessage = history.messages[parentId];
 		let currentParentId = parentMessage ? parentMessage.id : null;
@@ -3997,7 +4135,18 @@
 	};
 
 	const chatCompletionEventHandler = async (data, message, chatId, shared = false) => {
-		const { id, done, choices, content, output, sources, selected_model_id, error, usage } = data;
+		const {
+			id,
+			done,
+			choices,
+			content,
+			output,
+			sources,
+			selected_model_id,
+			strategy,
+			error,
+			usage
+		} = data;
 
 		if (error) {
 			if (shared) message.error = error;
@@ -4056,7 +4205,7 @@
 
 		if (selected_model_id) {
 			message.selectedModelId = selected_model_id;
-			message.arena = true;
+			message.strategy = strategy ?? null;
 		}
 
 		if (usage) {
@@ -4131,6 +4280,16 @@
 		bridgeRequest: { userMessageId: string; modelId: string } | null = null
 	) => {
 		if (selectedModels.includes('')) throw new Error($i18n.t('Model not selected'));
+		if ($selectedFolder && !$chatId && !bridgeRequest) {
+			if (tabs?.openFeatureTab('chat', false, inputContent, inputFiles)) {
+				atSelectedModel = undefined;
+				return { status: 'submitted' as const };
+			}
+			prompt = inputContent;
+			files = inputFiles;
+			messageInput?.setText(prompt);
+			return { status: 'deferred' as const };
+		}
 		const _files = structuredClone(inputFiles);
 
 		chatFiles.push(
@@ -4279,7 +4438,7 @@
 			return;
 		}
 
-		const model = $models.find((model) => model.id === modelId);
+		const model = ($models ?? []).find((model) => model.id === modelId);
 		if (!model) {
 			toast.error(`Model not found: ${modelId}`);
 			messageInput?.setText('');
@@ -4383,7 +4542,10 @@
 			($user?.permissions?.chat?.export ?? true));
 	// Renaming hides the menu, like the tab's close button.
 	$: chatMenu = showChatMenu && !editingTitle ? renderChatMenu : undefined;
+	$: chatStatus = showChatMenu && !$temporaryChat && !isShared ? renderChatStatus : undefined;
 	$: if (embedded && tabbed) tabActions = chatMenu;
+
+	export const getOverview = () => ({ history, chatUser: chatOwner, showMessage });
 
 	export const startRename = async () => {
 		if (
@@ -4435,13 +4597,18 @@
 		const id = $chatId;
 		generatingTitle = true;
 		titleDraft = '';
-		const messages = createMessagesList(history, history.currentId).map((message) => ({
+		const branch = createMessagesList(history, history.currentId);
+		const messages = branch.map((message) => ({
 			role: message.role,
 			content: getOutputText(message.output) || message.content || ''
 		}));
+		const modelId = selectedModels.find((modelId: string) => modelId) ?? '';
+		const responseMessage = branch
+			.filter((message) => message.role === 'assistant' && message.model === modelId)
+			.at(-1);
 		const generatedTitle = await generateTitle(
 			localStorage.token,
-			selectedModels.find((modelId: string) => modelId) ?? '',
+			responseMessage?.selectedModelId ?? modelId,
 			messages
 		).catch((error) => {
 			toast.error(`${error}`);
@@ -4512,9 +4679,9 @@
 			}
 			return id;
 		}
-		const terminalSelected =
-			$config?.features?.enable_tool_servers && !!$selectedTerminalId;
-		const needsTerminal = !!project && (ensureTerminal || terminalSelected || tabs?.hasTerminalTabs());
+		const machineSelected =
+			$config?.features?.enable_tool_servers && !!$selectedMachineId;
+		const needsTerminal = !!project && (ensureTerminal || machineSelected || tabs?.hasTerminalTabs());
 		const request = { history: _history, signal, promise: Promise.resolve<string | null>(null) };
 		request.promise = (async () => {
 			let id = $chatId;
@@ -4545,7 +4712,7 @@
 			if (id) {
 				await tabs?.attachChatViewTo(id);
 				if (history === _history && $chatId === id && !signal.aborted && createdEmptyChatIds.has(id))
-					await initializeTerminalDirectory(id, signal);
+					await initializeMachineDirectory(id, signal);
 			}
 			return history === _history && $chatId === id && !signal.aborted ? id : null;
 		})();
@@ -4556,13 +4723,13 @@
 			if (chatIdRequest === request) chatIdRequest = null;
 		}
 	};
-	setContext('ensureTerminalChat', (_history = history) => getChatId(_history, !!project, true));
-	const terminalUploads = new Map<any, Promise<void>>();
-	setContext('uploadChatTerminalFile', (fileItem: any, uploadHistory: typeof history) => {
+	setContext('ensureMachineChat', (_history = history) => getChatId(_history, !!project, true));
+	const machineUploads = new Map<any, Promise<void>>();
+	setContext('uploadChatMachineFile', (fileItem: any, uploadHistory: typeof history) => {
 		const signal = chatLoadController.signal;
 		const owner = $user?.id;
 		const current = () => !signal.aborted && history === uploadHistory && $user?.id === owner &&
-			$selectedTerminalId === fileItem.terminal_id && files.includes(fileItem);
+			$selectedMachineId === machineIdOf(fileItem) && files.includes(fileItem);
 		const upload = (async () => {
 			try {
 				const id = await getChatId(uploadHistory, !!project, true);
@@ -4574,7 +4741,7 @@
 				if (!current()) return;
 				if (!id || id !== $chatId || !messageInput) throw new Error('上传前无法准备当前会话。');
 				fileItem.session_id = id;
-				if (await messageInput.uploadTerminalFile(fileItem, id)) {
+				if (await messageInput.uploadMachineFile(fileItem, id)) {
 					if (current()) await onUpdate({ file: fileItem });
 				}
 			} catch (error) {
@@ -4588,10 +4755,10 @@
 					fileItem.error ||= '上传已中断，请移除附件后重新选择。';
 					files = [...files];
 				}
-				terminalUploads.delete(fileItem);
+				machineUploads.delete(fileItem);
 			}
 		})();
-		terminalUploads.set(fileItem, upload);
+		machineUploads.set(fileItem, upload);
 		return upload;
 	});
 	setContext('ensureChat', (_history = history) => getChatId(_history, false, true));
@@ -4648,7 +4815,7 @@
 			return { status: 'rejected' };
 		}
 		if (files.some((file: any) => file.type === 'filesystem' &&
-			(!project || file.terminal_id !== project.terminal_id))) {
+			(!project || machineIdOf(file) !== project.terminal_id))) {
 			toast.error('文件所属工作区与当前会话不一致，请重新上传。');
 			return { status: 'rejected' };
 		}
@@ -4661,6 +4828,7 @@
 			}
 		}
 		if (processing === 'uploading') return { status: 'deferred' };
+		if ($models === null) return { status: 'deferred' };
 		emitTyping(false);
 		if (bridgeRequest && (selectedModelIds.length !== 1 || !bridgeRequest.modelId))
 			return { status: 'rejected' };
@@ -4718,6 +4886,10 @@
 			return { status: 'rejected' };
 		}
 
+		if (!canUseMachine) {
+			toast.error($i18n.t('This machine is offline or not shared with you'));
+			return { status: 'rejected' };
+		}
 		if (pendingOAuthTools.some((tool) => !isSystemOAuthTool(tool.id))) {
 			toast.warning($i18n.t('Please connect all required integrations before sending a message'));
 			return { status: 'rejected' };
@@ -4730,7 +4902,7 @@
 			toast.error($i18n.t('Model not selected'));
 			return { status: 'rejected' };
 		}
-		const form = getChatVariablesForm(selectedModelIds, chatVariables, $models);
+		const form = getChatVariablesForm(selectedModelIds, chatVariables, $models ?? []);
 		if (form.conflicts.length > 0) {
 			showChatVariablesModal = true;
 			toast.error($i18n.t('Chat Variables have conflicting model definitions'));
@@ -4753,7 +4925,9 @@
 			return { status: 'rejected' };
 		}
 
+		const openingFolderTab = $selectedFolder && !$chatId && !bridgeRequest;
 		if (
+			!openingFolderTab &&
 			$config?.features?.enable_web_search_confirmation &&
 			webSearchActive &&
 			!webSearchConfirmed
@@ -4764,7 +4938,7 @@
 		}
 
 		const currentHistory = history;
-		const currentTerminalId = $selectedTerminalId;
+		const currentMachineId = $selectedMachineId;
 		processing = 'uploading';
 		try {
 			// Set up the chat before the message is posted and the input cleared, so a refusal
@@ -4772,17 +4946,17 @@
 			const _chatId = await getChatId(currentHistory);
 			if (_chatId === null) return { status: 'rejected' };
 
-			if (history !== currentHistory || $selectedTerminalId !== currentTerminalId) return { status: 'rejected' };
-			while (files.some((file) => terminalUploads.has(file))) {
-				await Promise.all(files.map((file) => terminalUploads.get(file)));
+			if (history !== currentHistory || $selectedMachineId !== currentMachineId) return { status: 'rejected' };
+			while (files.some((file) => machineUploads.has(file))) {
+				await Promise.all(files.map((file) => machineUploads.get(file)));
 			}
-			if (history !== currentHistory || $selectedTerminalId !== currentTerminalId) return { status: 'rejected' };
+			if (history !== currentHistory || $selectedMachineId !== currentMachineId) return { status: 'rejected' };
 			if (
 				files.some((file) => file.status === 'pending' && file.file instanceof File) &&
 				!(await messageInput?.uploadPendingFiles(_chatId || (await initChatHandler(history))))
 			)
 				return { status: 'rejected' };
-			if (history !== currentHistory || $selectedTerminalId !== currentTerminalId) return { status: 'rejected' };
+			if (history !== currentHistory || $selectedMachineId !== currentMachineId) return { status: 'rejected' };
 		} catch (error) {
 			toast.error(`${error}`);
 			return { status: 'rejected' };
@@ -4893,6 +5067,11 @@
 		}
 	};
 
+	// Agent ids are checked by the backend, so an unlisted one can still be sent.
+	const getModel = (id: string) =>
+		($models ?? []).find((model) => model.id === id) ??
+		(id.startsWith('agent:') ? { id, name: id.split(':').slice(2).join('/') } : undefined);
+
 	const sendMessage = async (
 		_history,
 		parentId: string,
@@ -4913,17 +5092,17 @@
 		const parent = _history.messages[parentId];
 		if (parent?.files?.some((file: any) => file.type === 'filesystem')) {
 			const attached = parent.files.filter((file: any) => file.type === 'filesystem');
-			const terminal = attached.find((file: any) => file.terminal_id)?.terminal_id;
+			const machine = machineIdOf(attached.find((file: any) => machineIdOf(file)));
 			if (
 				attached.some(
 					(file: any) =>
-						(file.terminal_id && file.terminal_id !== terminal) ||
+						(machineIdOf(file) && machineIdOf(file) !== machine) ||
 						(file.session_id && file.session_id !== $chatId)
 				)
 			)
 				throw new Error('Attached files must belong to this chat and the same terminal.');
-			if (terminal && !resolveTerminalTarget(
-				terminal, $terminalServers ?? [], localStorage.token, { chatId: $chatId, modelId }
+			if (machine && !resolveMachineTarget(
+				machine, $machines ?? [], localStorage.token, { chatId: $chatId, modelId }
 			))
 				throw new Error('The attached file’s terminal is unavailable.');
 		}
@@ -4947,7 +5126,7 @@
 		// Use a message_ids array with modelIdx to preserve separate columns for duplicate models.
 		const messageIdsList: Array<{ model_id: string; message_id: string; modelIdx: number }> = [];
 		for (const [_modelIdx, modelId] of selectedModelIds.entries()) {
-			const model = $models.filter((m) => m.id === modelId).at(0);
+			const model = getModel(modelId);
 
 			if (model) {
 				let responseMessageId = uuidv4();
@@ -4994,7 +5173,7 @@
 
 		// Vision capability check
 		for (const mid of selectedModelIds) {
-			const model = $models.filter((m) => m.id === mid).at(0);
+			const model = ($models ?? []).filter((m) => m.id === mid).at(0);
 			if (model) {
 				const hasImages = createMessagesList(_history, parentId).some((message) =>
 					message.files?.some(
@@ -5019,7 +5198,7 @@
 
 		// Single request — backend fans out to all models
 		const primaryModelId = selectedModelIds[0];
-		const primaryModel = $models.filter((m) => m.id === primaryModelId).at(0);
+		const primaryModel = getModel(primaryModelId);
 		const primaryResponseMessageId = messageIdsList[0]?.message_id;
 		let submittedTaskIds: string[] = [];
 
@@ -5141,10 +5320,10 @@
 		const filesystemAttachment = userMessage?.files?.find(
 			(file: any) => file.type === 'filesystem'
 		);
-		const requestTerminalId = filesystemAttachment?.terminal_id ?? project?.terminal_id ?? null;
-		const requestTerminalCwd =
-			terminalContext && terminalContext.terminalId === requestTerminalId
-				? terminalContext.currentDirectory
+		const requestMachineId = machineIdOf(filesystemAttachment) ?? project?.terminal_id ?? null;
+		const requestMachineCwd =
+			machineContext && machineContext.machineId === requestMachineId
+				? machineContext.currentDirectory
 				: undefined;
 		const requestFolder = activeFolder;
 
@@ -5267,8 +5446,8 @@
 		// Keep mentions in the message so the backend can resolve them.
 		const skillIds = [...selectedSkillIds];
 
-		// Only send terminal_id if the model has terminal capability enabled
-		const terminalEnabled = !!requestTerminalId &&
+		// Only send machine_id if the model has terminal capability enabled
+		const machineEnabled = !!requestMachineId &&
 			$config?.features?.enable_tool_servers && (model.info?.meta?.capabilities?.terminal ?? true);
 		const useChatVariablesFallback = !_chatId || $temporaryChat || isTemporaryChatId(_chatId);
 
@@ -5304,8 +5483,8 @@
 				attachment_overrides,
 				input_controls: inputControls,
 				...(!isShared && (!embedded || tabbed) ? browserRequestContext() : {}),
-				terminal_id: terminalEnabled && requestTerminalId ? requestTerminalId : null,
-				terminal_cwd: !_chatId ? requestTerminalCwd : undefined,
+				machine_id: machineEnabled && requestMachineId ? requestMachineId : null,
+				machine_cwd: !_chatId ? requestMachineCwd : undefined,
 				features: getFeatures(),
 				variables: {
 					...getPromptVariables(
@@ -5594,9 +5773,10 @@
 		if (history.messages[message.id].done == true) {
 			const responseMessage = history.messages[message.id];
 			responseMessage.done = false;
+			responseMessage.error = null;
 			await tick();
 
-			const model = $models
+			const model = ($models ?? [])
 				.filter((m) => m.id === (responseMessage?.selectedModelId ?? responseMessage.model))
 				.at(0);
 
@@ -5687,7 +5867,7 @@
 		let _chatId = $chatId;
 		const token = localStorage.token;
 		const owner = $user?.id;
-		const context = terminalContext;
+		const context = machineContext;
 		const creationFolder = activeFolder ?? (tabbed && draftFolderId
 			? await getFolderById(token, draftFolderId, true)
 			: null);
@@ -5705,9 +5885,9 @@
 					models: selectedModels,
 					attachment_overrides,
 					input_controls: inputControls,
-					terminal_id: $selectedTerminalId,
+					machine_id: $selectedMachineId,
 					working_directory:
-						context?.terminalId === $selectedTerminalId ? context.currentDirectory : '',
+						context?.machineId === $selectedMachineId ? context.currentDirectory : '',
 					system: $settings.system ?? undefined,
 					params: params,
 					history: _history,
@@ -5756,7 +5936,7 @@
 			if ($chatId === _chatId && $selectedFolder?.id === selectedFolderId) selectedFolder.set(null);
 		} else {
 			_chatId = isTemporaryChatId(_chatId) ? _chatId : createTemporaryChatId($socket?.id);
-			if ((prepareTerminal || ($config?.features?.enable_tool_servers && $selectedTerminalId) ||
+			if ((prepareTerminal || ($config?.features?.enable_tool_servers && $selectedMachineId) ||
 				tabs?.hasTerminalTabs()) &&
 				!(await prepareTemporaryTerminal(_chatId, _history, signal))) return '';
 			if (history !== _history || signal.aborted) return '';
@@ -5828,6 +6008,22 @@
 		return folderId ? `chat-input-folder-${folderId}` : 'chat-input';
 	};
 	const getNewChatDraftKey = () => getChatInputKey(embeddedDraftKey || null);
+
+	const getEmbeddedDraft = (text?: string, inputFiles: any[] = []) =>
+		structuredClone({
+			selectedModels: atSelectedModel ? [atSelectedModel.id] : selectedModels,
+			params,
+			attachment_overrides,
+			input_controls: inputControls,
+			history,
+			chatFiles,
+			prompt: text ?? '',
+			files: inputFiles,
+			temporary: $temporaryChat,
+			chatVariables,
+			machineContext,
+			submit: text !== undefined
+		});
 
 	const getChatInputDraft = () => ({
 		folder_defaults_key: draftDefaultsKey,
@@ -6089,8 +6285,8 @@
 		<button
 			type="button"
 			class="flex shrink-0 cursor-pointer items-center justify-center {tabbed || fullWidthTabs
-				? 'size-4 rounded text-gray-400 hover:bg-gray-200 hover:text-gray-700 dark:hover:bg-white/10 dark:hover:text-white'
-				: 'size-6 rounded-lg text-gray-500 transition hover:bg-gray-50/40 hover:text-gray-700 dark:text-gray-400 dark:hover:bg-gray-800/40 dark:hover:text-gray-200'}"
+				? 'size-4 rounded text-base-400 hover:bg-base-200 hover:text-base-700 dark:hover:bg-base-0/10 dark:hover:text-base-0'
+				: 'size-6 rounded-lg text-base-500 transition hover:bg-base-50/40 hover:text-base-700 dark:text-base-400 dark:hover:bg-base-800/40 dark:hover:text-base-200'}"
 			id={embedded ? undefined : 'chat-context-menu-button'}
 			aria-label={$i18n.t('Chat actions')}
 		>
@@ -6102,13 +6298,25 @@
 	</ChatMenu>
 {/snippet}
 
+{#snippet renderChatStatus()}
+	<ChatStatus
+		chatId={$chatId}
+		{contextUsage}
+		queuedCount={messageQueue.length}
+		taskCount={chatTasks.length}
+		onCompact={contextCompactionEnabled && !streaming && !taskIds?.length
+			? handleManualCompact
+			: undefined}
+	/>
+{/snippet}
+
 {#snippet renderTitleEditor()}
 	<input
 		bind:this={titleInput}
 		bind:value={titleDraft}
 		class="min-w-0 flex-1 bg-transparent {tabbed || fullWidthTabs
 			? 'text-sm'
-			: 'md:py-1 text-[0.9375rem]'} font-normal text-gray-700 outline-hidden dark:text-gray-300"
+			: 'md:py-1 text-[0.9375rem]'} font-normal text-base-700 outline-hidden dark:text-base-300"
 		aria-label={$i18n.t('Title')}
 		placeholder={generatingTitle ? $i18n.t('Generating...') : ''}
 		disabled={generatingTitle}
@@ -6129,7 +6337,7 @@
 
 	<Tooltip content={$i18n.t('Generate')}>
 		<button
-			class="flex size-6 shrink-0 cursor-pointer items-center justify-center rounded-lg text-gray-500 transition hover:bg-gray-50/40 hover:text-gray-700 disabled:cursor-not-allowed dark:text-gray-400 dark:hover:bg-gray-800/40 dark:hover:text-gray-200"
+			class="flex size-6 shrink-0 cursor-pointer items-center justify-center rounded-lg text-base-500 transition hover:bg-base-50/40 hover:text-base-700 disabled:cursor-not-allowed dark:text-base-400 dark:hover:bg-base-800/40 dark:hover:text-base-200"
 			aria-label={$i18n.t('Generate')}
 			disabled={generatingTitle}
 			on:mousedown={(e) => e.preventDefault()}
@@ -6144,14 +6352,14 @@
 
 <audio bind:this={audioElement} style="display: none;"></audio>
 
-{#if getChatVariablesForm(selectedModelIds, chatVariables, $models).conflicts.length > 0}
+{#if getChatVariablesForm(selectedModelIds, chatVariables, $models ?? []).conflicts.length > 0}
 	<Modal ariaLabel={$i18n.t('Chat Variables')} bind:show={showChatVariablesModal} size="md">
 		<div>
-			<div class="flex justify-between px-4 pt-3 pb-1 dark:text-gray-300">
+			<div class="flex justify-between px-4 pt-3 pb-1 dark:text-base-300">
 				<div class="self-center text-sm font-medium">{$i18n.t('Chat Variables')}</div>
 				<button
 					aria-label={$i18n.t('Close')}
-					class="self-center rounded-lg py-1 text-gray-500 transition hover:text-gray-700 dark:text-gray-400 dark:hover:text-gray-200 px-0"
+					class="self-center rounded-lg py-1 text-base-500 transition hover:text-base-700 dark:text-base-400 dark:hover:text-base-200 px-0"
 					on:click={() => {
 						showChatVariablesModal = false;
 					}}
@@ -6160,15 +6368,15 @@
 				</button>
 			</div>
 
-			<div class="px-5 pb-4 text-sm text-gray-600 dark:text-gray-300">
-				<div class="mb-2 text-xs text-gray-500 dark:text-gray-400">
+			<div class="px-5 pb-4 text-sm text-base-600 dark:text-base-300">
+				<div class="mb-2 text-xs text-base-500 dark:text-base-400">
 					{$i18n.t('Selected models define incompatible Chat Variables.')}
 				</div>
 				<div class="flex flex-col gap-1">
-					{#each getChatVariablesForm(selectedModelIds, chatVariables, $models).conflicts as conflict}
+					{#each getChatVariablesForm(selectedModelIds, chatVariables, $models ?? []).conflicts as conflict}
 						<div class="rounded-lg border border-red-200 px-3 py-2 text-xs dark:border-red-900/60">
 							<div class="font-medium text-red-600 dark:text-red-400">{conflict.key}</div>
-							<div class="mt-1 text-gray-500 dark:text-gray-400">
+							<div class="mt-1 text-base-500 dark:text-base-400">
 								{conflict.modelIds.join(', ')}
 							</div>
 						</div>
@@ -6181,7 +6389,7 @@
 	<InputVariablesModal
 		bind:show={showChatVariablesModal}
 		title={$i18n.t('Chat Variables')}
-		variables={getChatVariablesForm(selectedModelIds, chatVariables, $models).variables}
+		variables={getChatVariablesForm(selectedModelIds, chatVariables, $models ?? []).variables}
 		onSave={saveChatVariables}
 	/>
 {/if}
@@ -6202,7 +6410,7 @@
 	}}
 	on:cancel={() => (pendingUrlActions = null)}
 >
-	<div class="text-sm text-gray-500 space-y-2 max-h-60 overflow-auto break-words">
+	<div class="text-sm text-base-500 space-y-2 max-h-60 overflow-auto break-words">
 		{#if pendingUrlActions?.urls.length}
 			<p>{$i18n.t('Load content from these URLs?')}</p>
 			{#each pendingUrlActions.urls as url}
@@ -6241,7 +6449,7 @@
 		confirmDeleteChat();
 	}}
 >
-	<div class=" text-sm text-gray-500 flex-1 line-clamp-3">
+	<div class=" text-sm text-base-500 flex-1 line-clamp-3">
 		{$i18n.t('This will delete')} <span class="  font-normal">{$chatTitle}</span>.
 	</div>
 </DeleteConfirmDialog>
@@ -6290,7 +6498,7 @@
 			on:confirm={() => resolveBrowserInteraction(interaction, true)}
 			on:cancel={() => resolveBrowserInteraction(interaction, false)}
 		>
-			<div class="text-sm text-gray-500">
+			<div class="text-sm text-base-500">
 				<div class="font-medium break-all">{interaction.data.tool_call.name}</div>
 				<pre class="mt-2 max-h-64 overflow-auto whitespace-pre-wrap break-all">{JSON.stringify(
 						interaction.data.tool_call.arguments,
@@ -6323,7 +6531,7 @@
 				style="background-image: url({backgroundImage})"
 			/>
 			<div
-				class="pointer-events-none absolute top-0 left-0 w-full h-full bg-linear-to-t from-white/90 to-white/55 dark:from-gray-900/90 dark:to-gray-900/65 z-0"
+				class="pointer-events-none absolute top-0 left-0 w-full h-full bg-linear-to-t from-base-0/90 to-base-0/55 dark:from-base-900/90 dark:to-base-900/65 z-0"
 			></div>
 		{/if}
 
@@ -6341,17 +6549,20 @@
 				role={fullWidthTabs ? 'tabpanel' : undefined}
 				aria-labelledby={fullWidthTabs ? 'chat-panel-main-chat' : undefined}
 			>
-				{#if loading}
-					{#if !fullWidthTabs}
+				<!-- An empty new chat keeps its input on screen while it sets itself up. -->
+				{#if loading && (embedded || $page.url.pathname !== '/' || history.currentId)}
+					{#if !fullWidthTabs && !embeddedCollapsed}
 						<div class="flex items-center justify-center h-full w-full">
 							<Spinner className="size-5" />
 						</div>
 					{/if}
 				{:else}
 					<FilesOverlay show={dragged} />
-					{#if embedded && !tabbed}
+					{#if embedded && !tabbed && !embeddedCollapsed}
 						<div
-							class="h-8 shrink-0 flex items-center justify-between gap-2 border-b border-gray-50/80 px-3 pb-1 text-gray-700 dark:border-gray-850/40 dark:text-gray-200"
+							class="h-8 shrink-0 flex items-center justify-between gap-2 border-b border-base-50/80 pb-1 text-base-700 dark:border-base-850/40 dark:text-base-200 {embeddedInset
+								? 'px-4'
+								: 'px-3'}"
 						>
 							<div class="flex min-w-0 items-center gap-2">
 								<EmbeddedChatHistoryDropdown
@@ -6365,10 +6576,20 @@
 									onDeleteChat={onDeleteEmbeddedChat}
 								/>
 							</div>
+							{#if onCollapseEmbedded}<Tooltip content={$i18n.t('Collapse')} placement="bottom">
+									<button
+										type="button"
+										class="rounded-md py-1 text-base-500 transition hover:text-base-900 dark:hover:text-base-0 px-0"
+										on:click={() => onCollapseEmbedded?.()}
+										aria-label={$i18n.t('Collapse')}
+									>
+										<ChevronDown className="size-4" strokeWidth="2" />
+									</button>
+								</Tooltip>{/if}
 							{#if onCloseEmbedded}<Tooltip content={$i18n.t('Close')} placement="bottom">
 									<button
 										type="button"
-										class="rounded-md py-1 text-gray-500 transition hover:text-gray-900 dark:hover:text-white px-0"
+										class="rounded-md py-1 text-base-500 transition hover:text-base-900 dark:hover:text-base-0 px-0"
 										on:click={() => onCloseEmbedded?.()}
 										aria-label={$i18n.t('Close')}
 									>
@@ -6381,6 +6602,7 @@
 							tabbed={fullWidthTabs}
 							{tabTitleEditor}
 							{chatMenu}
+							{chatStatus}
 							bind:tabActions
 							bind:tabBarActions
 							{liveParticipants}
@@ -6421,10 +6643,10 @@
 											models: selectedModels,
 											attachment_overrides,
 											input_controls: inputControls,
-											terminal_id: $selectedTerminalId,
+											machine_id: $selectedMachineId,
 											working_directory:
-												terminalContext?.terminalId === $selectedTerminalId
-													? terminalContext.currentDirectory
+												machineContext?.machineId === $selectedMachineId
+													? machineContext.currentDirectory
 													: '',
 											params: params,
 											history: history,
@@ -6452,12 +6674,16 @@
 					{/if}
 					<div
 						id="chat-pane"
-						class="flex min-h-0 flex-col flex-auto z-10 w-full @container overflow-auto"
+						class="flex min-h-0 flex-col flex-auto z-10 w-full @container {embeddedCollapsed
+							? 'overflow-visible'
+							: 'overflow-auto'}"
 					>
 						<div class="sr-only" aria-live="polite" aria-atomic="true">{liveStatus}</div>
 						{#if (!tabbed && $settings?.landingPageMode === 'chat' && !$selectedFolder && !projectNewChat) || (!contextOnly && createMessagesList(history, history.currentId).length > 0)}
 							<div
 								class=" pb-2.5 flex flex-col justify-between w-full flex-auto overflow-auto h-0 max-w-full z-10 scrollbar-hidden"
+								class:hidden={embeddedCollapsed}
+								class:px-2={embeddedInset}
 								id={messagesContainerId}
 								bind:this={messagesContainerElement}
 								on:scroll={(e) => {
@@ -6468,7 +6694,6 @@
 										scrollHeight - scrollTop <= clientHeight + 5 ||
 										(autoScroll && scrollTop >= lastScrollTop);
 									lastScrollTop = scrollTop;
-									isNearTop = scrollTop <= 100;
 								}}
 							>
 								<div class=" h-full w-full flex flex-col">
@@ -6511,10 +6736,10 @@
 							{#if isShared && !chat?.write_access}
 								{#if canClone}
 									<div
-										class="pointer-events-none absolute inset-x-0 bottom-0 z-10 flex justify-center gap-2 bg-linear-to-t from-white dark:from-gray-900 to-transparent pb-5 pt-10"
+										class="pointer-events-none absolute inset-x-0 bottom-0 z-10 flex justify-center gap-2 bg-linear-to-t from-base-0 dark:from-base-900 to-transparent pb-5 pt-10"
 									>
 										<button
-											class="flex h-7 shrink-0 items-center justify-center gap-1.5 rounded-lg bg-gray-900 px-2.5 text-xs font-normal text-white transition hover:bg-black disabled:opacity-60 dark:bg-gray-100 dark:text-gray-900 dark:hover:bg-white pointer-events-auto"
+											class="flex h-7 shrink-0 items-center justify-center gap-1.5 rounded-lg bg-base-900 px-2.5 text-xs font-normal text-base-0 transition hover:bg-base-1000 disabled:opacity-60 dark:bg-base-100 dark:text-base-900 dark:hover:bg-base-0 pointer-events-auto"
 											disabled={cloning}
 											on:click={cloneSharedChat}
 										>
@@ -6529,12 +6754,12 @@
 								>
 									<MessageInput
 										browserSidebarEnabled={!isShared && (!embedded || tabbed)}
-										{selectedTerminalId}
-										{terminalSkills}
+										{selectedMachineId}
+										{machineSkills}
 										{messagesContainerId}
 										{inputId}
 										{onTemporaryChange}
-										bind:terminalContext
+										bind:machineContext
 										{typingUsers}
 										on:typing={(event) => emitTyping(event.detail)}
 										callActive={!!(bridge?.connected || bridge?.connecting)}
@@ -6569,6 +6794,8 @@
 										{contextUsage}
 										{contextCompactionEnabled}
 										{embedded}
+										autofocus={!embeddedCollapsed}
+										{onRecordedAudio}
 										compactHandler={handleManualCompact}
 										statusHandler={handleStatusCommand}
 										forkHandler={handleForkChat}
@@ -6607,7 +6834,7 @@
 									/>
 
 									<div
-										class="absolute bottom-1 text-xs text-gray-500 text-center line-clamp-1 right-0 left-0"
+										class="absolute bottom-1 text-xs text-base-500 text-center line-clamp-1 right-0 left-0"
 									>
 										<!-- {$i18n.t('LLMs can make mistakes. Verify important information.')} -->
 									</div>
@@ -6618,27 +6845,27 @@
 								{#if tabbed}
 									<div class="flex flex-1 items-center justify-center px-6">
 										<div class="max-w-56 text-center">
-											<p class="text-sm font-normal text-gray-600 dark:text-gray-300">
+											<p class="text-sm font-normal text-base-600 dark:text-base-300">
 												{$temporaryChat ? $i18n.t('Temporary chat') : $i18n.t('New Chat')}
 											</p>
-											<p class="mt-1.5 text-xs leading-relaxed text-gray-400 dark:text-gray-500">
+											<p class="mt-1.5 text-xs leading-relaxed text-base-400 dark:text-base-500">
 												{$temporaryChat
 													? $i18n.t('Messages disappear when you close this tab.')
 													: $i18n.t('Messages are saved to your chats.')}
 											</p>
 										</div>
 									</div>
-								{:else if suggestedPrompts.length > 0}
+								{:else if suggestedPrompts.length > 0 && !embeddedCollapsed}
 									<div class="flex flex-1 items-end px-5 pb-8">
 										<div class="w-full">
-											<div class="mb-2 text-[0.75rem] text-gray-300 dark:text-gray-700">
+											<div class="mb-2 text-[0.75rem] text-base-300 dark:text-base-700">
 												{$i18n.t('Suggested prompts')}
 											</div>
 											<div class="flex flex-col">
 												{#each suggestedPrompts as suggestion}
 													<button
 														type="button"
-														class="flex min-h-8 w-full items-center justify-between py-1 text-left text-[0.8125rem] leading-5 text-gray-500 transition hover:text-gray-700 dark:text-gray-500 dark:hover:text-gray-300"
+														class="flex min-h-8 w-full items-center justify-between py-1 text-left text-[0.8125rem] leading-5 text-base-500 transition hover:text-base-700 dark:text-base-500 dark:hover:text-base-300"
 														on:click={async () => {
 															await tick();
 															await submitHandler(withSelectedText(suggestion));
@@ -6654,12 +6881,12 @@
 								<div id={embedded ? messageInputDropzoneId : undefined} class="pb-2 z-10">
 									<MessageInput
 										browserSidebarEnabled={!isShared && (!embedded || tabbed)}
-										{selectedTerminalId}
-										{terminalSkills}
+										{selectedMachineId}
+										{machineSkills}
 										{messagesContainerId}
 										{inputId}
 										{onTemporaryChange}
-										bind:terminalContext
+										bind:machineContext
 										{typingUsers}
 										on:typing={(event) => emitTyping(event.detail)}
 										callActive={!!(bridge?.connected || bridge?.connecting)}
@@ -6694,6 +6921,8 @@
 										{contextUsage}
 										{contextCompactionEnabled}
 										{embedded}
+										autofocus={!embeddedCollapsed}
+										{onRecordedAudio}
 										compactHandler={handleManualCompact}
 										statusHandler={handleStatusCommand}
 										forkHandler={handleForkChat}
@@ -6742,11 +6971,16 @@
 									{selectedFolder}
 									{showFolderOverview}
 									bind:folderTabActions
-									{selectedTerminalId}
-									{terminalSkills}
+									{selectedMachineId}
+									machineSelectionEnabled={!machineFixed}
+									disabled={!canUseMachine}
+									placeholder={canUseMachine
+										? ''
+										: $i18n.t('This machine is offline or not shared with you')}
+									{machineSkills}
 									chatId={$chatId}
 									{onTemporaryChange}
-									bind:terminalContext
+									bind:machineContext
 									callActive={!!(bridge?.connected || bridge?.connecting)}
 									callEnabled={!isShared}
 									bind:selectedModelIdx
@@ -6810,9 +7044,11 @@
 				{/if}
 			</div>
 
-			{#if !embedded}
+			<!-- Restored tabs resolve their machines on mount, so they wait for the lists. -->
+			{#if !embedded && $models !== null}
 				<Tabs
 					{mainChatHref}
+					{getEmbeddedDraft}
 					chatLoading={loading}
 					chatStreaming={streaming}
 					bind:fullWidth={fullWidthTabs}
@@ -6840,7 +7076,7 @@
 							? folderTabActions
 							: tabActions}
 					tabBarActions={loading ? undefined : tabBarActions}
-					{terminalContext}
+					{machineContext}
 					bind:chatHistory={history}
 					bind:files
 					chatId={$chatId}

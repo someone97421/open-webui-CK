@@ -17,17 +17,19 @@ from open_webui.events import EVENTS, publish_event
 from open_webui.models.access_grants import AccessGrant
 from open_webui.models.automations import Automation, AutomationRun
 from open_webui.models.chat_messages import ChatMessage
+from open_webui.models.chat_views import ChatViewState
 from open_webui.models.chats import Chat, ChatFile
 from open_webui.models.comments import delete_resource_comments
 from open_webui.models.config import Config
+from open_webui.models.folder_views import FolderViewState
 from open_webui.models.folders import Folder
 from open_webui.models.notifications import emit_changes
 from open_webui.models.shared_chats import SharedChat
-from open_webui.models.tags import Tag
+from open_webui.models.tags import delete_resource_tags
 from open_webui.tasks import stop_item_tasks
 from open_webui.utils.headers import normalize_bearer_token
 from open_webui.utils.projects import PROJECT_PROTOCOL, project_config
-from open_webui.utils.terminals import get_terminal_server_url, is_terminal_orchestrator
+from open_webui.utils.machines import get_machine_url, is_terminal_orchestrator
 
 log = logging.getLogger(__name__)
 
@@ -72,7 +74,7 @@ def _deletion_headers(connection, user, project_id, owner_id):
 
 async def _terminal_for_deletion(project, user):
     config = project_config(project)
-    connections = await Config.get('terminal_server.connections', []) or []
+    connections = await Config.get('machines.connections', []) or []
     connection = next((item for item in connections if item.get('id') == config['terminal_id']), None)
     if (
         not ENABLE_TOOL_SERVERS or not connection or is_terminal_orchestrator(connection)
@@ -84,7 +86,7 @@ async def _terminal_for_deletion(project, user):
     try:
         async with aiohttp.ClientSession(timeout=aiohttp.ClientTimeout(total=10, connect=5), trust_env=True) as session:
             async with session.get(
-                f'{get_terminal_server_url(connection)}/api/config', headers=headers,
+                f'{get_machine_url(connection)}/api/config', headers=headers,
                 ssl=AIOHTTP_CLIENT_SESSION_TOOL_SERVER_SSL, allow_redirects=False,
             ) as response:
                 if response.status != 200:
@@ -104,7 +106,7 @@ async def _delete_terminal_workspace(connection, user, project_id, owner_id):
     try:
         async with aiohttp.ClientSession(timeout=aiohttp.ClientTimeout(total=120, connect=5), trust_env=True) as session:
             async with session.delete(
-                f'{get_terminal_server_url(connection)}/api/workspace',
+                f'{get_machine_url(connection)}/api/workspace',
                 headers=_deletion_headers(connection, user, project_id, owner_id),
                 ssl=AIOHTTP_CLIENT_SESSION_TOOL_SERVER_SSL, allow_redirects=False,
             ) as response:
@@ -152,22 +154,15 @@ async def delete_project(request, user, project, db):
         await db.execute(update(AutomationRun).where(AutomationRun.chat_id.in_(chat_ids)).values(chat_id=None))
         await db.execute(delete(ChatMessage).where(ChatMessage.chat_id.in_(chat_ids)))
         await db.execute(delete(ChatFile).where(ChatFile.chat_id.in_(chat_ids)))
+        await db.execute(delete(ChatViewState).where(ChatViewState.chat_id.in_(chat_ids)))
         await db.execute(delete(SharedChat).where(SharedChat.chat_id.in_(chat_ids)))
         await db.execute(delete(AccessGrant).where(AccessGrant.resource_type == 'chat', AccessGrant.resource_id.in_(chat_ids)))
         deleted_chats = (await db.execute(select(Chat.id, Chat.user_id).where(Chat.id.in_(chat_ids)))).all()
-        tag_owners = (await db.execute(select(Chat.user_id, Chat.meta).where(Chat.id.in_(chat_ids)))).all()
+        await delete_resource_tags('chat', chat_ids, db)
         await db.execute(delete(Chat).where(Chat.id.in_(chat_ids)))
-        for owner_id in {owner_id for owner_id, _ in tag_owners}:
-            tag_ids = {
-                tag for owner, meta in tag_owners if owner == owner_id
-                for tag in (meta or {}).get('tags', []) if isinstance(tag, str)
-            }
-            if tag_ids:
-                remaining = (await db.scalars(select(Chat.meta['tags']).where(Chat.user_id == owner_id))).all()
-                used_tags = {tag for tags in remaining if isinstance(tags, list) for tag in tags if isinstance(tag, str)}
-                await db.execute(delete(Tag).where(Tag.user_id == owner_id, Tag.id.in_(tag_ids - used_tags)))
         await db.execute(delete(AccessGrant).where(AccessGrant.resource_type == 'folder', AccessGrant.resource_id == project.id))
         await db.execute(update(Automation).where(Automation.folder_id == project.id).values(folder_id=None, updated_at=int(time.time_ns())))
+        await db.execute(delete(FolderViewState).where(FolderViewState.folder_id == project.id))
         await db.execute(delete(Folder).where(Folder.id == project.id, Folder.user_id == project_owner_id))
         await db.commit()
     except HTTPException:

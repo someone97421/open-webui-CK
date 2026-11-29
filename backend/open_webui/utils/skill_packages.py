@@ -35,37 +35,37 @@ def parse_terminal_package_id(id):
 
 
 async def terminal_package_request(request, user, terminal_id, *, project_id=None, chat_id=None, path='/skills/packages', method='GET', payload=None):
-    from open_webui.env import AIOHTTP_CLIENT_SESSION_TOOL_SERVER_SSL, AIOHTTP_CLIENT_TIMEOUT_TERMINAL, ENABLE_TOOL_SERVERS
+    from open_webui.env import AIOHTTP_CLIENT_SESSION_TOOL_SERVER_SSL, AIOHTTP_CLIENT_TIMEOUT_MACHINE, ENABLE_TOOL_SERVERS
     from open_webui.models.config import Config
     from open_webui.models.groups import Groups
     from open_webui.utils.access_control import has_connection_access
     from open_webui.utils.terminal_identity import terminal_identity_headers
-    from open_webui.utils.terminals import get_terminal_server_url, is_terminal_orchestrator
+    from open_webui.utils.machines import get_machine_url, is_terminal_orchestrator
     from open_webui.utils.tools import build_tool_server_headers
 
     if not ENABLE_TOOL_SERVERS:
         raise HTTPException(503, 'Terminal 服务未启用')
     if project_id:
-        from open_webui.routers.terminals import _project_agents_context
+        from open_webui.routers.machines import _project_agents_context
         connection, headers, cookies = await _project_agents_context(request, user, project_id)
         if terminal_id and connection.get('id') != terminal_id:
             raise HTTPException(409, '项目只能使用绑定的 Terminal')
     else:
-        connections = await Config.get('terminal_server.connections', []) or []
+        connections = await Config.get('machines.connections', []) or []
         connection = next((item for item in connections if item.get('id') == terminal_id), None)
         if not connection or not connection.get('enabled', True) or is_terminal_orchestrator(connection):
             raise HTTPException(503, 'Terminal 不可用或尚未配置')
         groups = {group.id for group in await Groups.get_groups_by_member_id(user.id, include_inherited=True)}
         if not await has_connection_access(user, connection, groups):
             raise HTTPException(403, '无权访问该 Terminal')
-        metadata = {'chat_id': chat_id, 'terminal_id': terminal_id}
+        metadata = {'chat_id': chat_id, 'machine_id': terminal_id}
         headers, cookies = await build_tool_server_headers(connection, request, user, metadata=metadata)
         headers = await terminal_identity_headers(request, connection, user, chat_id, headers)
     headers = {key: value for key, value in headers.items() if key.lower() != 'content-type'}
     try:
-        async with aiohttp.ClientSession(timeout=aiohttp.ClientTimeout(total=AIOHTTP_CLIENT_TIMEOUT_TERMINAL), trust_env=True) as session:
+        async with aiohttp.ClientSession(timeout=aiohttp.ClientTimeout(total=AIOHTTP_CLIENT_TIMEOUT_MACHINE), trust_env=True) as session:
             async with session.request(
-                method, get_terminal_server_url(connection) + path, json=payload, headers=headers,
+                method, get_machine_url(connection) + path, json=payload, headers=headers,
                 cookies=cookies, ssl=AIOHTTP_CLIENT_SESSION_TOOL_SERVER_SSL, allow_redirects=False,
             ) as response:
                 if not 200 <= response.status < 300:
@@ -185,27 +185,31 @@ def check_skill_policy(skill, id, metadata, *, terminal_available=True, require_
 
 
 async def load_terminal_tool_package(request, user, metadata, id, extra_params=None, *, refresh=True, require_discovery=True):
-    from open_webui.utils.terminals import get_terminal_json
+    from open_webui.utils.machines import get_machine_json, machine_id_of
+
     metadata = metadata if metadata is not None else {}
+    machine_id = machine_id_of(metadata)
+    if not machine_id:
+        return None
     id = resolved_skill_id(id, metadata)
     if require_discovery and id not in (metadata.get('skill_ids') or []):
         raise ValueError('Skill 不在当前可发现列表内')
     if len(id.split(':')) == 5:
         terminal_id, scope, scope_id, package_id = parse_terminal_package_id(id)
-        if terminal_id != metadata.get('terminal_id'):
+        if terminal_id != machine_id:
             raise ValueError('Skill 不属于当前 Terminal')
-        data = await get_terminal_json(request, user, metadata, '/skills/packages/detail?' + urlencode({'id': package_id}), extra_params)
+        data = await get_machine_json(request, user, metadata, '/skills/packages/detail?' + urlencode({'id': package_id}), extra_params)
         if data is not None:
             data = terminal_item(data, terminal_id, expected_scope=scope, expected_scope_id=scope_id)
     else:
         name = unquote(id.removeprefix('terminal:'))
-        listing = await get_terminal_json(request, user, metadata, '/skills/packages', extra_params)
+        listing = await get_machine_json(request, user, metadata, '/skills/packages', extra_params)
         matches = [item for item in (listing or {}).get('items', []) if item.get('name') == name]
         if matches:
-            data = await get_terminal_json(request, user, metadata, '/skills/packages/detail?' + urlencode({'id': matches[0]['package_id']}), extra_params)
+            data = await get_machine_json(request, user, metadata, '/skills/packages/detail?' + urlencode({'id': matches[0]['package_id']}), extra_params)
         else:
             # 旧服务器仍支持只含 SKILL.md 的 Skill；所有完整包操作要求新接口。
-            data = await get_terminal_json(request, user, metadata, '/skills/read?' + urlencode({'name': name}), extra_params)
+            data = await get_machine_json(request, user, metadata, '/skills/read?' + urlencode({'name': name}), extra_params)
         if data is not None:
             data.setdefault('files', [{'path': 'SKILL.md', 'content': data['content']}])
     if not isinstance(data, dict) or not isinstance(data.get('content'), str):
@@ -216,7 +220,7 @@ async def load_terminal_tool_package(request, user, metadata, id, extra_params=N
     digest = hashlib.sha256(json.dumps({'files': files, 'meta': data.get('meta'), 'is_active': data.get('is_active', True)}, ensure_ascii=False, sort_keys=True).encode()).hexdigest()
     context = metadata.get('chat_context') or {}
     metadata['chat_context'] = context
-    fingerprints = context.setdefault('terminal_skill_fingerprints', {}).setdefault(metadata['terminal_id'], {})
+    fingerprints = context.setdefault('terminal_skill_fingerprints', {}).setdefault(machine_id, {})
     if not refresh and id in fingerprints and fingerprints[id] != digest:
         raise ValueError('Skill 已变化，请重新调用 view_skill 后再读取')
     fingerprints[id] = digest

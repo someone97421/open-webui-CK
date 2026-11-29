@@ -62,9 +62,9 @@ async def require_project_access(user, project, *, writable=True, allow_archived
 
 async def validate_project_terminal(request, user, terminal_id: str) -> dict:
     from open_webui.utils.tools import build_tool_server_headers
-    from open_webui.utils.terminals import get_terminal_server_url, is_terminal_orchestrator
+    from open_webui.utils.machines import get_machine_url, is_terminal_orchestrator
 
-    connections = await Config.get('terminal_server.connections', []) or []
+    connections = await Config.get('machines.connections', []) or []
     connection = next((item for item in connections if item.get('id') == terminal_id), None)
     if not ENABLE_TOOL_SERVERS or not connection or not connection.get('enabled', True):
         raise HTTPException(status_code=409, detail='项目绑定的 Terminal 不可用')
@@ -88,7 +88,7 @@ async def validate_project_terminal(request, user, terminal_id: str) -> dict:
     try:
         async with aiohttp.ClientSession(timeout=aiohttp.ClientTimeout(total=5), trust_env=True) as session:
             async with session.get(
-                f'{get_terminal_server_url(connection)}/api/config', headers=headers, cookies=cookies,
+                f'{get_machine_url(connection)}/api/config', headers=headers, cookies=cookies,
                 ssl=AIOHTTP_CLIENT_SESSION_TOOL_SERVER_SSL, allow_redirects=False,
             ) as response:
                 if response.status != 200:

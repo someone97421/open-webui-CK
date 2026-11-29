@@ -1,17 +1,18 @@
 <script lang="ts">
 	export let modelId: string | null = null;
-	export let target: TerminalTarget | null | undefined = undefined;
-	import { resolveTerminalTarget } from '$lib/apis/terminal';
+	export let target: MachineTarget | null | undefined = undefined;
+	import { resolveMachineTarget } from '$lib/apis/machines';
 	import { readDroppedFiles, type DroppedEntry } from '$lib/utils/drop';
-	import type { TerminalContext } from '$lib/types';
-	import type { TerminalTarget } from '$lib/apis/terminal';
-	import { gitRequest, type GitStatus, type GitFile } from '$lib/apis/terminal/git';
-	import { coalesceFileRefresh, watchTerminalFiles } from '$lib/apis/terminal/events';
+	import { machineIdOf } from '$lib/utils/machines';
+	import type { MachineContext } from '$lib/types';
+	import type { MachineTarget } from '$lib/apis/machines';
+	import { gitRequest, type GitStatus, type GitFile } from '$lib/apis/machines/git';
+	import { coalesceFileRefresh, watchMachineFiles } from '$lib/apis/machines/events';
 	import { reverseGitDiff } from './Messages/diff';
 	import FileGitDiff from './FileNav/FileGitDiff.svelte';
 	import CloneRepository from './FileNav/CloneRepository.svelte';
 	import { gitTreePath, gitTreeStatus } from './FileNav/gitTreeStatus';
-	import { filesystemFile, type FilesystemFile } from '$lib/apis/terminal';
+	import { filesystemFile, type FilesystemFile } from '$lib/apis/machines';
 	import { autoUpdate, computePosition, flip, offset, shift } from '@floating-ui/dom';
 	import ArrowRight from '$lib/components/icons/ArrowRight.svelte';
 	import { toast } from 'svelte-sonner';
@@ -19,33 +20,33 @@
 	import type { Readable } from 'svelte/store';
 	import type { i18n as I18n } from 'i18next';
 	import {
-		terminalServers,
+		machines,
 		showFileNavPath,
 		showFileNavDir,
 		selectedFolder,
-		selectedTerminalId
+		selectedMachineId
 	} from '$lib/stores';
 	import {
-		terminalRequest,
-		type TerminalFileList,
-		TerminalRequestError,
-		getTerminalFeatures,
+		machineRequest,
+		type MachineFileList,
+		MachineRequestError,
+		getMachineFeatures,
 		getFileMatches,
 		listFiles,
 		readFile,
 		downloadFileBlob,
 		downloadFilePreview,
-		archiveFromTerminal,
-		uploadToTerminal,
+		archiveFromMachine,
+		uploadToMachine,
 		createDirectory,
 		deleteEntry,
 		moveEntry,
 		type FileEntry,
-		type TerminalContentMatch,
-		type TerminalFileMatch,
-		type TerminalFileRoot,
-		type TerminalCwd
-	} from '$lib/apis/terminal';
+		type MachineContentMatch,
+		type MachineFileMatch,
+		type MachineFileRoot,
+		type MachineCwd
+	} from '$lib/apis/machines';
 	import { isSavedChatId, isTemporaryChatId } from '$lib/utils/chatId';
 	import { copyToClipboard } from '$lib/utils';
 	import { normalizeDocumentTargetPage } from '$lib/utils/documentPreview';
@@ -73,15 +74,15 @@
 	// savedPath is only a placeholder until a directory has loaded.
 	let savedPathLoaded = false;
 	$: folderDirectory =
-		!onSelectDirectory && !chatId && $selectedFolder?.data?.terminal_id === effectiveTerminalId
+		!onSelectDirectory && !chatId && machineIdOf($selectedFolder?.data) === effectiveMachineId
 			? $selectedFolder.data.working_directory
 			: null;
-	let savedFileRoot: TerminalFileRoot | null = null;
+	let savedFileRoot: MachineFileRoot | null = null;
 	const treeExpandedCache = new Map<string, string[]>();
 	const treeContentsCache = new Map<string, [string, FileEntry[]][]>();
 
 	const i18n = getContext<Readable<I18n>>('i18n');
-	const ensureTerminalChat = getContext<(() => Promise<string | null>) | undefined>('ensureTerminalChat');
+	const ensureMachineChat = getContext<(() => Promise<string | null>) | undefined>('ensureMachineChat');
 	// Keep the error fallback discoverable by the i18n extractor.
 	// t('Unknown error')
 
@@ -139,10 +140,10 @@
 	export let overlay = false;
 	export let active = true;
 	export let gitStatus: GitStatus | null = null;
-	export let gitTarget: TerminalTarget | null = null;
+	export let gitTarget: MachineTarget | null = null;
 	export let gitDiffMode: 'unified' | 'split' = 'unified';
 	export let gitHideWhitespace = false;
-	export let terminalId: string | null = null;
+	export let machineId: string | null = null;
 	export let initialFile: { path: string; page?: number | null } | null = null;
 	export let initialDirectory: string | null = null;
 	export let onSelectDirectory: ((path: string) => void) | null = null;
@@ -150,7 +151,7 @@
 	let gitAvailable = false;
 	let cloneSupportVersion = 0;
 	async function checkCloneSupport(
-		terminal: TerminalTarget | null,
+		terminal: MachineTarget | null,
 		session: string | null,
 		enabled: boolean
 	) {
@@ -158,19 +159,19 @@
 		gitAvailable = false;
 		showCloneRepository = false;
 		if (!terminal || !enabled) return;
-		const features = await getTerminalFeatures(terminal);
+		const features = await getMachineFeatures(terminal);
 		if (!disposed && version === cloneSupportVersion) gitAvailable = features.git === true;
 	}
-	$: void checkCloneSupport(selectedTerminal, chatId, !!onSelectDirectory);
+	$: void checkCloneSupport(selectedMachine, chatId, !!onSelectDirectory);
 	export let manageFileRequests = true;
 	export let showTerminalDock = true;
 	export let onOpenFile: ((path: string, page?: number | null) => void) | null = null;
 	export let onBrowseDirectory: ((path: string) => void) | null = null;
 	export let onFilesMoved: (() => void) | null = null;
-	$: effectiveTerminalId = terminalId ?? $selectedTerminalId;
+	$: effectiveMachineId = machineId ?? $selectedMachineId;
 
 	export let chatId: string | null = null;
-	export let terminalContext: TerminalContext | null = null;
+	export let machineContext: MachineContext | null = null;
 	export let onAskFile: ((instruction: string, file: FilesystemFile) => Promise<void>) | null =
 		null;
 	let viewerRoot: HTMLDivElement;
@@ -240,7 +241,7 @@
 	export let dirty = false;
 	let diskChanged = false;
 	let overwriteChoice: ((replace: boolean) => void) | null = null;
-	let selectedFileLocation: (TerminalTarget & { path: string }) | null = null;
+	let selectedFileLocation: (MachineTarget & { path: string }) | null = null;
 	let dirtyChoice: {
 		sending: boolean;
 		resolve: (confirmed: boolean) => void;
@@ -284,8 +285,8 @@
 
 	const publishFile = () => {
 		if (!openedFile) return;
-		terminalContext = {
-			terminalId: openedFile.terminal_id!,
+		machineContext = {
+			machineId: machineIdOf(openedFile)!,
 			currentDirectory: currentPath,
 			file: openedFile
 		};
@@ -345,7 +346,7 @@
 		if (
 			!openedFile ||
 			openedFile.path !== target.path ||
-			openedFile.terminal_id !== effectiveTerminalId ||
+			machineIdOf(openedFile) !== effectiveMachineId ||
 			openedFile.session_id !== chatId
 		)
 			throw new Error('The file or terminal changed. Open it again before sending.');
@@ -355,7 +356,7 @@
 	};
 
 	$: {
-		(selectedFile, effectiveTerminalId, chatId);
+		(selectedFile, effectiveMachineId, chatId);
 		fileAsk = null;
 	}
 	$: viewerLabel = selectedExcelSheet
@@ -374,7 +375,7 @@
 			}))
 		)
 			throw new Error('Save cancelled.');
-		const current = getTerminal();
+		const current = getMachine();
 		if (
 			!target ||
 			!current ||
@@ -386,7 +387,7 @@
 			throw new Error('File is not writable.');
 		const name = target.path.split('/').pop()!;
 		const dir = target.path.slice(0, target.path.lastIndexOf('/') + 1) || '/';
-		const result = await uploadToTerminal(
+		const result = await uploadToMachine(
 			current,
 			dir,
 			new File([content], name, { type: 'text/plain' })
@@ -410,7 +411,7 @@
 	let pinnedComparison: ComparisonFile | null = null;
 	let comparison: {
 		files: [ComparisonFile, ComparisonFile];
-		terminal: TerminalTarget;
+		terminal: MachineTarget;
 		chatId: string | null;
 		opener: HTMLElement | null;
 	} | null = null;
@@ -420,10 +421,10 @@
 		size: entry.size
 	});
 	const openComparison = (files: [ComparisonFile, ComparisonFile]) => {
-		if (!selectedTerminal || files[0].path === files[1].path) return;
+		if (!selectedMachine || files[0].path === files[1].path) return;
 		comparison = {
 			files: files.map((file) => ({ ...file })) as [ComparisonFile, ComparisonFile],
-			terminal: { ...selectedTerminal },
+			terminal: { ...selectedMachine },
 			chatId,
 			opener: document.activeElement instanceof HTMLElement ? document.activeElement : null
 		};
@@ -461,7 +462,7 @@
 	// Directory state
 	let currentPath = savedPath;
 	let homeDirectory: string | null = null;
-	let fileRoot: TerminalFileRoot | null = savedFileRoot;
+	let fileRoot: MachineFileRoot | null = savedFileRoot;
 	let entries: FileEntry[] = [];
 	let currentWritable = true;
 	let loading = false;
@@ -480,7 +481,7 @@
 		if (reset) workspaceRetryAttempt = 0;
 	};
 	const scheduleWorkspaceRetry = (cause: unknown) => {
-		const retryable = !(cause instanceof TerminalRequestError) ||
+		const retryable = !(cause instanceof MachineRequestError) ||
 			cause.status === 408 || cause.status === 429 || cause.status >= 500;
 		if (disposed || !retryable || workspaceRetryAttempt >= workspaceRetryDelays.length) return;
 		clearWorkspaceRetry(false);
@@ -493,17 +494,17 @@
 		}, delay);
 	};
 	const directoryRequest = async (
-		terminal: TerminalTarget, path: string, timeoutMs = 20000
+		terminal: MachineTarget, path: string, timeoutMs = 20000
 	): Promise<unknown> => {
 		directoryController?.abort();
 		const controller = new AbortController();
 		directoryController = controller;
 		const timeout = setTimeout(() => controller.abort(), timeoutMs);
 		try {
-			return await terminalRequest(terminal, path, { signal: controller.signal });
+			return await machineRequest(terminal, path, { signal: controller.signal });
 		} catch (cause) {
 			if (controller.signal.aborted && directoryController === controller && !disposed)
-				throw new TerminalRequestError(`工作空间响应超时（${timeoutMs / 1000} 秒）`, 408);
+				throw new MachineRequestError(`工作空间响应超时（${timeoutMs / 1000} 秒）`, 408);
 			throw cause;
 		} finally {
 			clearTimeout(timeout);
@@ -513,11 +514,11 @@
 	const retryWorkspace = async (reset = true) => {
 		if (disposed || loading) return;
 		clearWorkspaceRetry(reset);
-		if (terminalChatContextPending && ensureTerminalChat) {
+		if (machineChatContextPending && ensureMachineChat) {
 			workspacePreparation = null;
-			await prepareWorkspace(chatId, effectiveTerminalId, $terminalServers);
-		} else if (selectedTerminal) {
-			await initializeDirectory(selectedTerminal, savedPathLoaded ? savedPath : undefined);
+			await prepareWorkspace(chatId, effectiveMachineId, $machines);
+		} else if (selectedMachine) {
+			await initializeDirectory(selectedMachine, savedPathLoaded ? savedPath : undefined);
 		}
 	};
 
@@ -556,7 +557,7 @@
 		if (showSearch) searchInput?.focus();
 		else containerEl?.querySelector<HTMLButtonElement>('[data-file-search-toggle]')?.focus();
 	};
-	let matchResults: TerminalFileMatch[] | null = null;
+	let matchResults: MachineFileMatch[] | null = null;
 	let matchLoading = false;
 	let matchLoadingMore = false;
 	let matchError: string | null = null;
@@ -759,8 +760,8 @@
 	let showGitDiff = false;
 	let gitFileKey = '';
 	$: treeGitStatuses = gitTreeStatus(gitStatus);
-	$: if (gitFileKey !== `${effectiveTerminalId}:${selectedFile}`) {
-		gitFileKey = `${effectiveTerminalId}:${selectedFile}`;
+	$: if (gitFileKey !== `${effectiveMachineId}:${selectedFile}`) {
+		gitFileKey = `${effectiveMachineId}:${selectedFile}`;
 		showGitDiff = false;
 	}
 	$: currentGitFile =
@@ -787,7 +788,7 @@
 	let gitBaseGeneration = 0;
 	let gitBaseKey = '';
 	const loadGitBase = async (
-		target: TerminalTarget | null,
+		target: MachineTarget | null,
 		session: string | null,
 		status: GitStatus | null,
 		file: GitFile | null,
@@ -895,12 +896,12 @@
 	let shiftKey = false;
 
 	// Terminal resolution
-	let selectedTerminal: TerminalTarget | null = null;
-	let terminalChatContextPending = false;
-	let terminalChatContextHidden = false;
-	let isPerChatTerminal = false;
+	let selectedMachine: MachineTarget | null = null;
+	let machineChatContextPending = false;
+	let machineChatContextHidden = false;
+	let isPerChatMachine = false;
 	let workspaceReadyId: string | null = null;
-	let workspaceReadyTerminalId: string | null = null;
+	let workspaceReadyMachineId: string | null = null;
 	let workspacePreparation: {
 		id: string | null;
 		selector: string | null;
@@ -908,7 +909,7 @@
 		cancel: () => void;
 	} | null = null;
 	const prepareWorkspace = async (id, selector, servers) => {
-		if (!ensureTerminalChat || disposed) return;
+		if (!ensureMachineChat || disposed) return;
 		const server = selector ? servers?.find((server) => server.id === selector) : servers?.[0];
 		const connection = server;
 		if (!connection || server?.contexts?.chat === false) return;
@@ -932,19 +933,19 @@
 		workspaceReadyId = null;
 		try {
 			const preparedId = await Promise.race([
-				ensureTerminalChat(),
+				ensureMachineChat(),
 				new Promise<never>((_, reject) => {
 					cancelWait = reject;
-					timeout = setTimeout(() => reject(new TerminalRequestError('会话准备超时（20 秒）', 408)), 20000);
+					timeout = setTimeout(() => reject(new MachineRequestError('会话准备超时（20 秒）', 408)), 20000);
 				})
 			]);
 			if (!preparedId) throw new Error('未能准备工作空间会话');
 			preparation.id = preparedId;
 			await tick();
 			if (disposed || workspacePreparation !== preparation || !preparedId ||
-				effectiveTerminalId !== selector || (chatId && chatId !== preparedId)) return;
+				effectiveMachineId !== selector || (chatId && chatId !== preparedId)) return;
 			chatId = preparedId;
-			workspaceReadyTerminalId = selector;
+			workspaceReadyMachineId = selector;
 			workspaceReadyId = preparedId;
 		} catch (cause) {
 			if (!disposed && workspacePreparation === preparation) {
@@ -959,32 +960,32 @@
 	};
 	const errorMessage = (cause: unknown) => cause instanceof Error ? cause.message : String(cause);
 
-	const getTerminal = (): TerminalTarget | null => {
-		const systemTerminal = effectiveTerminalId
-			? (($terminalServers ?? []).find((t) => t.id === effectiveTerminalId) ?? null)
-			: ($terminalServers?.[0] ?? null);
-		const chatConfig = systemTerminal?.contexts?.chat ?? {};
-		isPerChatTerminal = !!systemTerminal && (chatConfig?.context_id === 'chat_id' || systemTerminal.scope === 'chat');
-		const isolated = systemTerminal?.features?.workspace_isolation === true;
-		terminalChatContextHidden =
-			!!systemTerminal &&
-			(chatConfig === false || (isPerChatTerminal && !isolated && isTemporaryChatId(chatId)));
-		terminalChatContextPending =
-			!terminalChatContextHidden && (
-				((isPerChatTerminal || isolated) && (isolated ? !chatId : !isSavedChatId(chatId))) ||
-				(!!ensureTerminalChat && (!chatId || workspaceReadyId !== chatId ||
-					workspaceReadyTerminalId !== effectiveTerminalId))
+	const getMachine = (): MachineTarget | null => {
+		const systemMachine = effectiveMachineId
+			? (($machines ?? []).find((t) => t.id === effectiveMachineId) ?? null)
+			: ($machines?.[0] ?? null);
+		const chatConfig = systemMachine?.contexts?.chat ?? {};
+		isPerChatMachine = !!systemMachine && (chatConfig?.context_id === 'chat_id' || systemMachine.scope === 'chat');
+		const isolated = systemMachine?.features?.workspace_isolation === true;
+		machineChatContextHidden =
+			!!systemMachine &&
+			(chatConfig === false || (isPerChatMachine && !isolated && isTemporaryChatId(chatId)));
+		machineChatContextPending =
+			!machineChatContextHidden && (
+				((isPerChatMachine || isolated) && (isolated ? !chatId : !isSavedChatId(chatId))) ||
+				(!!ensureMachineChat && (!chatId || workspaceReadyId !== chatId ||
+					workspaceReadyMachineId !== effectiveMachineId))
 			);
-		if (terminalChatContextHidden || terminalChatContextPending) return null;
+		if (machineChatContextHidden || machineChatContextPending) return null;
 
 		if (target !== undefined) {
-			return target && ensureTerminalChat
+			return target && ensureMachineChat
 				? { ...target, context: { ...target.context, chatId } }
 				: target;
 		}
-		return resolveTerminalTarget(
-			effectiveTerminalId ?? systemTerminal?.id ?? null,
-			$terminalServers ?? [],
+		return resolveMachineTarget(
+			effectiveMachineId ?? systemMachine?.id ?? null,
+			$machines ?? [],
 			localStorage.token,
 			{ chatId: chatId, modelId: modelId }
 		);
@@ -993,14 +994,14 @@
 	// Detect terminal or chat changes — the explicit store references ensure
 	// Svelte re-runs this block when any of them update.
 	// The `mounted` flag prevents the initial run from racing with onMount.
-	const terminalConnectionKey = (terminal: TerminalTarget | null) => terminal
+	const machineConnectionKey = (terminal: MachineTarget | null) => terminal
 		? JSON.stringify([
 				terminal.baseUrl, terminal.key, terminal.context.userId ?? null,
 				terminal.context.chatId, terminal.context.modelId
 			])
 		: '';
-	let prevTerminalConnection = '';
-	let prevTerminalId = effectiveTerminalId;
+	let prevMachineConnection = '';
+	let prevMachineId = effectiveMachineId;
 	let prevChatId = chatId;
 	let prevFolderDirectory: string | null = null;
 	let mounted = false;
@@ -1013,16 +1014,16 @@
 	let connectionLoaded = false;
 	let displayFileRequest: (request: any) => Promise<void> = async () => {};
 	let displayDirectoryRequest: (path: string | null) => Promise<void> = async () => {};
-	$: if (mounted && selectedTerminal && directoryReady && !loading && manageFileRequests && active && $showFileNavPath)
+	$: if (mounted && selectedMachine && directoryReady && !loading && manageFileRequests && active && $showFileNavPath)
 		void displayFileRequest($showFileNavPath);
-	$: if (mounted && selectedTerminal && directoryReady && !loading && $showFileNavDir)
+	$: if (mounted && selectedMachine && directoryReady && !loading && $showFileNavDir)
 		void displayDirectoryRequest($showFileNavDir);
-	$: if (mounted && ensureTerminalChat)
-		void prepareWorkspace(chatId, effectiveTerminalId, $terminalServers);
+	$: if (mounted && ensureMachineChat)
+		void prepareWorkspace(chatId, effectiveMachineId, $machines);
 	$: {
-		(effectiveTerminalId, target, modelId, $terminalServers, chatId, workspaceReadyId, workspaceReadyTerminalId);
-		const terminal = getTerminal();
-		selectedTerminal = terminal;
+		(effectiveMachineId, target, modelId, $machines, chatId, workspaceReadyId, workspaceReadyMachineId);
+		const terminal = getMachine();
+		selectedMachine = terminal;
 
 		const chatChanged = chatId !== prevChatId;
 		if (!terminal) {
@@ -1033,16 +1034,16 @@
 		const folderChanged = folderDirectory !== prevFolderDirectory;
 		prevFolderDirectory = folderDirectory;
 
-		const connection = terminalConnectionKey(terminal);
-		const terminalChanged = terminal &&
-			(connection !== prevTerminalConnection || effectiveTerminalId !== prevTerminalId);
-		if (terminalChanged) {
-			prevTerminalConnection = connection;
-			prevTerminalId = effectiveTerminalId;
+		const connection = machineConnectionKey(terminal);
+		const machineChanged = terminal &&
+			(connection !== prevMachineConnection || effectiveMachineId !== prevMachineId);
+		if (machineChanged) {
+			prevMachineConnection = connection;
+			prevMachineId = effectiveMachineId;
 		}
 
-		if (chatChanged || terminalChanged || !terminal) {
-			if (chatChanged || terminalChanged) clearWorkspaceRetry();
+		if (chatChanged || machineChanged || !terminal) {
+			if (chatChanged || machineChanged) clearWorkspaceRetry();
 			directoryController?.abort();
 			directoryController = null;
 			directoryReady = false;
@@ -1050,12 +1051,12 @@
 			pinnedComparison = null;
 		}
 
-		if (mounted && terminal && (!connectionLoaded || terminalChanged || chatChanged || folderChanged)) {
+		if (mounted && terminal && (!connectionLoaded || machineChanged || chatChanged || folderChanged)) {
 			connectionLoaded = true;
 			++loadGeneration;
 			savedPathLoaded = false;
 			openedFile = null;
-			if (terminalContext) terminalContext = { ...terminalContext, file: null };
+			if (machineContext) machineContext = { ...machineContext, file: null };
 			loading = true;
 			error = null;
 			entries = [];
@@ -1161,7 +1162,7 @@
 
 	const queueFileSearch = (
 		query: string,
-		terminal: TerminalTarget | null,
+		terminal: MachineTarget | null,
 		path: string,
 		hiddenVisible: boolean,
 		activeFile: string | null
@@ -1200,14 +1201,14 @@
 		}, 200);
 	};
 
-	$: queueFileSearch(searchText, selectedTerminal, currentPath, showHidden, selectedFile);
+	$: queueFileSearch(searchText, selectedMachine, currentPath, showHidden, selectedFile);
 
 	const loadMoreMatches = async () => {
 		const offset = nextMatchOffset;
 		if (offset === null || !isSearching || matchLoading || matchLoadingMore || matchLoadMoreError) {
 			return;
 		}
-		const terminal = selectedTerminal;
+		const terminal = selectedMachine;
 		if (!terminal) return;
 
 		const requestId = matchRequestId;
@@ -1249,7 +1250,7 @@
 		return parts.at(-1) ?? '/';
 	};
 
-	const setFileRoot = (root?: TerminalFileRoot) => {
+	const setFileRoot = (root?: MachineFileRoot) => {
 		const previousRoot = fileRoot?.path ?? null;
 		fileRoot = root?.path
 			? {
@@ -1272,12 +1273,12 @@
 		return isInsideFileRoot(path) ? asDirectoryPath(path) : fileRoot.path;
 	};
 
-	const rootFromCwd = (cwd: TerminalCwd | null) => {
+	const rootFromCwd = (cwd: MachineCwd | null) => {
 		const rootPath = cwd?.root?.path ? asDirectoryPath(cwd.root.path) : null;
 		return rootPath && rootPath !== '/' ? cwd?.root : undefined;
 	};
 
-	const applyCwd = (cwd: TerminalCwd | null) => {
+	const applyCwd = (cwd: MachineCwd | null) => {
 		homeDirectory = cwd?.home ? asDirectoryPath(cwd.home) : null;
 		const cwdPath = cwd?.cwd ? asDirectoryPath(cwd.cwd) : null;
 		setFileRoot(rootFromCwd(cwd));
@@ -1350,9 +1351,9 @@
 		if (disposed) return;
 		if (!(await protectBuffer())) return;
 		const generation = ++loadGeneration;
-		const selector = effectiveTerminalId,
+		const selector = effectiveMachineId,
 			session = chatId;
-		const terminal = selectedTerminal;
+		const terminal = selectedMachine;
 		if (!terminal) return;
 		let directory = clampToFileRoot(path);
 		if (options.restoreTree) {
@@ -1373,15 +1374,15 @@
 		clearFilePreview();
 		clearSelection();
 
-		let result: TerminalFileList | null = null;
+		let result: MachineFileList | null = null;
 		let failure: unknown = new Error('目录加载失败，请检查 Terminal 连接');
 		let usedFallback = false;
 		const readDirectory = async (target: string) => {
 			const result = (await directoryRequest(
 				terminal, `/files/list?directory=${encodeURIComponent(target)}`
-			)) as TerminalFileList;
+			)) as MachineFileList;
 			if (!Array.isArray(result?.entries))
-				throw new TerminalRequestError('Terminal 返回了无效的文件列表', 502);
+				throw new MachineRequestError('Terminal 返回了无效的文件列表', 502);
 			return result;
 		};
 		try {
@@ -1389,8 +1390,8 @@
 		} catch (cause) {
 			result = null;
 			failure = cause;
-			if (!disposed && generation === loadGeneration && selector === effectiveTerminalId &&
-				session === chatId && options.fallbackPath && cause instanceof TerminalRequestError &&
+			if (!disposed && generation === loadGeneration && selector === effectiveMachineId &&
+				session === chatId && options.fallbackPath && cause instanceof MachineRequestError &&
 				(cause.status === 403 || cause.status === 404)) {
 				const fallback = clampToFileRoot(options.fallbackPath);
 				if (fallback !== directory) {
@@ -1404,7 +1405,7 @@
 				}
 			}
 		}
-		if (disposed || generation !== loadGeneration || selector !== effectiveTerminalId || session !== chatId)
+		if (disposed || generation !== loadGeneration || selector !== effectiveMachineId || session !== chatId)
 			return;
 		loading = false;
 
@@ -1419,7 +1420,7 @@
 			savedPathLoaded = true;
 			currentPath = directory;
 			pushNavHistory(directory);
-			terminalContext = { terminalId: selector, currentDirectory: directory };
+			machineContext = { machineId: selector, currentDirectory: directory };
 			currentWritable = result.writable !== false;
 			entries = normalizeEntries(result.entries);
 			treeCache = new Map(treeCache).set(directory, entries);
@@ -1430,7 +1431,7 @@
 	};
 
 	const fetchExpandedDir = async (path: string) => {
-		const terminal = selectedTerminal;
+		const terminal = selectedMachine;
 		if (!terminal) return null;
 		const directory = asDirectoryPath(path);
 		loadingDirs = new Set(loadingDirs).add(directory);
@@ -1452,15 +1453,15 @@
 			await retryWorkspace();
 			return;
 		}
-		const terminal = selectedTerminal;
+		const terminal = selectedMachine;
 		if (!terminal || loading) return;
 		const refresh = ++refreshes;
 		const generation = loadGeneration;
-		const connection = terminalConnectionKey(terminal);
+		const connection = machineConnectionKey(terminal);
 		const paths = [currentPath, ...expandedDirs];
 		const listings = await Promise.all(paths.map((path) => listFiles(terminal, path, signal)));
 		if (disposed || signal?.aborted || refresh !== refreshes || generation !== loadGeneration ||
-			loading || currentPath !== paths[0] || connection !== terminalConnectionKey(selectedTerminal)) return;
+			loading || currentPath !== paths[0] || connection !== machineConnectionKey(selectedMachine)) return;
 		if (listings[0]) {
 			error = null;
 			currentWritable = listings[0].writable !== false;
@@ -1484,8 +1485,8 @@
 	let watchedFolder = '';
 	let stopWatching: (() => void) | undefined;
 	let folderRefresh: ReturnType<typeof coalesceFileRefresh> | undefined;
-	const watchFolder = async (terminal: TerminalTarget | null, directory: string, on: boolean, session: string | null) => {
-		const connection = terminalConnectionKey(terminal);
+	const watchFolder = async (terminal: MachineTarget | null, directory: string, on: boolean, session: string | null) => {
+		const connection = machineConnectionKey(terminal);
 		const folder = on && terminal ? JSON.stringify([connection, session, directory]) : '';
 		if (folder === watchedFolder) return;
 		watchedFolder = folder;
@@ -1495,7 +1496,7 @@
 		if (!terminal || !folder) return;
 		const controller = new AbortController();
 		const current = () => !disposed && !controller.signal.aborted && directory === currentPath &&
-			session === (chatId ?? null) && connection === terminalConnectionKey(selectedTerminal);
+			session === (chatId ?? null) && connection === machineConnectionKey(selectedMachine);
 		const batch = coalesceFileRefresh(async (signal) => {
 			if (current() && !loading && !selectedFile && !comparison) await refreshDirectoryListing(signal);
 		});
@@ -1506,8 +1507,8 @@
 			batch.stop();
 			stopSocket?.();
 		};
-		if (!(terminal.features?.events ?? (await getTerminalFeatures(terminal, controller.signal)).events) || !current()) return;
-		stopSocket = watchTerminalFiles(
+		if (!(terminal.features?.events ?? (await getMachineFeatures(terminal, controller.signal)).events) || !current()) return;
+		stopSocket = watchMachineFiles(
 			terminal,
 			directory,
 			batch.request,
@@ -1515,7 +1516,7 @@
 		);
 	};
 	$: void watchFolder(
-		selectedTerminal,
+		selectedMachine,
 		currentPath,
 		mounted && active && savedPathLoaded && !loading && !selectedFile && !comparison && !onSelectDirectory,
 		chatId ?? null
@@ -1532,7 +1533,7 @@
 		}
 
 		expandedDirs = new Set(expandedDirs).add(directory);
-		terminalContext = { terminalId: effectiveTerminalId, currentDirectory: directory };
+		machineContext = { machineId: effectiveMachineId, currentDirectory: directory };
 		saveTreeState();
 
 		const result = await fetchExpandedDir(directory);
@@ -1577,11 +1578,11 @@
 		selectedFileWritable = entry.writable !== false;
 		pushNavHistory(parentPath, filePath);
 
-		const terminal = selectedTerminal;
+		const terminal = selectedMachine;
 		if (!terminal) return;
 
 		const generation = ++loadGeneration;
-		const selector = effectiveTerminalId!,
+		const selector = effectiveMachineId!,
 			session = chatId;
 		const previousView =
 			openedFile?.path === filePath
@@ -1593,9 +1594,9 @@
 					}
 				: null;
 		const current = () =>
-			generation === loadGeneration && selector === effectiveTerminalId && session === chatId;
+			generation === loadGeneration && selector === effectiveMachineId && session === chatId;
 		openedFile = null;
-		if (terminalContext) terminalContext = { ...terminalContext, file: null };
+		if (machineContext) machineContext = { ...machineContext, file: null };
 		dirty = false;
 		diskChanged = false;
 		selectedFileLocation = { ...terminal, path: filePath };
@@ -1732,7 +1733,7 @@
 		}
 	};
 
-	const openFileMatch = async (match: TerminalFileMatch) => {
+	const openFileMatch = async (match: MachineFileMatch) => {
 		if (match.type === 'directory') {
 			searchQuery = '';
 			await loadDir(match.path);
@@ -1749,7 +1750,7 @@
 		} as BrowserRow);
 	};
 
-	const openContentMatch = async (match: TerminalFileMatch, contentMatch: TerminalContentMatch) => {
+	const openContentMatch = async (match: MachineFileMatch, contentMatch: MachineContentMatch) => {
 		await openFileMatch(match);
 		fileSearchTarget = {
 			line: contentMatch.line,
@@ -1762,7 +1763,7 @@
 	let downloading = false;
 
 	const downloadFile = async (path: string) => {
-		const terminal = selectedTerminal;
+		const terminal = selectedMachine;
 		if (!terminal || downloading) return;
 
 		downloading = true;
@@ -1771,7 +1772,7 @@
 			// Directories end with '/', downloaded as a ZIP archive
 			const isDir = path.endsWith('/');
 			const result = isDir
-				? await archiveFromTerminal(terminal, [path.replace(/\/$/, '')])
+				? await archiveFromMachine(terminal, [path.replace(/\/$/, '')])
 				: await downloadFileBlob(terminal, path);
 			if (!result) {
 				toast.error($i18n.t('Download failed'));
@@ -1790,8 +1791,8 @@
 	};
 
 	$: dragContext = JSON.stringify([
-		selectedTerminal?.baseUrl,
-		selectedTerminal?.context.modelId,
+		selectedMachine?.baseUrl,
+		selectedMachine?.context.modelId,
 		chatId ?? null
 	]);
 
@@ -1813,7 +1814,7 @@
 		e.stopPropagation();
 		isDragOver = false;
 
-		const terminal = selectedTerminal;
+		const terminal = selectedMachine;
 		if (selectedFile || !terminal || !currentWritable) return;
 
 		const rawMove = e.dataTransfer?.getData('application/x-terminal-file-move');
@@ -1831,12 +1832,12 @@
 	};
 
 	const handleUploadEntries = async (input: UploadEntry[] | Promise<UploadEntry[]>) => {
-		const terminal = selectedTerminal;
+		const terminal = selectedMachine;
 		if (!terminal || !currentWritable || uploading) return;
 		const destination = currentPath;
 		const sessionId = chatId;
-		const connection = terminalConnectionKey(terminal);
-		const current = () => !disposed && chatId === sessionId && terminalConnectionKey(selectedTerminal) === connection;
+		const connection = machineConnectionKey(terminal);
+		const current = () => !disposed && chatId === sessionId && machineConnectionKey(selectedMachine) === connection;
 		uploading = true;
 		try {
 			for (const entry of await input) {
@@ -1849,7 +1850,7 @@
 				}
 				const path = `${destination.replace(/\/$/, '')}/${entry.path}`;
 				const result = entry.file
-					? await uploadToTerminal(
+					? await uploadToMachine(
 							terminal,
 							path.slice(0, path.lastIndexOf('/')) || '/',
 							entry.file
@@ -1900,7 +1901,7 @@
 		newFolderName = '';
 		if (!name) return;
 
-		const terminal = selectedTerminal;
+		const terminal = selectedMachine;
 		if (!terminal) return;
 
 		const result = await createDirectory(terminal, `${currentPath}${name}`);
@@ -1930,14 +1931,14 @@
 		newFileName = '';
 		if (!name) return;
 
-		const terminal = selectedTerminal;
+		const terminal = selectedMachine;
 		if (!terminal || !currentWritable) return;
 		const destination = currentPath;
 		const sessionId = chatId;
-		const connection = terminalConnectionKey(terminal);
-		const current = () => !disposed && chatId === sessionId && terminalConnectionKey(selectedTerminal) === connection;
+		const connection = machineConnectionKey(terminal);
+		const current = () => !disposed && chatId === sessionId && machineConnectionKey(selectedMachine) === connection;
 		const emptyFile = new File([''], name, { type: 'application/octet-stream' });
-		const result = await uploadToTerminal(terminal, destination, emptyFile);
+		const result = await uploadToMachine(terminal, destination, emptyFile);
 		if (!current()) return;
 		toast[result ? 'success' : 'error'](
 			result ? $i18n.t('File created') : $i18n.t('Failed to create file')
@@ -1951,7 +1952,7 @@
 
 	// Delete
 	const handleDelete = async (path: string, name: string) => {
-		const terminal = selectedTerminal;
+		const terminal = selectedMachine;
 		if (!terminal || !currentWritable) return;
 
 		const result = await deleteEntry(terminal, path);
@@ -1978,7 +1979,7 @@
 	};
 
 	const moveOne = async (source: string, destFolder: string) => {
-		const terminal = selectedTerminal;
+		const terminal = selectedMachine;
 		if (!terminal || !currentWritable) return false;
 
 		const cleanSource = normalizePath(source).replace(/\/$/, '');
@@ -2029,7 +2030,7 @@
 
 	// Rename
 	const handleRename = async (oldPath: string, newName: string) => {
-		const terminal = selectedTerminal;
+		const terminal = selectedMachine;
 		if (!terminal || !newName || !currentWritable) return;
 
 		const dir = oldPath.substring(0, oldPath.lastIndexOf('/') + 1) || currentPath;
@@ -2246,12 +2247,12 @@
 	};
 
 	const dragAttachments = (event: DragEvent, path: string) => {
-		if (!effectiveTerminalId) return;
+		if (!effectiveMachineId) return;
 		const paths = selectedEntries.has(path) ? selectedEntries : new Set([path]);
 		const attachments = visibleEntries
 			.filter((entry) => entry.type === 'file' && paths.has(entry.fullPath))
 			.map((entry) =>
-				filesystemFile({ ...entry, path: entry.fullPath }, effectiveTerminalId!, chatId ?? null)
+				filesystemFile({ ...entry, path: entry.fullPath }, effectiveMachineId!, chatId ?? null)
 			);
 		if (attachments.length)
 			event.dataTransfer?.setData('application/x-terminal-file', JSON.stringify(attachments));
@@ -2307,7 +2308,7 @@
 	};
 
 	const bulkDelete = async () => {
-		const terminal = selectedTerminal;
+		const terminal = selectedMachine;
 		if (!terminal || !selectedEntriesWritable) return;
 
 		const paths = [...selectedEntries];
@@ -2325,7 +2326,7 @@
 	};
 
 	const bulkDownload = async () => {
-		const terminal = selectedTerminal;
+		const terminal = selectedMachine;
 		if (!terminal || downloading) return;
 
 		const paths = [...selectedEntries].map((p) => p.replace(/\/$/, ''));
@@ -2341,7 +2342,7 @@
 		const toastId = toast.loading($i18n.t('Preparing download...'));
 		try {
 			// Archive everything into a single ZIP
-			const result = await archiveFromTerminal(terminal, paths);
+			const result = await archiveFromMachine(terminal, paths);
 			if (!result) {
 				toast.error($i18n.t('Download failed'));
 				return;
@@ -2386,28 +2387,28 @@
 		}
 	};
 
-	const initializeDirectory = async (terminal: TerminalTarget, directory?: string) => {
+	const initializeDirectory = async (terminal: MachineTarget, directory?: string) => {
 		const generation = ++loadGeneration;
-		const selector = effectiveTerminalId;
+		const selector = effectiveMachineId;
 		const session = chatId;
 		const current = () => !disposed && generation === loadGeneration &&
-			selector === effectiveTerminalId && session === chatId &&
-			selectedTerminal?.baseUrl === terminal.baseUrl && selectedTerminal?.key === terminal.key;
+			selector === effectiveMachineId && session === chatId &&
+			selectedMachine?.baseUrl === terminal.baseUrl && selectedMachine?.key === terminal.key;
 		clearWorkspaceRetry(false);
 		directoryReady = false;
 		loading = true;
 		loadingStage = '正在连接工作空间';
 		error = null;
 		try {
-			const serverCwd = (await directoryRequest(terminal, '/files/cwd', 60000)) as TerminalCwd;
+			const serverCwd = (await directoryRequest(terminal, '/files/cwd', 60000)) as MachineCwd;
 			if (!current()) return;
 			if (!serverCwd?.cwd && !serverCwd?.root?.path && !serverCwd?.home)
-				throw new TerminalRequestError('Terminal 未返回工作空间目录', 502);
+				throw new MachineRequestError('Terminal 未返回工作空间目录', 502);
 			const serverPath = applyCwd(serverCwd);
 			if (!savedPathLoaded) currentPath = serverPath;
 			const targetDirectory = clampToFileRoot(
 				pendingDirectory ?? directory ?? initialView?.directory ?? initialDirectory ?? folderDirectory ??
-				(terminalContext?.terminalId === selector ? terminalContext.currentDirectory : serverPath)
+				(machineContext?.machineId === selector ? machineContext.currentDirectory : serverPath)
 			);
 			if (initialFile) {
 				const file = initialFile;
@@ -2415,7 +2416,7 @@
 				const slash = path.lastIndexOf('/');
 				const fileDir = clampToFileRoot(slash > 0 ? path.slice(0, slash + 1) : '/');
 				if (!(await loadDir(fileDir, { syncCwd: false, fallbackPath: serverPath }))) return;
-				if (disposed || selector !== effectiveTerminalId || session !== chatId || !selectedTerminal) return;
+				if (disposed || selector !== effectiveMachineId || session !== chatId || !selectedMachine) return;
 				await openEntry(
 					entries.find((entry) => entry.name === path.slice(slash + 1)) ?? {
 						name: path.slice(slash + 1), type: 'file', writable: currentWritable
@@ -2430,9 +2431,9 @@
 				});
 				if (!loaded) return;
 			}
-			if (!disposed && selector === effectiveTerminalId && session === chatId) {
+			if (!disposed && selector === effectiveMachineId && session === chatId) {
 				await restoreView();
-				if (disposed || selector !== effectiveTerminalId || session !== chatId) return;
+				if (disposed || selector !== effectiveMachineId || session !== chatId) return;
 				directoryReady = true;
 				onViewChange?.(captureView());
 				const pending = pendingDirectory;
@@ -2453,7 +2454,7 @@
 		showHidden = localStorage.getItem('fileNav:showHidden') === 'true';
 		viewMode = localStorage.getItem('fileNav:viewMode') === 'grid' ? 'grid' : 'list';
 		const unsubFileNav = showFileNavPath.subscribe(displayFileRequest = async (request) => {
-			if (onSelectDirectory || !manageFileRequests || !active || !request || !selectedTerminal || !directoryReady || loading || comparison) return;
+			if (onSelectDirectory || !manageFileRequests || !active || !request || !selectedMachine || !directoryReady || loading || comparison) return;
 			showFileNavPath.set(null);
 			let filePath = typeof request === 'string' ? request : request.path;
 			const targetPage = typeof request === 'string' ? null : request.page;
@@ -2469,10 +2470,10 @@
 
 			// Always reload directory to ensure entries are fresh
 			if (!(await protectBuffer())) return;
-			const selector = effectiveTerminalId,
+			const selector = effectiveMachineId,
 				session = chatId;
 			if (!(await loadDir(dir, { syncCwd: false }))) return;
-			if (selector !== effectiveTerminalId || session !== chatId || currentPath !== dir || dirty)
+			if (selector !== effectiveMachineId || session !== chatId || currentPath !== dir || dirty)
 				return;
 			await tick();
 
@@ -2486,7 +2487,7 @@
 		});
 
 		const unsubFileNavDir = showFileNavDir.subscribe(displayDirectoryRequest = async (filePath) => {
-			if (onSelectDirectory || !active || !filePath || !selectedTerminal || !directoryReady || loading || effectiveTerminalId !== $selectedTerminalId) return;
+			if (onSelectDirectory || !active || !filePath || !selectedMachine || !directoryReady || loading || effectiveMachineId !== $selectedMachineId) return;
 			showFileNavDir.set(null);
 			filePath = normalizePath(filePath);
 			if (!isInsideFileRoot(filePath)) {
@@ -2531,8 +2532,8 @@
 				document.visibilityState === 'visible' &&
 				!comparison &&
 				!selectedFile &&
-				selectedTerminal &&
-				!terminalChatContextPending &&
+				selectedMachine &&
+				!machineChatContextPending &&
 				!loading
 			) {
 				loadDir(currentPath, { preserveTree: true, syncCwd: false });
@@ -2660,9 +2661,9 @@
 	{/key}
 {/if}
 
-{#if terminalChatContextHidden}
+{#if machineChatContextHidden}
 	<div class="hidden"></div>
-{:else if terminalChatContextPending}
+{:else if machineChatContextPending}
 	<div class="flex-1 flex flex-col items-center justify-center p-6 text-center">
 		<Icon
 			name="terminal"
@@ -2677,12 +2678,12 @@
 						{#if workspaceRetryDelay}正在重连（{workspaceRetryAttempt}/3）{:else}工作空间准备失败，点击重试{/if}
 					</button>
 				</Tooltip>
-			{:else if ensureTerminalChat}
+			{:else if ensureMachineChat}
 				<div class="flex items-center gap-2"><Spinner className="size-4" />{loadingStage}</div>
 			{:else}{$i18n.t('Start the chat to use this terminal.')}{/if}
 		</div>
 	</div>
-{:else if !selectedTerminal}
+{:else if !selectedMachine}
 	<div class="flex-1 flex flex-col items-center justify-center p-6 text-center">
 		<Icon
 			name="terminal"
@@ -2753,7 +2754,7 @@
 			onGoForward={goForward}
 			onNavigate={initialFile && onBrowseDirectory ? onBrowseDirectory : loadDir}
 			listFolders={async (path) => {
-				const terminal = selectedTerminal;
+				const terminal = selectedMachine;
 				const entries =
 					treeCache.get(path) ?? (terminal ? (await listFiles(terminal, path))?.entries : null);
 				return (entries ?? [])
@@ -2766,10 +2767,10 @@
 					const fileName = file.split('/').pop() ?? '';
 					const generation = loadGeneration;
 					const session = chatId;
-					const connection = terminalConnectionKey(selectedTerminal);
+					const connection = machineConnectionKey(selectedMachine);
 					await refreshBrowser();
 					if (disposed || generation !== loadGeneration || session !== chatId ||
-						connection !== terminalConnectionKey(selectedTerminal) || selectedFile !== file) return;
+						connection !== machineConnectionKey(selectedMachine) || selectedFile !== file) return;
 					openEntry(
 						entries.find((entry) => entry.name === fileName) ?? {
 							name: fileName,
@@ -2885,7 +2886,7 @@
 				</button>
 			</Tooltip>
 
-			{#if getFileExt(selectedFile) === 'xlsx' && selectedTerminal}
+			{#if getFileExt(selectedFile) === 'xlsx' && selectedMachine}
 				<Tooltip content={$i18n.t('Save')}>
 					<button
 						type="button"
@@ -3066,8 +3067,8 @@
 					/>
 				{/if}
 				<div class="h-full" class:hidden={showGitDiff}>
-					{#if supportsComments(selectedFile) && selectedTerminal}
-						{#key `${selectedTerminal.baseUrl}|${selectedTerminal.context.modelId}|${selectedTerminal.key}|${chatId}|${selectedFile}|${commentGeneration}`}
+					{#if supportsComments(selectedFile) && selectedMachine}
+						{#key `${selectedMachine.baseUrl}|${selectedMachine.context.modelId}|${selectedMachine.key}|${chatId}|${selectedFile}|${commentGeneration}`}
 							<CommentFilePreview
 								bind:this={commentPreviewRef}
 								bind:dirty
@@ -3078,7 +3079,7 @@
 									onViewChange?.({ ...captureView(), preview, dirty: preview?.dirty ?? false });
 								}}
 								path={selectedFile}
-								target={selectedTerminal}
+								target={selectedMachine}
 								targetPage={documentTargetPage}
 								initialSheet={selectedExcelSheet}
 								onReady={() => {
@@ -3115,7 +3116,7 @@
 							{fileOfficeSlides}
 							targetPage={documentTargetPage}
 							searchTarget={fileSearchTarget}
-							target={selectedTerminal}
+							target={selectedMachine}
 							overlay={overlay || isDraggingHandle}
 							onSave={saveFile}
 						/>
@@ -3249,7 +3250,7 @@
 						<Spinner className="size-4" />
 						{$i18n.t('Uploading...')}
 					</div>
-				{:else if loading || (effectiveTerminalId && $terminalServers === null)}
+				{:else if loading || (effectiveMachineId && $machines === null)}
 					<div class="flex items-center justify-center gap-2 pt-8 text-xs text-gray-500" role="status" aria-live="polite">
 						<Spinner className="size-4" />{loadingStage}
 					</div>
@@ -3271,7 +3272,7 @@
 					</div>
 				{/if}
 
-				{#if !isSearching && !loading && !error && !uploading && !(effectiveTerminalId && $terminalServers === null)}
+				{#if !isSearching && !loading && !error && !uploading && !(effectiveMachineId && $machines === null)}
 					{#if visibleEntries.length > 0 || creatingFolder || creatingFile}
 						<ul
 							data-file-list
@@ -3355,8 +3356,8 @@
 									expanded={expandedDirs.has(entry.fullPath)}
 									loadingChildren={loadingDirs.has(entry.fullPath)}
 									folderContentsVersion={loadGeneration}
-									target={selectedTerminal}
-									terminalSessionId={chatId ?? undefined}
+									target={selectedMachine}
+									machineSessionId={chatId ?? undefined}
 									selected={selectedEntries.has(entry.fullPath)}
 									{selectionMode}
 									selectedPaths={selectedEntries}
@@ -3427,19 +3428,19 @@
 
 		{#if onSelectDirectory}
 			<div class="shrink-0 border-t border-gray-200/40 pt-3 dark:border-gray-850/20">
-				{#if gitAvailable && showCloneRepository && selectedTerminal}
-					{#key `${effectiveTerminalId}:${chatId}`}
+				{#if gitAvailable && showCloneRepository && selectedMachine}
+					{#key `${effectiveMachineId}:${chatId}`}
 						<CloneRepository
-							terminal={selectedTerminal}
+							machine={selectedMachine}
 							directory={currentPath}
 							disabled={loading || !!error || !savedPathLoaded || !currentWritable}
 							onCancel={() => (showCloneRepository = false)}
 							onCloned={async (path) => {
-								const selector = effectiveTerminalId,
+								const selector = effectiveMachineId,
 									session = chatId;
 								showCloneRepository = false;
 								await loadDir(path);
-								if (!disposed && selector === effectiveTerminalId && session === chatId)
+								if (!disposed && selector === effectiveMachineId && session === chatId)
 									onSelectDirectory?.(path);
 							}}
 						/>
@@ -3490,10 +3491,10 @@
 					</div>
 				{/if}
 
-				{#key JSON.stringify([chatId, effectiveTerminalId, modelId])}
+				{#key JSON.stringify([chatId, effectiveMachineId, modelId])}
 					<TerminalDock
 						{modelId}
-						terminalId={effectiveTerminalId}
+						machineId={effectiveMachineId}
 						{active}
 						bind:hasSessions
 						overlay={overlay || isDraggingHandle}

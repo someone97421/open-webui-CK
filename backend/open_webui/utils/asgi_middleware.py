@@ -61,7 +61,7 @@ class BrowserCORSMiddleware(CORSMiddleware):
 
     async def __call__(self, scope, receive, send):
         # Sandboxed pages have an opaque origin; capability routes handle their own CORS.
-        if re.match(r'^/api/v1/terminals/[^/]+/browser/view/', scope.get('path', '')):
+        if re.match(r'^/api/v1/machines/[^/]+/browser/view/', scope.get('path', '')):
             await self.app(scope, receive, send)
         elif scope['type'] == 'http' and re.fullmatch(
             r'/api/v1/browser/bind/[A-Za-z0-9_-]{43}', scope.get('path', '')

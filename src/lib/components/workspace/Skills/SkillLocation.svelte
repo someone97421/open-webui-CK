@@ -1,7 +1,7 @@
 <script lang="ts">
 	import { onMount } from 'svelte';
 	import { page } from '$app/stores';
-	import { getTerminalServers, type TerminalServer } from '$lib/apis/terminal';
+	import { getMachines, type MachineServer } from '$lib/apis/machines';
 	import { getFolders } from '$lib/apis/folders';
 	import { getChatList } from '$lib/apis/chats';
 	import Tooltip from '$lib/components/common/Tooltip.svelte';
@@ -10,7 +10,7 @@
 
 	export let context: SkillPackageContext = { source: 'workspace' };
 	export let onChange: () => void = () => {};
-	let servers: TerminalServer[] = [];
+	let servers: MachineServer[] = [];
 	let projects: any[] = [];
 	let chats: any[] = [];
 	let loading = true;
@@ -45,7 +45,7 @@
 			chat_id: params.get('chat_id') || context.chat_id
 		};
 		const results = await Promise.allSettled([
-			getTerminalServers(localStorage.token), getFolders(localStorage.token),
+			getMachines(localStorage.token), getFolders(localStorage.token),
 			getChatList(localStorage.token, null, true, true)
 		]);
 		if (results[0].status === 'fulfilled') servers = results[0].value;

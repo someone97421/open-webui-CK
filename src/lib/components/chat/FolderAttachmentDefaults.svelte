@@ -26,18 +26,18 @@
 	let catalog: any[] = [];
 	let toolCatalog: any[] = [];
 	let scope: FolderAttachments | null = null;
-	let terminalOnline = false;
+	let machineOnline = false;
 	let request = 0;
 	let disposed = false;
 	let loadedKey = '';
 	$: mode = (project ? 'project' : scope?.mode ?? 'assistant') as SkillMode;
 	$: selector = project ? terminalId : scope?.terminal_id;
 	$: capabilities = attachmentCapabilities(modelIds.map((id) => $models.find((model) => model.id === id)).filter(Boolean), $config, $user, mode);
-	$: terminalAvailable = mode === 'project' && !!selector && terminalOnline && capabilities.terminal !== false;
+	$: machineAvailable = mode === 'project' && !!selector && machineOnline && capabilities.terminal !== false;
 	$: skillDefaults = canonicalSkillIds(skillIds ?? [], catalog);
 	$: toolDefaults = toolIds ?? [];
-	$: skillItems = [...catalog.filter((skill) => skillAvailable(skill, mode, capabilities, terminalAvailable)),
-		...skillDefaults.filter((id) => !catalog.some((skill) => skill.id === id && skillAvailable(skill, mode, capabilities, terminalAvailable))).map((id) => catalog.find((skill) => skill.id === id) ?? { id, name: id, is_active: false })];
+	$: skillItems = [...catalog.filter((skill) => skillAvailable(skill, mode, capabilities, machineAvailable)),
+		...skillDefaults.filter((id) => !catalog.some((skill) => skill.id === id && skillAvailable(skill, mode, capabilities, machineAvailable))).map((id) => catalog.find((skill) => skill.id === id) ?? { id, name: id, is_active: false })];
 	$: toolItems = [...toolCatalog.filter((tool) => toolAvailable(tool, capabilities)),
 		...toolDefaults.filter((id) => !toolCatalog.some((tool) => tool.id === id && toolAvailable(tool, capabilities))).map((id) => toolCatalog.find((tool) => tool.id === id) ?? { id, name: id, is_active: false })];
 	$: if (loadedKey !== JSON.stringify([folderId, parentId, project, terminalId])) {
@@ -64,7 +64,7 @@
 			if (disposed || sequence !== request) return;
 			scope = attachments;
 			catalog = packages.items;
-			terminalOnline = packages.statuses.some((status) => status.source === 'terminal' && status.available === true);
+			machineOnline = packages.statuses.some((status) => status.source === 'terminal' && status.available === true);
 			toolCatalog = tools ?? [];
 			if (skillIds == null) skillIds = folderId ? [...(attachments?.skill_ids ?? [])] : [];
 			if (toolIds == null) toolIds = folderId ? [...(attachments?.tool_ids ?? [])] : [];
@@ -99,7 +99,7 @@
 		<div class="mb-2 text-gray-500" title={defaultsHint}>默认 Skill</div>
 		<div class="grid max-h-40 grid-cols-2 gap-x-4 gap-y-2 overflow-y-auto p-1 lg:grid-cols-3">
 			{#each skillItems as skill (skill.id)}
-				{@const available = skillAvailable(skill, mode, capabilities, terminalAvailable)}
+				{@const available = skillAvailable(skill, mode, capabilities, machineAvailable)}
 				{@const name = resolveLocalizedResource(skill, $i18n.language) || skill.id}
 				<Tooltip className="min-w-0" content={`${name} · ${available ? defaultsHint : '当前模式、能力或权限不可用，已选配置可关闭。'}`}>
 					<div class="flex min-w-0 items-center justify-between gap-2" class:opacity-40={!available}>

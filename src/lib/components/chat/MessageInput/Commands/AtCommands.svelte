@@ -1,14 +1,14 @@
 <script lang="ts">
-	import { resolveTerminalTarget, type TerminalTarget } from '$lib/apis/terminal';
+	import { resolveMachineTarget, type MachineTarget } from '$lib/apis/machines';
 	import Fuse from 'fuse.js';
 	import { getContext, onDestroy, onMount, tick } from 'svelte';
 	import { readable, type Readable } from 'svelte/store';
 
-	import { folders, terminalServers, user } from '$lib/stores';
+	import { folders, machines, user } from '$lib/stores';
 	import { WEBUI_API_BASE_URL } from '$lib/constants';
 	import { getFolders } from '$lib/apis/folders';
 	import { searchKnowledgeBases, searchKnowledgeFiles } from '$lib/apis/knowledge';
-	import { searchFiles, filesystemFile } from '$lib/apis/terminal';
+	import { searchFiles, filesystemFile } from '$lib/apis/machines';
 	import { decodeString, isValidHttpUrl, isYoutubeUrl } from '$lib/utils';
 	import {
 		resolveLocalizedModelDescription,
@@ -31,13 +31,13 @@
 	const { chatId: activeChatId, models, temporary } = getChatContext();
 
 	const i18n = getContext<any>('i18n');
-	const ensureTerminalChat = getContext<((history?: any) => Promise<string | null>) | undefined>('ensureTerminalChat');
+	const ensureMachineChat = getContext<((history?: any) => Promise<string | null>) | undefined>('ensureMachineChat');
 	const attachmentPolicy = getContext<Readable<AttachmentPolicy>>('attachmentPolicy') ?? readable(defaultAttachmentPolicy);
 	let disposed = false;
 	let filesystemSearch = 0;
 
 	export let query = '';
-	export let selectedTerminalId: Readable<string | null>;
+	export let selectedMachineId: Readable<string | null>;
 	export let modelId: string | null = null;
 	export let onSelect: (e: any) => void = () => {};
 	export let fileUploadEnabled: boolean = true;
@@ -134,14 +134,14 @@
 		searchController?.abort();
 		searchController = new AbortController();
 		const { signal } = searchController;
-		const terminal = getSelectedTerminal();
-		getFilesystemItems(terminal, signal);
+		const machine = getSelectedMachine();
+		getFilesystemItems(machine, signal);
 		getKnowledgeItems(signal);
 		getKnowledgeFileItems(signal);
 	};
 
 	const getFilesystemItems = async (
-		terminal: TerminalTarget | null,
+		terminal: MachineTarget | null,
 		signal: AbortSignal
 	) => {
 		const version = ++filesystemSearch;
@@ -151,12 +151,12 @@
 			return;
 		}
 
-		const terminalId = $selectedTerminalId;
-		const sessionId = ensureTerminalChat
-			? await ensureTerminalChat().catch(() => null)
+		const terminalId = $selectedMachineId;
+		const sessionId = ensureMachineChat
+			? await ensureMachineChat().catch(() => null)
 			: $activeChatId;
 		if (disposed || version !== filesystemSearch || query !== searchQuery ||
-			terminalId !== $selectedTerminalId || !sessionId) return;
+			terminalId !== $selectedMachineId || !sessionId) return;
 		const res = await searchFiles(
 			{ ...terminal, context: { ...terminal.context, chatId: sessionId } },
 			searchQuery,
@@ -168,7 +168,7 @@
 		).catch(() => null);
 
 		if (signal.aborted || disposed || version !== filesystemSearch || query !== searchQuery ||
-			terminalId !== $selectedTerminalId || sessionId !== $activeChatId) return;
+			terminalId !== $selectedMachineId || sessionId !== $activeChatId) return;
 		filesystemItems = (res?.results ?? []).map((item: any) => ({
 			...filesystemFile(item, terminalId!, sessionId || null),
 			filesystem_type: item.type,
@@ -178,24 +178,24 @@
 
 	const chatContext = (terminal: any) => terminal?.contexts?.chat ?? {};
 
-	const getSelectedTerminal = (): TerminalTarget | null => {
-		if (!$selectedTerminalId || !$attachmentPolicy.terminalAvailable) return null;
+	const getSelectedMachine = (): MachineTarget | null => {
+		if (!$selectedMachineId || !$attachmentPolicy.machineAvailable) return null;
 
-		const systemTerminal = ($terminalServers ?? []).find(
-			(t) => t.id && t.id === $selectedTerminalId
+		const systemMachine = ($machines ?? []).find(
+			(t) => t.id && t.id === $selectedMachineId
 		);
-		const systemChatContext = chatContext(systemTerminal);
-		if (systemTerminal) {
+		const systemChatContext = chatContext(systemMachine);
+		if (systemMachine) {
 			if (
 				systemChatContext === false ||
 				(($temporary || isTemporaryChatId($activeChatId)) &&
-					(systemChatContext?.context_id === 'chat_id' || systemTerminal.scope === 'chat') &&
-					systemTerminal.features?.workspace_isolation !== true)
+					(systemChatContext?.context_id === 'chat_id' || systemMachine.scope === 'chat') &&
+					systemMachine.features?.workspace_isolation !== true)
 			) {
 				return null;
 			}
 
-			return resolveTerminalTarget($selectedTerminalId, $terminalServers ?? [], localStorage.token, {
+			return resolveMachineTarget($selectedMachineId, $machines ?? [], localStorage.token, {
 				chatId: $activeChatId || null, modelId
 			});
 		}
@@ -320,7 +320,7 @@
 		{/if}
 
 		<button
-			class="flex h-6 w-full max-w-full items-center justify-between overflow-hidden rounded-xl px-2 text-left text-[0.8125rem] transition-colors duration-75 hover:bg-gray-50/40 dark:hover:bg-gray-800/40 {itemIdx ===
+			class="flex h-6 w-full max-w-full items-center justify-between overflow-hidden rounded-xl px-2 text-left text-[0.8125rem] transition-colors duration-75 hover:bg-base-50/40 dark:hover:bg-base-800/40 {itemIdx ===
 			selectedIdx
 				? 'app-interactive-active selected-command-option-button'
 				: ''}"
@@ -387,7 +387,7 @@
 		{@const itemIdx = knowledgeResults.length + modelIdx}
 		<Tooltip content={model.id} placement="top-start">
 			<button
-				class="flex h-6 w-full items-center rounded-xl px-2 text-left text-[0.8125rem] transition-colors duration-75 hover:bg-gray-50/40 dark:hover:bg-gray-800/40 {itemIdx ===
+				class="flex h-6 w-full items-center rounded-xl px-2 text-left text-[0.8125rem] transition-colors duration-75 hover:bg-base-50/40 dark:hover:bg-base-800/40 {itemIdx ===
 				selectedIdx
 					? 'app-interactive-active selected-command-option-button'
 					: ''}"
@@ -403,7 +403,7 @@
 			>
 				<div class="flex min-w-0 items-center gap-2">
 					<img
-						src={`${WEBUI_API_BASE_URL}/models/model/profile/image?id=${model.id}&lang=${$i18n.language}`}
+						src={`${WEBUI_API_BASE_URL}/models/model/profile/image?id=${model.id}&lang=${$i18n.language}&v=${model.info?.updated_at}`}
 						alt={resolveLocalizedModelName(model, $i18n.language) ?? model.id}
 						class="size-4 shrink-0 rounded-full object-cover"
 						on:error={(e) => {

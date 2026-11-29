@@ -7,7 +7,7 @@
 		canUseWebSearch,
 		isSettingsAdmin
 	} from '$lib/utils/settings-access';
-	import { config, settings, terminalServers, user, visibleControls } from '$lib/stores';
+	import { config, settings, machines, user, visibleControls } from '$lib/stores';
 	import { onMount, getContext } from 'svelte';
 	import { toast } from 'svelte-sonner';
 	import { updateUserInfo } from '$lib/apis/users';
@@ -29,8 +29,8 @@
 	$: currentSettings = (settingsValue ?? $settings ?? {}) as Record<string, any>;
 	$: externalSettings = settingsValue !== null;
 	$: defaultSettings = ($config?.ui?.default_interface_settings ?? {}) as Record<string, any>;
-	$: hasTerminal = $config?.features?.enable_terminal_servers &&
-		(externalSettings || ($terminalServers ?? []).some((server) => server.id));
+	$: hasMachine = $config?.features?.enable_machines &&
+		(externalSettings || ($machines ?? []).some((server) => server.id));
 
 	let backgroundImageUrl: string | null = null;
 	let inputFiles: FileList | null = null;
@@ -1447,7 +1447,7 @@
 		</p>
 	</div>
 
-	{#if hasTerminal}
+	{#if hasMachine}
 		<div>
 			<div class={settingRowClass}>
 				<label

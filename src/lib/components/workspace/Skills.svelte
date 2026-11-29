@@ -94,7 +94,7 @@
 	import ChevronDown from '../icons/ChevronDown.svelte';
 	import ChevronUp from '../icons/ChevronUp.svelte';
 	import SkillLocation from './Skills/SkillLocation.svelte';
-	import TerminalSkills from './Skills/TerminalSkills.svelte';
+	import MachineSkills from './Skills/TerminalSkills.svelte';
 	import { page as currentPage } from '$app/stores';
 	import type { SkillPackageContext } from '$lib/apis/skills';
 	let packageContext: SkillPackageContext = {
@@ -366,7 +366,7 @@
 
 <SkillLocation bind:context={packageContext} onChange={() => { page = 1; loadSkillItems(); }} />
 {#if packageContext.source === 'terminal'}
-	{#key JSON.stringify(packageContext)}<TerminalSkills context={packageContext} />{/key}
+	{#key JSON.stringify(packageContext)}<MachineSkills context={packageContext} />{/key}
 {:else}
 
 <Comments modal bind:view={comments} resourceType="skill">

@@ -52,7 +52,11 @@ def create_httpx_client(headers=None, auth=None):
 
 
 class OAuthTokenAuth(httpx2.Auth):
-    """Resolve current credentials per request and recover from concurrent token rotation."""
+    """Resolve current credentials per request and recover from a rejected token.
+
+    On a 401, pick up a token another request already rotated in, or else force
+    one refresh. A failed refresh drops the stored session so the user can sign in again.
+    """
 
     requires_request_body = True
 
@@ -69,6 +73,8 @@ class OAuthTokenAuth(httpx2.Auth):
 
         if response.status_code == 401:
             headers = httpx2.Headers(await self.get_headers())
+            if headers.get('Authorization') == authorization:
+                headers = httpx2.Headers(await self.get_headers(refresh=True))
             if headers.get('Authorization') and headers['Authorization'] != authorization:
                 request.headers.update(headers)
                 yield request
@@ -148,12 +154,9 @@ class MCPClient:
         try:
             async with AsyncExitStack() as stack:
                 if tether:
-                    from open_webui.utils.mcp.tether import tether_transport
-
-                    transport = tether_transport(**tether)
-                else:
-                    http_client = await stack.enter_async_context(create_httpx_client(headers=headers, auth=auth))
-                    transport = streamable_http_client(url, http_client=http_client, max_sse_event_size=None)
+                    raise RuntimeError('Tether is not available in this build')
+                http_client = await stack.enter_async_context(create_httpx_client(headers=headers, auth=auth))
+                transport = streamable_http_client(url, http_client=http_client, max_sse_event_size=None)
                 # mode='auto' (the default) probes server/discover for the stateless
                 # 2026-07-28 protocol and falls back to the initialize handshake on
                 # legacy servers. The read timeout bounds that handshake and every

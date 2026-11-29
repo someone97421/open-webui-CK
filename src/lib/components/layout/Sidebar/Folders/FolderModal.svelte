@@ -15,13 +15,13 @@
 	import XMark from '../icons/XMark.svelte';
 
 	import { toast } from 'svelte-sonner';
-	import { user, config, models, terminalServers } from '$lib/stores';
+	import { user, config, models, machines } from '$lib/stores';
 	import ModelSelector from '$lib/components/chat/ModelSelector/Selector.svelte';
 	import ProjectAgentsEditor from '$lib/components/chat/Placeholder/ProjectAgentsEditor.svelte';
 	import FolderAttachmentDefaults from '$lib/components/chat/FolderAttachmentDefaults.svelte';
 	import FileNav from '$lib/components/chat/FileNav.svelte';
 	import FolderOpen from '$lib/components/icons/FolderOpen.svelte';
-	import TerminalMenu from '$lib/components/chat/MessageInput/TerminalMenu.svelte';
+	import MachineMenu from '$lib/components/chat/MessageInput/MachineMenu.svelte';
 	import ChevronDown from '$lib/components/icons/ChevronDown.svelte';
 	import { writable } from 'svelte/store';
 
@@ -77,7 +77,7 @@
 	$: projectMode = project || isProjectFolder(folder);
 	$: projectArchived = projectMode && (getFolderProject(folder)?.archived ?? false);
 	$: agentsTerminalChanged = projectMode && !!folder && projectTerminalId !== getFolderProject(folder)?.terminal_id;
-	$: projectTerminals = getAccessibleProjectTerminals($terminalServers ?? []);
+	$: projectTerminals = getAccessibleProjectTerminals($machines ?? []);
 	$: if (show && projectMode && !projectArchived && !projectTerminalId && projectTerminals.length > 0) {
 		projectTerminalId = projectTerminals[0].id;
 	}
@@ -300,7 +300,7 @@
 					/>
 				</div>
 
-				{#if !projectMode && $config?.features?.enable_terminal_servers}
+				{#if !projectMode && $config?.features?.enable_machines}
 					<div
 						class="grid min-h-7 grid-cols-[7rem_minmax(0,1fr)] items-center gap-2 px-1 text-xs font-normal text-gray-600 dark:text-gray-400 sm:grid-cols-[8rem_minmax(0,1fr)]"
 					>
@@ -311,7 +311,7 @@
 							)}
 						/>
 						<div class="flex min-w-0">
-							<TerminalMenu selectedTerminalId={folderTerminalSelection} showDirectory={false} disabled={loading || initializing}>
+							<MachineMenu selectedMachineId={folderTerminalSelection} showDirectory={false} disabled={loading || initializing}>
 								{#snippet trigger(selected: string | null, label: string)}
 									<button
 										type="button"
@@ -322,7 +322,7 @@
 										<ChevronDown className="size-3 shrink-0" />
 									</button>
 								{/snippet}
-							</TerminalMenu>
+							</MachineMenu>
 						</div>
 					</div>
 					{#if data.terminal_id}
@@ -586,7 +586,7 @@
 			</div>
 			<div class="h-[60dvh] min-h-0">
 				<FileNav
-					terminalId={data.terminal_id}
+					machineId={data.terminal_id}
 					initialDirectory={data.working_directory || null}
 					manageFileRequests={false}
 					showTerminalDock={false}

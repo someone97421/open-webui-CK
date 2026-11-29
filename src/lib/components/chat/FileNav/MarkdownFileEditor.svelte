@@ -1,6 +1,6 @@
 <script lang="ts">
-	import type { TerminalTarget } from '$lib/apis/terminal';
-	export let target: TerminalTarget | null = null;
+	import type { MachineTarget } from '$lib/apis/machines';
+	export let target: MachineTarget | null = null;
 	import { v4 as uuidv4 } from 'uuid';
 	import { getAllContexts, getContext, mount, unmount, onDestroy, tick } from 'svelte';
 	import { Node, type Editor } from '@tiptap/core';
@@ -15,7 +15,7 @@
 	import { chatId as activeChatId, user } from '$lib/stores';
 	import RichTextInput from '$lib/components/common/RichTextInput.svelte';
 	import Spinner from '$lib/components/common/Spinner.svelte';
-	import { downloadFileBlob, uploadNewFileToTerminal } from '$lib/apis/terminal';
+	import { downloadFileBlob, uploadNewFileToMachine } from '$lib/apis/machines';
 	import MarkdownDocument, { resolveDocumentPath } from './MarkdownDocument.svelte';
 	import KatexRenderer from '../Messages/Markdown/KatexRenderer.svelte';
 	import markedKatexExtension from '$lib/utils/marked/katex-extension';
@@ -289,7 +289,7 @@
 				if (!isCurrent() || (connection.chatId && sessionId !== connection.chatId)) return;
 				for (const file of files) {
 					if (!isCurrent()) break;
-					const result = await uploadNewFileToTerminal(
+					const result = await uploadNewFileToMachine(
 						{ ...connection, context: { ...connection.context, chatId: sessionId } },
 						directory,
 						file,

@@ -1,4 +1,5 @@
 <script lang="ts">
+	import { metaMachineIdOf } from '$lib/utils/machines';
 	import { getPageContext, onTabLeave } from '$lib/utils/page';
 	const { goto } = getPageContext();
 
@@ -62,7 +63,7 @@
 	import ModelSettingsSection from './ModelSettingsSection.svelte';
 	import ProviderDetails from './ProviderDetails.svelte';
 	import LanguageModeSelect from '$lib/components/common/LanguageModeSelect.svelte';
-	import TerminalSelector from './TerminalSelector.svelte';
+	import MachineSelector from './MachineSelector.svelte';
 	import ImageModelSelector from './ImageModelSelector.svelte';
 	import VideoModelSelector from './VideoModelSelector.svelte';
 	import TTSVoiceInput from './TTSVoiceInput.svelte';
@@ -264,7 +265,7 @@
 	let terminalId = '';
 	let imageModelId = '';
 	let videoModelId = '';
-	$: hasTerminal = $config?.features?.enable_terminal_servers;
+	$: hasMachine = $config?.features?.enable_machines;
 	let tts = { voice: '' };
 	let voice = { voice: '' };
 	export let suggestionTags: { name: string }[] = [];
@@ -517,10 +518,12 @@
 			delete modelInfo.meta.i18n;
 		}
 
-		if (terminalId || defaultMeta.terminalId) {
-			modelInfo.meta.terminalId = terminalId;
+		if (terminalId || metaMachineIdOf(defaultMeta)) {
+			modelInfo.meta.machineId = terminalId;
+			delete modelInfo.meta.terminalId;
 		} else {
-			if (modelInfo.meta.terminalId) {
+			if (metaMachineIdOf(modelInfo.meta)) {
+				delete modelInfo.meta.machineId;
 				delete modelInfo.meta.terminalId;
 			}
 		}
@@ -767,7 +770,7 @@
 			};
 			defaultFeatureIds = model?.meta?.defaultFeatureIds ?? defaultMeta.defaultFeatureIds ?? [];
 			builtinTools = model?.meta?.builtinTools ?? defaultMeta.builtinTools ?? {};
-			terminalId = model?.meta?.terminalId ?? defaultMeta.terminalId ?? '';
+			terminalId = metaMachineIdOf(model?.meta) ?? metaMachineIdOf(defaultMeta) ?? '';
 			imageModelId = model?.meta?.imageModelId ?? defaultMeta.imageModelId ?? '';
 			videoModelId = model?.meta?.videoModelId ?? defaultMeta.videoModelId ?? '';
 			tts = { voice: model?.meta?.tts?.voice ?? '' };
@@ -816,7 +819,7 @@
 		defaultFeatureIds = defaultMeta.defaultFeatureIds ?? [];
 		builtinTools = defaultMeta.builtinTools ?? {};
 		toolIds = defaultMeta.toolIds ?? [];
-		terminalId = defaultMeta.terminalId ?? '';
+		terminalId = metaMachineIdOf(defaultMeta) ?? '';
 		imageModelId = defaultMeta.imageModelId ?? '';
 		videoModelId = defaultMeta.videoModelId ?? '';
 
@@ -1805,8 +1808,8 @@
 												/>
 											</div>
 										</ModelSettingsSection>
-										{#if capabilities.terminal && hasTerminal}
-											<TerminalSelector bind:terminalId />
+										{#if capabilities.terminal && hasMachine}
+											<MachineSelector bind:machineId={terminalId} />
 										{/if}
 										{#if capabilities.image_generation && $config?.features?.enable_image_generation}
 											<ImageModelSelector bind:imageModelId />

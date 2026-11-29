@@ -3,10 +3,10 @@
 	import { getContext, onDestroy } from 'svelte';
 	import { readable, type Readable } from 'svelte/store';
 	import { toast } from 'svelte-sonner';
-	import { terminalServers, user } from '$lib/stores';
+	import { machines, user } from '$lib/stores';
 	import { WEBUI_API_BASE_URL } from '$lib/constants';
 	import { getFileById, uploadFile } from '$lib/apis/files';
-	import { joinTerminalPath, resolveTerminalTarget, terminalRequest } from '$lib/apis/terminal';
+	import { joinMachinePath, resolveMachineTarget, machineRequest } from '$lib/apis/machines';
 	import { createPyodideWorker, getPyodideScope } from '$lib/pyodide/createPyodideWorker';
 	import { fileContentType, type ChatFileReference } from '$lib/utils/chatFiles';
 	import { copyToClipboard } from '$lib/utils';
@@ -72,12 +72,12 @@
 				if ($chatMode && !$chatMode.ready) throw new Error('聊天工作区仍在加载，请稍后重试');
 				const selector = ref.terminalId || $chatMode?.project?.terminal_id;
 				if (selector) {
-					const connection = resolveTerminalTarget(selector, $terminalServers ?? [], localStorage.token, { chatId: targetChatId });
+					const connection = resolveMachineTarget(selector, $machines ?? [], localStorage.token, { chatId: targetChatId });
 					if (!connection) throw new Error('文件所属的 Terminal 不可用');
 					let path = ref.path;
 					if (!path.startsWith('/')) {
-						const cwd = await terminalRequest<{ cwd: string }>(connection, '/files/cwd');
-						path = joinTerminalPath(cwd.cwd, path);
+						const cwd = await machineRequest<{ cwd: string }>(connection, '/files/cwd');
+						path = joinMachinePath(cwd.cwd, path);
 					}
 					item = { source: 'open_terminal', path, terminal_selector: selector };
 					if (connection.system) copiedUrl = new URL(`${connection.baseUrl}/chats/${encodeURIComponent(targetChatId)}/files/view?path=${encodeURIComponent(path)}`, window.location.origin).href;

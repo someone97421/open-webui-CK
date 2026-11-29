@@ -22,6 +22,7 @@
 	import type { Visibility } from '$lib/utils/ui-visibility';
 	import { CONTROL_LABELS, type ControlId } from '$lib/utils/ui-visibility';
 	import VisibilitySettings from './Interface/Visibility.svelte';
+	import { isMachine } from '$lib/utils/machines';
 	import BrandingSettings from './Interface/Branding.svelte';
 
 	export let saveHandler: () => void;
@@ -76,7 +77,8 @@
 		TOOL_SEARCH_DECISIONS_PROMPT: '',
 		TOOL_SEARCH_DEFER_THRESHOLD: 400,
 		TOOL_SEARCH_ALWAYS_LOADED: [] as string[],
-		TOOL_SEARCH_DEFER_BUILTIN_TOOLS: true
+		TOOL_SEARCH_DEFER_BUILTIN_TOOLS: true,
+		TOOL_SEARCH_LIST_TOOLS: true
 	};
 	let toolSearchAlwaysLoaded = '';
 	let defaultDecisionsPrompt = '';
@@ -172,6 +174,7 @@
 		TOOL_SEARCH_DEFER_BUILTIN_TOOLS: $i18n.t(
 			'settings.admin.interface.toolSearchDeferBuiltinTools.label'
 		),
+		TOOL_SEARCH_LIST_TOOLS: $i18n.t('settings.admin.interface.toolSearchListTools.label'),
 		TOOL_SEARCH_DEFER_THRESHOLD: $i18n.t('settings.admin.interface.toolSearchThreshold.label'),
 		TOOL_SEARCH_ALWAYS_LOADED: $i18n.t('settings.admin.interface.toolSearchAlwaysLoaded.label'),
 		VISUALIZATION_PROMPT_TEMPLATE: $i18n.t('settings.admin.interface.visualizationPrompt.label'),
@@ -292,25 +295,24 @@
 		return model.id;
 	};
 	const inputClass =
-		'w-full h-7 rounded-lg border border-gray-100/50 bg-gray-50/40 px-2 text-xs text-gray-700 outline-hidden transition-colors placeholder:text-gray-300 focus:border-blue-400 dark:border-white/[0.04] dark:bg-white/[0.03] dark:text-gray-300 dark:placeholder:text-gray-700 dark:focus:border-blue-500';
+		'w-full h-7 rounded-lg border border-base-100/50 bg-base-50/40 px-2 text-xs text-base-700 outline-hidden transition-colors placeholder:text-base-300 focus:border-blue-400 dark:border-base-0/[0.04] dark:bg-base-0/[0.03] dark:text-base-300 dark:placeholder:text-base-700 dark:focus:border-blue-500';
 	const textareaClass =
-		'w-full rounded-lg border border-gray-100/50 bg-gray-50/40 px-2 py-1.5 text-xs text-gray-700 outline-hidden transition-colors placeholder:text-gray-300 focus:border-blue-400 dark:border-white/[0.04] dark:bg-white/[0.03] dark:text-gray-300 dark:placeholder:text-gray-700 dark:focus:border-blue-500';
+		'w-full rounded-lg border border-base-100/50 bg-base-50/40 px-2 py-1.5 text-xs text-base-700 outline-hidden transition-colors placeholder:text-base-300 focus:border-blue-400 dark:border-base-0/[0.04] dark:bg-base-0/[0.03] dark:text-base-300 dark:placeholder:text-base-700 dark:focus:border-blue-500';
 
 	const init = async () => {
 		try {
-			[taskConfig, chatConfig, branding] = await Promise.all([
+			[taskConfig, chatConfig, branding, workspaceModels, baseModels] = await Promise.all([
 				getTaskConfig(localStorage.token),
 				getChatConfig(localStorage.token),
-				getInterfaceBranding(localStorage.token)
+				getInterfaceBranding(localStorage.token),
+				getBaseModels(localStorage.token),
+				getModels(localStorage.token, true, true)
 			]);
 			taskConfig.TASK_MODEL_PARAMS = taskConfig.TASK_MODEL_PARAMS ?? {};
 			toolSearchAlwaysLoaded = (chatConfig.TOOL_SEARCH_ALWAYS_LOADED ?? []).join(', ');
 			readChatConfigMetadata();
 
-			workspaceModels = await getBaseModels(localStorage.token);
-			baseModels = (await getModels(localStorage.token)).filter(
-				(model: any) => model.owned_by !== 'terminal'
-			);
+			baseModels = baseModels.filter((model: any) => !isMachine(model.owned_by));
 
 			models = baseModels.map((m: any) => {
 				const workspaceModel = workspaceModels.find((wm: any) => wm.id === m.id);
@@ -354,7 +356,7 @@
 			updateInterfaceHandler();
 		}}
 	>
-		<h2 class="text-sm font-medium text-gray-900 dark:text-white mb-4">
+		<h2 class="text-sm font-medium text-base-900 dark:text-base-0 mb-4">
 			{$i18n.t('settings.admin.interface.title')}
 		</h2>
 
@@ -364,10 +366,10 @@
 			<AdminSettingSection title={$i18n.t('settings.admin.interface.sections.tasks.title')}>
 				<div>
 					<div class="mb-2">
-						<div class="text-xs text-gray-600 dark:text-gray-400">
+						<div class="text-xs text-base-600 dark:text-base-400">
 							{$i18n.t('settings.admin.interface.taskModel.label')}
 						</div>
-						<div class="mt-1.5 text-[0.6875rem] text-gray-400 dark:text-gray-600">
+						<div class="mt-1.5 text-[0.6875rem] text-base-400 dark:text-base-600">
 							{$i18n.t('settings.admin.interface.taskModel.description')}
 						</div>
 					</div>
@@ -388,7 +390,7 @@
 							>
 								<option value="" selected>{$i18n.t('Current Model')}</option>
 								{#each modelOptions as model}
-									<option value={model.id} class="bg-gray-100 dark:bg-gray-700">
+									<option value={model.id} class="bg-base-100 dark:bg-base-700">
 										{model.name}
 										{model?.connection_type === 'local' ? `(${$i18n.t('Local')})` : ''}
 									</option>
@@ -413,7 +415,7 @@
 							>
 								<option value="" selected>{$i18n.t('Current Model')}</option>
 								{#each modelOptions as model}
-									<option value={model.id} class="bg-gray-100 dark:bg-gray-700">
+									<option value={model.id} class="bg-base-100 dark:bg-base-700">
 										{model.name}
 										{model?.connection_type === 'local' ? `(${$i18n.t('Local')})` : ''}
 									</option>
@@ -430,10 +432,10 @@
 								showTaskParameters = !showTaskParameters;
 							}}
 						>
-							<span class="text-xs text-gray-600 dark:text-gray-400">
+							<span class="text-xs text-base-600 dark:text-base-400">
 								{$i18n.t('settings.admin.interface.taskModelParameters.label')}
 							</span>
-							<span class="text-[0.6875rem] text-gray-400 dark:text-gray-600">
+							<span class="text-[0.6875rem] text-base-400 dark:text-base-600">
 								{showTaskParameters ? $i18n.t('Close') : $i18n.t('Configure')}
 							</span>
 						</button>
@@ -479,7 +481,7 @@
 						>
 							<option value="" selected>{$i18n.t('Current Model')}</option>
 							{#each modelOptions as model}
-								<option value={model.id} class="bg-gray-100 dark:bg-gray-700">
+								<option value={model.id} class="bg-base-100 dark:bg-base-700">
 									{model.name}
 									{model?.connection_type === 'local' ? `(${$i18n.t('Local')})` : ''}
 								</option>
@@ -545,7 +547,7 @@
 								'Leave empty to use the default prompt, or enter a custom prompt'
 							)}
 						/>
-						<div class="mt-1 text-[0.6875rem] text-gray-400 dark:text-gray-600">
+						<div class="mt-1 text-[0.6875rem] text-base-400 dark:text-base-600">
 							{$i18n.t('settings.admin.interface.availableVariables.label')}:
 							<code>{'{{PREVIOUS_SUMMARY}}'}</code>,
 							<code>{'{{COMPACTED_MESSAGES}}'}</code>,
@@ -711,7 +713,7 @@
 					</AdminSettingRow>
 
 					{#if chatConfig.TOOL_SEARCH_ENGINE === 'embeddings'}
-						<p class="text-xs text-gray-500 dark:text-gray-400">
+						<p class="text-xs text-base-500 dark:text-base-400">
 							{$i18n.t('settings.admin.interface.toolSearchEmbeddings.description', {
 								model: toolSearchEmbeddingModel || $i18n.t('Not configured')
 							})}
@@ -805,6 +807,14 @@
 							bind:state={chatConfig.TOOL_SEARCH_DEFER_BUILTIN_TOOLS}
 							ariaLabelledbyId={labelId}
 						/>
+					</AdminSettingRow>
+
+					<AdminSettingRow
+						label={$i18n.t('settings.admin.interface.toolSearchListTools.label')}
+						description={$i18n.t('settings.admin.interface.toolSearchListTools.description')}
+						let:labelId
+					>
+						<Switch bind:state={chatConfig.TOOL_SEARCH_LIST_TOOLS} ariaLabelledbyId={labelId} />
 					</AdminSettingRow>
 
 					<AdminSettingRow

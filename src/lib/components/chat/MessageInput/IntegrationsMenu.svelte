@@ -9,7 +9,7 @@
 
 	import {
 		config,
-		terminalServers,
+		machines,
 		user,
 		tools as _tools,
 		skills as _skills,
@@ -44,7 +44,7 @@
 
 
 	const i18n = getContext('i18n') as any;
-	export let selectedTerminalId: Readable<string | null>;
+	export let selectedMachineId: Readable<string | null>;
 
 	type IntegrationItem = {
 		id: string;
@@ -111,11 +111,11 @@
 			toolIds.filter((id) => id.startsWith('server:'))
 		]
 	] satisfies [string, string[]][]).filter(([, ids]) => ids.length > 0);
-	$: skillIds = Object.keys(skills ?? {}).filter((id) => skillAvailable(skills?.[id], $attachmentPolicy.mode, $attachmentPolicy.capabilities, $attachmentPolicy.terminalAvailable));
+	$: skillIds = Object.keys(skills ?? {}).filter((id) => skillAvailable(skills?.[id], $attachmentPolicy.mode, $attachmentPolicy.capabilities, $attachmentPolicy.machineAvailable));
 	$: skillGroups = ([
 		[$i18n.t('Workspace'), skillIds.filter((id) => skills?.[id]?.source !== 'terminal')],
 		[
-			($terminalServers ?? []).find((server) => server.id === $selectedTerminalId)?.name ||
+			($machines ?? []).find((server) => server.id === $selectedMachineId)?.name ||
 				$i18n.t('Terminal'),
 			skillIds.filter((id) => skills?.[id]?.source === 'terminal')
 		]
@@ -221,7 +221,7 @@
 		skills = (skillItems ?? [])
 			.filter(
 				(skill) =>
-					skillAvailable(skill, $attachmentPolicy.mode, $attachmentPolicy.capabilities, $attachmentPolicy.terminalAvailable) &&
+					skillAvailable(skill, $attachmentPolicy.mode, $attachmentPolicy.capabilities, $attachmentPolicy.machineAvailable) &&
 					(!query.trim() ||
 						`${skill.name} ${resolveLocalizedResource(skill, $i18n.language)} ${resolveLocalizedResource(skill, $i18n.language, 'description')}`
 							.toLowerCase()
@@ -304,7 +304,7 @@
 
 	const toggleSkill = async (skillId: string) => {
 		const skill = skills?.[skillId];
-		if (!skillAvailable(skill, $attachmentPolicy.mode, $attachmentPolicy.capabilities, $attachmentPolicy.terminalAvailable)) return;
+		if (!skillAvailable(skill, $attachmentPolicy.mode, $attachmentPolicy.capabilities, $attachmentPolicy.machineAvailable)) return;
 
 		const state = !selectedSkillIds.includes(skillId);
 		await tick();

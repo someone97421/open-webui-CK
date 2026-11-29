@@ -4,10 +4,21 @@
 
 - 个人仓库：`https://github.com/someone97421/open-webui-CK.git`，唯一远端 `origin`；当前分支 `main`。
 - 上游临时地址：`https://github.com/open-webui/open-webui.git`，目标分支 `main`；不配置常驻上游远端。
-- 初始分叉基线：`c38885a1a737da4968f157092f304f3b5481d0bf`（0.13.0）；最后正式合入：`0666e59d26a4d056e0bacee41742486badd71cf8`（0.13.4）。
-- 最后核对目标：`0666e59d26a4d056e0bacee41742486badd71cf8`（0.13.4）。
-- 本轮合并前 HEAD：`6936da1e7536e3d9e4a07e1bcb7bacec3a6ab39f`；合并基点：`b0e6098e940942281d9c83f3529ea117287a3a22`（上次正式合入）；上游独有 330 个提交。
-- 本轮真实合并节点：`e852a746753dd6f694c7652dffccc74d8bfc9514`；双父节点为合并前 HEAD 与上游目标，`rev-list --parents` 及目标 `merge-base --is-ancestor` 核验通过。
+- 初始分叉基线：`c38885a1a737da4968f157092f304f3b5481d0bf`（0.13.0）；本轮目标：`926f826eaef6179c092a936eede6c7363e425975`（`v0.13.5`，与核对时的上游 `main` 相同）。
+- 本轮合并前 HEAD：`e914589f224ca609988e81862da962a7aa8867db`；合并基点：`0666e59d26a4d056e0bacee41742486badd71cf8`（0.13.4）。上游独有 358 个提交，本地独有 40 个提交。
+
+## 2026-11-29 吸收与适配（0.13.5）
+
+| 范围 | 吸收与本地适配 |
+| --- | --- |
+| 聊天历史 | 从旧聊天 JSON 批量迁移到 `chat_message`，回填缺失的续聊输出数据。保留 Anthropic 思考签名、Responses 加密推理、工具调用配对、项目首附件和空会话事务内保护 |
+| 聊天运行 | 保留本地逐条排队、补充交付确认、按聊天模型和参数、思考级别及轮次有限重试。继续关闭上游服务端队列入口 |
+| Machine | 采用 `/api/v1/machines` 和 `machines.connections`，保留现有 Terminal 配置与签名协议，适配项目绑定、真实聊天身份、文件上传和代理。浏览器扩展继续走 `/api/v1/browser/` |
+| 设置与发布 | 保留个人站点显示配置、录音便笺全局开关、附件及 RAG 兼容默认、关闭遥测和自动版本检查、个人镜像及发布规则 |
+
+本轮暂缓来源为 `926f826eaef6179c092a936eede6c7363e425975`。编码代理与 Tether 见 `utils/agents/`、`utils/tether.py`、`routers/sessions.py` 和 `main.py`。SSH、宿主机执行和公开机器模板见 `utils/machines/` 与 `routers/machines.py`。上游排队见 `main.py` 和 `utils/subagents.py`。普通文件夹初始 cwd 继续由本地工作区策略管理。复查条件见下节对应条目。
+
+本轮 Alembic 链为 `9f6c2a8d1b43` → `c4e1a7d93b20`（Machine 授权改名）→ `b7d4f1a2c960`（资源标签和笔记文件夹）→ `d2f86c0b41ae`（文件夹视图）→ `5e7a2c9d4b13`（聊天历史拆表）。升级前停止写入，备份数据库及持久化数据，在副本上验证历史、分支、附件和工具续聊。统一升级 WebUI 实例。旧镜像回退以恢复升级前备份为准。
 
 ## 2026-11-23 吸收与适配（0.13.4）
 

@@ -9,8 +9,8 @@
 	const dispatch = createEventDispatcher();
 	const i18n = getContext<Writable<i18nType>>('i18n');
 
-	import { config, models, settings, user, terminalServers } from '$lib/stores';
-	import { getTerminalFeatures, getTerminalServers } from '$lib/apis/terminal';
+	import { config, models, settings, user, machines } from '$lib/stores';
+	import { getMachineFeatures, getMachines } from '$lib/apis/machines';
 	import { WEBUI_API_BASE_URL } from '$lib/constants';
 
 	import Switch from '$lib/components/common/Switch.svelte';
@@ -23,7 +23,7 @@
 	import SensitiveInput from '$lib/components/common/SensitiveInput.svelte';
 
 	import AddToolServerModal from '$lib/components/AddToolServerModal.svelte';
-	import AddTerminalServerModal from '$lib/components/AddTerminalServerModal.svelte';
+	import AddMachineModal from '$lib/components/AddMachineModal.svelte';
 	import ExternalKnowledge from './ExternalKnowledge.svelte';
 	import AdminSettingSection from './AdminSettingSection.svelte';
 	import AdminSettingRow from './AdminSettingRow.svelte';
@@ -31,14 +31,14 @@
 	import {
 		getToolServerConnections,
 		setToolServerConnections,
-		getTerminalServerConnections,
-		setTerminalServerConnections
+		getMachineConnections,
+		setMachineConnections
 	} from '$lib/apis/configs';
 
 	export let saveSettings: Function;
 
 	type ToolServerConnection = any;
-	type TerminalConnection = {
+	type MachineConnection = {
 		id?: string;
 		url?: string;
 		name?: string;
@@ -51,7 +51,7 @@
 	let showConnectionModal = false;
 
 	// Terminal server admin connections
-	let terminalConnections: TerminalConnection[] = [];
+	let terminalConnections: MachineConnection[] = [];
 	let showAddTerminalModal = false;
 	let editTerminalIdx: number | null = null;
 
@@ -74,8 +74,8 @@
 	};
 
 	const saveTerminalServers = async () => {
-		const res = await setTerminalServerConnections(localStorage.token, {
-			TERMINAL_SERVER_CONNECTIONS: terminalConnections
+		const res = await setMachineConnections(localStorage.token, {
+			MACHINE_CONNECTIONS: terminalConnections
 		}).catch((err) => {
 			toast.error($i18n.t('Failed to save terminal servers'));
 			return null;
@@ -85,31 +85,31 @@
 			toast.success($i18n.t('Terminal servers saved'));
 			await config.set(await getBackendConfig());
 
-			// Refresh the terminalServers store so changes are reflected immediately
+			// Refresh the machines store so changes are reflected immediately
 			const token = localStorage.token;
 			const userId = $user?.id;
-			const systemEntries = await Promise.all((await getTerminalServers(token)).map(async (t) => {
-				const url = `${WEBUI_API_BASE_URL}/terminals/${encodeURIComponent(t.id)}`;
+			const systemEntries = await Promise.all((await getMachines(token)).map(async (t) => {
+				const url = `${WEBUI_API_BASE_URL}/machines/${encodeURIComponent(t.id)}`;
 				return {
 					...t,
 					url,
 					key: token,
 					contexts: t.contexts ?? {},
 					config: t.config ?? {},
-					features: t.features ?? (t.template_id ? {} : await getTerminalFeatures({ baseUrl: url, key: token }))
+					features: t.features ?? (t.template_id ? {} : await getMachineFeatures({ baseUrl: url, key: token }))
 				};
 			}));
 			if ($user?.id !== userId || localStorage.token !== token) return;
-			terminalServers.set(systemEntries as any);
+			machines.set(systemEntries as any);
 		}
 	};
 
-	const addTerminalConnection = (server: TerminalConnection) => {
+	const addTerminalConnection = (server: MachineConnection) => {
 		terminalConnections = [...terminalConnections, { ...server, id: server.id ?? uuidv4() }];
 		saveTerminalServers();
 	};
 
-	const updateTerminalConnection = (idx: number, updated: TerminalConnection) => {
+	const updateTerminalConnection = (idx: number, updated: MachineConnection) => {
 		terminalConnections = terminalConnections.map((c, i) =>
 			i === idx ? { ...c, ...updated, id: updated.id ?? c.id } : c
 		);
@@ -126,9 +126,9 @@
 		servers = res.TOOL_SERVER_CONNECTIONS as ToolServerConnection[];
 
 		try {
-			const terminalRes = await getTerminalServerConnections(localStorage.token);
-			if (terminalRes?.TERMINAL_SERVER_CONNECTIONS) {
-				terminalConnections = terminalRes.TERMINAL_SERVER_CONNECTIONS as TerminalConnection[];
+			const terminalRes = await getMachineConnections(localStorage.token);
+			if (terminalRes?.MACHINE_CONNECTIONS) {
+				terminalConnections = terminalRes.MACHINE_CONNECTIONS as MachineConnection[];
 			}
 		} catch {
 			// Not configured yet
@@ -138,11 +138,11 @@
 
 <AddToolServerModal bind:show={showConnectionModal} onSubmit={addConnectionHandler} />
 
-<AddTerminalServerModal
+<AddMachineModal
 	bind:show={showAddTerminalModal}
 	edit={editTerminalIdx !== null}
 	connection={editTerminalIdx !== null ? terminalConnections[editTerminalIdx] : null}
-	onSubmit={(c: TerminalConnection) => {
+	onSubmit={(c: MachineConnection) => {
 		if (editTerminalIdx !== null) {
 			updateTerminalConnection(editTerminalIdx, c);
 			editTerminalIdx = null;

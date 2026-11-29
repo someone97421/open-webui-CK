@@ -36,7 +36,7 @@
 		const policy = $attachmentPolicy;
 		const res = await loadSkillCatalog(localStorage.token, policy, query).catch(() => null);
 		if (sequence !== requestSequence || policy !== $attachmentPolicy) return;
-		filteredItems = (res?.items ?? []).filter((skill) => skillAvailable(skill, policy.mode, policy.capabilities, policy.terminalAvailable));
+		filteredItems = (res?.items ?? []).filter((skill) => skillAvailable(skill, policy.mode, policy.capabilities, policy.machineAvailable));
 	};
 
 	$: if (query) {
@@ -91,7 +91,7 @@
 			tippyOptions={{ maxWidth: '20rem' }}
 		>
 			<button
-				class="flex h-6 w-full items-center rounded-xl px-2 text-left text-[0.8125rem] transition-colors duration-75 hover:bg-gray-50/40 dark:hover:bg-gray-800/40 {skillIdx ===
+				class="flex h-6 w-full items-center rounded-xl px-2 text-left text-[0.8125rem] transition-colors duration-75 hover:bg-base-50/40 dark:hover:bg-base-800/40 {skillIdx ===
 				selectedIdx
 					? 'app-interactive-active selected-command-option-button'
 					: ''}"
@@ -113,7 +113,7 @@
 						{resolveLocalizedResource(skill, $i18n.language)}
 					</div>
 					<div class="app-muted max-w-24 shrink-0 truncate text-[0.625rem]">
-						{skill.source === 'terminal' ? $i18n.t('Terminal') : skill.id}
+						{skill.source === 'machine' ? $i18n.t('Machine') : skill.id}
 					</div>
 				</div>
 			</button>

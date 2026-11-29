@@ -1,6 +1,6 @@
 <script lang="ts">
 	import type { FolderDetails } from '$lib/stores/folderStates';
-	import type { TerminalContext } from '$lib/types';
+	import type { MachineContext } from '$lib/types';
 	import type { Writable } from 'svelte/store';
 	import { marked } from 'marked';
 	import DOMPurify from 'dompurify';
@@ -36,6 +36,9 @@
 	export let callActive = false;
 	export let callEnabled = true;
 	export let browserSidebarEnabled = false;
+	export let machineSelectionEnabled = true;
+	export let disabled = false;
+	export let placeholder = '';
 
 	export let atSelectedModel: Model | undefined;
 	export let selectedModels: [''];
@@ -52,9 +55,9 @@
 
 	export let prompt = '';
 	export let files = [];
-	export let terminalContext: TerminalContext | null = null;
-	export let selectedTerminalId: Pick<Writable<string | null>, 'subscribe' | 'set'>;
-	export let terminalSkills: Writable<any[]>;
+	export let machineContext: MachineContext | null = null;
+	export let selectedMachineId: Pick<Writable<string | null>, 'subscribe' | 'set'>;
+	export let machineSkills: Writable<any[]>;
 	export let messageInput = null;
 
 	export let selectedToolIds = [];
@@ -122,14 +125,16 @@
 			($user?.role !== 'admin' && $selectedFolder.user_id !== $user?.id && !$selectedFolder.write_access));
 </script>
 
-{#snippet composer(placeholder = '')}
+{#snippet composer(hint = '')}
 	<MessageInput
 		{browserSidebarEnabled}
-		{selectedTerminalId}
-		{terminalSkills}
+		{machineSelectionEnabled}
+		{disabled}
+		{selectedMachineId}
+		{machineSkills}
 		{chatId}
 		{onTemporaryChange}
-		bind:terminalContext
+		bind:machineContext
 		{callActive}
 		{callEnabled}
 		bind:this={messageInput}
@@ -160,7 +165,7 @@
 		{onToolApprovalModeChange}
 		{stopResponse}
 		{createMessagePair}
-		{placeholder}
+		placeholder={placeholder || hint}
 		{onChange}
 		{onUpload}
 		{onUpdate}

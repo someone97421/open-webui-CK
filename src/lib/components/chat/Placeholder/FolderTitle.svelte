@@ -36,6 +36,7 @@
 	export let folder: FolderDetails | null = null;
 	export let readOnly: boolean = false;
 	export let onNewChat: () => void = () => {};
+	export let onNewNote: (() => void) | null = null;
 	export let folderTabActions: import('svelte').Snippet | undefined = undefined;
 	$: folderTabActions = renderFolderActions;
 
@@ -194,7 +195,6 @@
 	{#if folder && (!readOnly || (isProject && projectArchived && (folder.user_id === $user?.id || $user?.role === 'admin')))}
 		<div class="flex shrink-0 items-center">
 			<FolderMenu
-				align="end"
 				{onNewChat}
 				{isProject}
 				{projectArchived}
@@ -220,7 +220,7 @@
 					: null}
 			>
 				<div
-					class="flex size-4 items-center justify-center rounded text-gray-400 hover:bg-gray-200 hover:text-gray-700 dark:hover:bg-white/10 dark:hover:text-white"
+					class="flex size-4 items-center justify-center rounded text-base-400 hover:bg-base-200 hover:text-base-700 dark:hover:bg-base-0/10 dark:hover:text-base-0"
 				>
 					<EllipsisHorizontal className="size-3" strokeWidth="1.5" />
 				</div>

@@ -9,7 +9,8 @@
 	import Dropdown from '$lib/components/common/Dropdown.svelte';
 	import DropdownMenu from '$lib/components/common/DropdownMenu.svelte';
 	import EditPencil from '../icons/EditPencil.svelte';
-	import FolderIcon from '../icons/Folder.svelte';
+	import FolderIcon from '$lib/components/icons/Folder.svelte';
+	import NotesIcon from '../icons/Notes.svelte';
 	import TrashIcon from '../icons/Trash.svelte';
 	import Tooltip from '$lib/components/common/Tooltip.svelte';
 	import Download from '../icons/Download.svelte';
@@ -18,6 +19,7 @@
 	import ShareIcon from '../icons/Share.svelte';
 
 	export let align: 'start' | 'end' = 'start';
+	export let onNewNote: (() => void) | null = null;
 	export let onNewChat: (() => void) | null = null;
 	export let onEdit = () => {};
 	export let onExport = () => {};
@@ -70,6 +72,15 @@
 				</button>
 			{/if}
 
+			{#if onNewNote && !projectArchived}
+				<button
+					class="flex h-[1.6875rem] w-full items-center gap-2 rounded-xl px-2 text-[0.8125rem] select-none cursor-pointer hover:bg-base-100 dark:hover:bg-base-900"
+					on:click={() => onNewNote?.()}
+				>
+					<NotesIcon className="size-3.5" strokeWidth="1.5" />
+					<div class="flex items-center">{$i18n.t('New Note')}</div>
+				</button>
+			{/if}
 			{#if !isProject}
 				<button
 					type="button"
@@ -83,7 +94,7 @@
 			<hr class="border-gray-50/30 dark:border-gray-800/30 mx-1 my-0.5" />
 
 			<button
-				class="flex h-[1.6875rem] w-full items-center gap-2 rounded-xl px-2 text-[0.8125rem] select-none cursor-pointer hover:bg-gray-100 dark:hover:bg-gray-900"
+				class="flex h-[1.6875rem] w-full items-center gap-2 rounded-xl px-2 text-[0.8125rem] select-none cursor-pointer hover:bg-base-100 dark:hover:bg-base-900"
 				on:click={() => onEdit()}
 			>
 				<EditPencil className="size-3.5" />
@@ -91,7 +102,7 @@
 			</button>
 			{#if onShare && !isProject}
 				<button
-					class="flex h-[1.6875rem] w-full items-center gap-2 rounded-xl px-2 text-[0.8125rem] select-none cursor-pointer hover:bg-gray-100 dark:hover:bg-gray-900"
+					class="flex h-[1.6875rem] w-full items-center gap-2 rounded-xl px-2 text-[0.8125rem] select-none cursor-pointer hover:bg-base-100 dark:hover:bg-base-900"
 					on:click={() => onShare?.()}
 				>
 					<ShareIcon className="size-3.5" strokeWidth="1.5" />
@@ -100,7 +111,7 @@
 			{/if}
 			{#if $user?.role === 'admin' || ($user?.permissions?.chat?.export ?? true)}
 				<button
-					class="flex h-[1.6875rem] w-full items-center gap-2 rounded-xl px-2 text-[0.8125rem] select-none cursor-pointer hover:bg-gray-100 dark:hover:bg-gray-900"
+					class="flex h-[1.6875rem] w-full items-center gap-2 rounded-xl px-2 text-[0.8125rem] select-none cursor-pointer hover:bg-base-100 dark:hover:bg-base-900"
 					on:click={() => onExport()}
 				>
 					<Download className="size-3.5" />
@@ -108,17 +119,17 @@
 				</button>
 			{/if}
 
-			<hr class="border-gray-50/30 dark:border-gray-800/30 mx-1 my-0.5" />
+			<hr class="border-base-50/30 dark:border-base-800/30 mx-1 my-0.5" />
 
 			<button
-				class="flex h-[1.6875rem] w-full items-center gap-2 rounded-xl px-2 text-[0.8125rem] select-none cursor-pointer hover:bg-gray-100 dark:hover:bg-gray-900"
+				class="flex h-[1.6875rem] w-full items-center gap-2 rounded-xl px-2 text-[0.8125rem] select-none cursor-pointer hover:bg-base-100 dark:hover:bg-base-900"
 				on:click={() => onMarkAllRead()}
 			>
 				<CheckIcon className="size-3.5" />
 				<div class="flex items-center">{$i18n.t('Mark all as read')}</div>
 			</button>
 
-			<hr class="border-gray-50/30 dark:border-gray-800/30 mx-1 my-0.5" />
+			<hr class="border-base-50/30 dark:border-base-800/30 mx-1 my-0.5" />
 
 			{#if isProject}
 				<button

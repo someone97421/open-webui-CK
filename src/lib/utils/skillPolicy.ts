@@ -9,29 +9,29 @@ export type AttachmentOverrides = {
 export type AttachmentPolicy = {
 	mode: SkillMode;
 	capabilities: Record<string, boolean>;
-	terminalAvailable: boolean;
+	machineAvailable: boolean;
 	skillSources?: Record<string, string>;
 	projectId?: string | null;
 	terminalId?: string | null;
 	toolSources?: Record<string, string>;
 };
 export const defaultAttachmentPolicy: AttachmentPolicy = {
-	mode: 'chat', capabilities: {}, terminalAvailable: false
+	mode: 'chat', capabilities: {}, machineAvailable: false
 };
 
 export const skillAvailable = (
 	skill: any,
 	mode: SkillMode,
 	capabilities: Record<string, boolean> = {},
-	terminalAvailable = true
+	machineAvailable = true
 ): boolean => {
 	if (!skill || skill.is_active === false) return false;
 	const meta = skill.meta ?? {};
 	if ((meta.modes ?? skill.modes)?.[mode] === false) return false;
 	const requires = meta.requires ?? skill.requires ?? [];
 	return requires.every((name: string) =>
-		name === 'terminal' ? terminalAvailable && capabilities.terminal !== false : capabilities[name] !== false
-	) && (skill.source !== 'terminal' || (terminalAvailable && capabilities.terminal !== false));
+		name === 'terminal' ? machineAvailable && capabilities.terminal !== false : capabilities[name] !== false
+	) && (skill.source !== 'terminal' || (machineAvailable && capabilities.terminal !== false));
 };
 
 export const toolAvailable = (tool: any, capabilities: Record<string, boolean> = {}) => {
@@ -65,8 +65,8 @@ export const updateAttachmentDelta = (delta: AttachmentDelta, previous: string[]
 	};
 };
 
-export const scopedSkills = (globalItems: any[] = [], terminalItems: any[] = []) =>
-	[...new Map([...globalItems, ...terminalItems].map((skill) => [skill.id, skill])).values()];
+export const scopedSkills = (globalItems: any[] = [], machineItems: any[] = []) =>
+	[...new Map([...globalItems, ...machineItems].map((skill) => [skill.id, skill])).values()];
 
 export const canonicalSkillId = (id: string, catalog: any[]) => {
 	if (catalog.some((skill) => skill.id === id)) return id;

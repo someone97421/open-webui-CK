@@ -1,5 +1,5 @@
 <script lang="ts">
-	import { resolveTerminalTarget } from '$lib/apis/terminal';
+	import { resolveMachineTarget } from '$lib/apis/machines';
 	// Keep keys in nested template expressions visible to i18next-parser.
 	// $i18n.t("Terminal unavailable");
 	// $i18n.t("No preview available");
@@ -9,12 +9,12 @@
 	import type { i18n as i18nType } from 'i18next';
 	import { toast } from 'svelte-sonner';
 	import {
-		selectedTerminalId,
+		selectedMachineId,
 		showTabs,
 		showFileNavPath,
-		terminalServers
+		machines
 	} from '$lib/stores';
-	import { downloadFileBlob, downloadFilePreview, readFile } from '$lib/apis/terminal';
+	import { downloadFileBlob, downloadFilePreview, readFile } from '$lib/apis/machines';
 	import { getFileContentById } from '$lib/apis/files';
 	import FilePreview from '$lib/components/chat/FileNav/FilePreview.svelte';
 	import Icon from '$lib/components/chat/FileNav/Icon.svelte';
@@ -67,10 +67,10 @@
 	$: path = String(fileId ? item.name : item?.full_path || item?.path || '');
 	$: name = String(item?.name || path.split('/').filter(Boolean).at(-1) || 'file');
 	$: targetPage = normalizeDocumentTargetPage(item?.page);
-	$: selector = item?.terminal_selector;
+	$: selector = item?.machine_selector ?? item?.terminal_selector;
 	$: terminal =
 		selector
-			? resolveTerminalTarget(selector, $terminalServers ?? [], localStorage.token, {
+			? resolveMachineTarget(selector, $machines ?? [], localStorage.token, {
 					chatId: effectiveChatId,
 					modelId: item?.model_id ?? modelId
 				})
@@ -285,7 +285,7 @@
 		>
 			<Icon name="download" size={13} />
 		</button>
-		{#if !fileId && !localBlob && selector === $selectedTerminalId}
+		{#if !fileId && !localBlob && selector === $selectedMachineId}
 			<button
 				type="button"
 				class="mr-1 flex size-6 shrink-0 items-center justify-center rounded text-gray-400 transition-colors hover:text-gray-700 disabled:opacity-40 disabled:hover:text-gray-400 dark:text-gray-500 dark:hover:text-gray-200 dark:disabled:hover:text-gray-500"
