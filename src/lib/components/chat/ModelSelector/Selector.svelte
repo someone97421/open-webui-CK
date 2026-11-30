@@ -912,7 +912,11 @@
 				? 'dark:placeholder-base-100 placeholder-base-800'
 				: 'placeholder-base-400'}"
 			on:mouseenter={async () => {
-				models.set(await getModels(localStorage.token));
+				try {
+					models.set(await getModels(localStorage.token));
+				} catch (error) {
+					console.warn('Failed to refresh models:', error);
+				}
 			}}
 		>
 			<span class="min-w-0 flex-1 truncate">{triggerLabel}</span>

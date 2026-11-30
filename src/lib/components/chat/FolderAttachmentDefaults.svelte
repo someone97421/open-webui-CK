@@ -32,7 +32,7 @@
 	let loadedKey = '';
 	$: mode = (project ? 'project' : scope?.mode ?? 'assistant') as SkillMode;
 	$: selector = project ? terminalId : scope?.terminal_id;
-	$: capabilities = attachmentCapabilities(modelIds.map((id) => $models.find((model) => model.id === id)).filter(Boolean), $config, $user, mode);
+	$: capabilities = attachmentCapabilities(modelIds.map((id) => $models?.find((model) => model.id === id)).filter(Boolean), $config, $user, mode);
 	$: machineAvailable = mode === 'project' && !!selector && machineOnline && capabilities.terminal !== false;
 	$: skillDefaults = canonicalSkillIds(skillIds ?? [], catalog);
 	$: toolDefaults = toolIds ?? [];

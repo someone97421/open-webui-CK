@@ -208,7 +208,7 @@
 
 	const selectMentionModel = (model: Model | undefined) => {
 		if (model && ($attachmentPolicy.mode !== 'project' ||
-			isProjectModelCompatible($models.find((item) => item.id === model.id)))) {
+			isProjectModelCompatible($models?.find((item) => item.id === model.id)))) {
 			atSelectedModel = model;
 		}
 	};
@@ -1702,7 +1702,7 @@
 					return;
 				} else if (data.type === 'model' && data.id) {
 					// Find the model from the store and set as @-selected model
-					const model = $models.find((m) => m.id === data.id);
+					const model = $models?.find((m) => m.id === data.id);
 					selectMentionModel(model);
 					dragged = false;
 					e.stopPropagation();

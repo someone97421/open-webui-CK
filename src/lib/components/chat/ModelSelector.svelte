@@ -27,7 +27,7 @@
 
 	let compareModels = selectedModels.length > 1;
 	let selector;
-	$: availableModels = projectMode ? $models.filter(isProjectModelCompatible) : $models;
+	$: availableModels = projectMode ? ($models ?? []).filter(isProjectModelCompatible) : ($models ?? []);
 
 	export const open = () => selector?.open();
 
