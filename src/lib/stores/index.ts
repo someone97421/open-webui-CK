@@ -345,6 +345,8 @@ type Settings = {
 	showEmojiInCall?: boolean;
 	voiceInterruption?: boolean;
 	collapseCodeBlocks?: boolean;
+	codeBlockWrap?: boolean;
+	codeBlockLineNumbers?: boolean;
 	expandDetails?: boolean;
 	notificationSound?: boolean;
 	notificationSoundType?: NotificationSoundStyle;

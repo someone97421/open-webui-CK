@@ -124,14 +124,44 @@ export type CanEditChat = (chat: Pick<WorkspaceChat, 'user_id'>) => boolean;
 export type WorkspacePage = { chats: WorkspaceChat[]; total: number; has_more: boolean };
 export type FolderUser = { id: string; name: string; count: number };
 
-// Folders missing from the saved order go last, by name.
-export const sortFolders = <T extends { id: string; name?: string }>(
+const activityTimestamp = (value: unknown) => {
+	const timestamp = Number(value);
+	return Number.isFinite(timestamp) && timestamp > 0
+		? timestamp / (timestamp >= 1_000_000_000_000 ? 1000 : 1)
+		: 0;
+};
+
+export const chatActivity = (chat: { updated_at?: unknown; created_at?: unknown }) =>
+	activityTimestamp(chat.updated_at) || activityTimestamp(chat.created_at);
+
+type SidebarFolderActivity = {
+	parent_id?: string | null;
+	last_activity_at?: number;
+};
+
+export const rollUpFolderActivity = <T extends SidebarFolderActivity>(folders: Record<string, T>) => {
+	const activity = new Map<string, number>();
+	for (const [id, folder] of Object.entries(folders)) {
+		const time = activityTimestamp(folder.last_activity_at);
+		let current: string | null | undefined = id;
+		while (current && folders[current] && time > (activity.get(current) ?? 0)) {
+			activity.set(current, time);
+			current = folders[current].parent_id;
+		}
+	}
+	return Object.fromEntries(
+		Object.entries(folders).map(([id, folder]) => [id, { ...folder, sidebar_activity_at: activity.get(id) ?? 0 }])
+	);
+};
+
+export const sortFolders = <T extends { id: string; name?: string; sidebar_activity_at?: number }>(
 	folders: T[],
 	order: string[] = []
 ): T[] => {
 	const position = new Map(order.map((id, index) => [id, index]));
 	return [...folders].sort(
 		(a, b) =>
+			(b.sidebar_activity_at ?? 0) - (a.sidebar_activity_at ?? 0) ||
 			(position.get(a.id) ?? order.length) - (position.get(b.id) ?? order.length) ||
 			(a.name ?? '').localeCompare(b.name ?? '', undefined, {
 				numeric: true,

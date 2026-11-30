@@ -262,7 +262,7 @@ async def get_folders(
             **folder.model_dump(),
             project=project_config(folder),
             unread_count=unread_counts.get(folder.id, 0),
-            last_activity_at=max(folder.created_at, last_activity.get(folder.id, 0)),
+            last_activity_at=last_activity.get(folder.id, 0),
         )
         for folder in folder_list
     ]
@@ -510,7 +510,7 @@ async def get_shared_folders(
 
     last_activity = await get_folder_last_activity(list(result_by_id), db)
     for folder in results:
-        folder['last_activity_at'] = max(folder['created_at'], last_activity.get(folder['id'], 0))
+        folder['last_activity_at'] = last_activity.get(folder['id'], 0)
 
     return results
 

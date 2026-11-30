@@ -79,6 +79,8 @@
 	let temporaryChatByDefault = false;
 	let chatFadeStreamingText = true;
 	let collapseCodeBlocks = false;
+	let codeBlockWrap = false;
+	let codeBlockLineNumbers = true;
 	let renderMarkdownInUserMessages = true;
 	let renderMarkdownInAssistantMessages = true;
 	let expandDetails = false;
@@ -356,6 +358,8 @@
 		copyFormatted = currentSettings?.copyFormatted ?? false;
 
 		collapseCodeBlocks = currentSettings?.collapseCodeBlocks ?? false;
+		codeBlockWrap = currentSettings?.codeBlockWrap ?? false;
+		codeBlockLineNumbers = currentSettings?.codeBlockLineNumbers ?? true;
 		renderMarkdownInUserMessages = currentSettings?.renderMarkdownInUserMessages ?? true;
 		renderMarkdownInAssistantMessages = currentSettings?.renderMarkdownInAssistantMessages ?? true;
 		expandDetails = currentSettings?.expandDetails ?? false;
@@ -1369,6 +1373,36 @@
 			{$i18n.t('settings.personal.interface.alwaysCollapseCodeBlocks.description')}
 		</p>
 	</div>
+
+<div class={settingRowClass}>
+	<span id="code-block-wrap-label" class={settingLabelClass}>
+		{$i18n.t('settings.personal.interface.codeBlockWrap.label')}
+	</span>
+	<div class={settingControlClass}>
+		<Switch
+			ariaLabelledbyId="code-block-wrap-label"
+			tooltip={true}
+			bind:state={codeBlockWrap}
+			inherited={isDefaultSetting('codeBlockWrap')}
+			on:change={() => saveSettings({ codeBlockWrap })}
+		/>
+	</div>
+</div>
+
+<div class={settingRowClass}>
+	<span id="code-block-line-numbers-label" class={settingLabelClass}>
+		{$i18n.t('settings.personal.interface.codeBlockLineNumbers.label')}
+	</span>
+	<div class={settingControlClass}>
+		<Switch
+			ariaLabelledbyId="code-block-line-numbers-label"
+			tooltip={true}
+			bind:state={codeBlockLineNumbers}
+			inherited={isDefaultSetting('codeBlockLineNumbers')}
+			on:change={() => saveSettings({ codeBlockLineNumbers })}
+		/>
+	</div>
+</div>
 
 	<div>
 		<div class={settingRowClass}>

@@ -28,6 +28,8 @@
 	export let value = '';
 	export let className = 'text-sm';
 	export let readOnly = false;
+	export let wrapLines = false;
+	export let showLineNumbers = true;
 
 	export let onSave = () => {};
 	export let onChange: (value: string) => void = () => {};
@@ -92,6 +94,17 @@
 	let editorLanguage = new Compartment();
 	const editorPlaceholder = new Compartment();
 	const editorReadOnly = new Compartment();
+	const editorPresentation = new Compartment();
+	const hiddenLineNumbers = EditorView.theme({ '.cm-lineNumbers': { display: 'none !important' } });
+	const presentationExtensions = (wrap: boolean, numbers: boolean) => [
+		...(wrap ? [EditorView.lineWrapping] : []),
+		...(numbers ? [] : [hiddenLineNumbers])
+	];
+	$: if (codeEditor) {
+		codeEditor.dispatch({
+			effects: editorPresentation.reconfigure(presentationExtensions(wrapLines, showLineNumbers))
+		});
+	}
 	$: if (codeEditor) {
 		codeEditor.dispatch({
 			effects: editorReadOnly.reconfigure([
@@ -233,6 +246,7 @@ print("${endTag}")
 		keymap.of([{ key: 'Tab', run: acceptCompletion }, indentWithTab]),
 		indentUnit.of('    '),
 		editorPlaceholder.of([]),
+		editorPresentation.of(presentationExtensions(wrapLines, showLineNumbers)),
 		editorReadOnly.of([EditorState.readOnly.of(readOnly), EditorView.editable.of(!readOnly)]),
 		EditorView.updateListener.of((e) => {
 			if (e.docChanged) {

@@ -191,11 +191,11 @@ export function loadFolderChatPage(
 				// Keep the sidebar's legacy fallback, but never use it to bypass access failures.
 				if (
 					query.workspace ||
-					(query.sortBy && query.sortBy !== 'unread_updated_at') ||
+					(query.sortBy && query.sortBy !== 'unread_updated_at' && query.sortBy !== 'updated_at') ||
 					[401, 403, 404].includes((error as any)?.status)
 				)
 					throw error;
-				const chats = await getChatListByFolderId(token, id, query.page ?? 1);
+				const chats = await getChatListByFolderId(token, id, query.page ?? 1, query.sortBy, query.sortDir);
 				if (!chats) throw error;
 				result = { chats, total: chats.length, has_more: chats.length === 10 };
 			}

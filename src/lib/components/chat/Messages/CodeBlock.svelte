@@ -4,7 +4,7 @@
 	import { getContext, onMount, tick, onDestroy } from 'svelte';
 	import type { Writable } from 'svelte/store';
 	import type { i18n as i18nType } from 'i18next';
-	import { config, pyodideWorker as pyodideWorkerStore, visibleControls } from '$lib/stores';
+	import { config, settings, pyodideWorker as pyodideWorkerStore, visibleControls } from '$lib/stores';
 
 	import { createPyodideWorker } from '$lib/pyodide/createPyodideWorker';
 	import { executeCode } from '$lib/apis/utils';
@@ -60,6 +60,22 @@
 	let _code = '';
 	$: _code = code;
 	$: isDiff = ['diff', 'patch'].includes(lang.trim().toLowerCase());
+	$: wrapLines = $settings?.codeBlockWrap ?? false;
+	$: showLineNumbers = $settings?.codeBlockLineNumbers ?? true;
+	$: gutterWidth = `${String(code.split(/\r\n?|\n/).length).length + 2}ch`;
+
+	const markHighlightedLines = (html: string) => {
+		const openSpans: string[] = [];
+		const lineStart = '<span class="code-block-line">';
+		// Highlight.js spans can cross newlines. Close and reopen them within each line marker.
+		const lines = html.replace(/<span\b[^>]*>|<\/span>|\r\n?|\n/g, (part) => {
+			if (part.startsWith('<span')) openSpans.push(part);
+			else if (part === '</span>') openSpans.pop();
+			else return `${'</span>'.repeat(openSpans.length + 1)}\n${lineStart}${openSpans.join('')}`;
+			return part;
+		});
+		return `${lineStart}${lines}</span>`;
+	};
 	let editingDiff = false;
 
 	let _token = null;
@@ -570,6 +586,21 @@
 				</div>
 			</div>
 
+			{#snippet plainCode(value: string)}
+				{#if showLineNumbers}
+					{#each value.split(/\r\n?|\n/) as line, index}{index ? '\n' : ''}<span class="code-block-line">{line}</span>{/each}
+				{:else}
+					{value}
+				{/if}
+			{/snippet}
+			{#snippet highlightedChatCode(hljs: typeof import('highlight.js').default)}
+				{#if lang && hljs.getLanguage(lang)}
+					{@const highlighted = hljs.highlight(code, { language: lang, ignoreIllegals: true }).value}
+					{@html showLineNumbers ? markHighlightedLines(highlighted) : highlighted}
+				{:else}
+					{@render plainCode(code)}
+				{/if}
+			{/snippet}
 			<div
 				class="language-{lang} rounded-t-2xl -mt-8 {editorClassName
 					? editorClassName
@@ -581,11 +612,13 @@
 
 				{#if !collapsed}
 					{#if isDiff && !(edit && editingDiff)}
-						<DiffBlock code={_code} />
+						<DiffBlock code={_code} {wrapLines} {showLineNumbers} />
 					{:else if edit || markdown?.allowRemoteContent === false}
 						<CodeEditor
 							value={_code}
 							readOnly={!edit}
+							{wrapLines}
+							{showLineNumbers}
 							{id}
 							ariaLabel={$i18n.t('Code Editor')}
 							{lang}
@@ -597,29 +630,33 @@
 							}}
 						/>
 					{:else if markdown?.document}
-						<div class="document-code">
+						<div
+							class="document-code"
+							class:code-wrapped={wrapLines}
+							class:code-numbered={showLineNumbers}
+							style:--code-gutter-width={gutterWidth}
+							dir="ltr"
+						>
 							{#if highlightedCode}
 								{@html highlightedCode}
 							{:else}
-								<pre><code>{code}</code></pre>
+								<pre><code>{@render plainCode(code)}</code></pre>
 							{/if}
 						</div>
 					{:else}
 						<pre
-							class=" hljs p-4 px-5 overflow-x-auto"
+							class="hljs p-4 px-5 overflow-x-auto"
+							class:code-wrapped={wrapLines}
+							class:code-numbered={showLineNumbers}
+							style:--code-gutter-width={gutterWidth}
+							dir="ltr"
 							style="border-top-left-radius: 0px; border-top-right-radius: 0px; {(executing ||
 								stdout ||
 								stderr ||
 								result) &&
 								'border-bottom-left-radius: 0px; border-bottom-right-radius: 0px;'}"><code
 								class="language-{lang} rounded-t-none whitespace-pre text-sm"
-								>{#await import('highlight.js')}{code}{:then { default: hljs }}{#if lang && hljs.getLanguage(lang)}{@html hljs.highlight(
-											code,
-											{
-												language: lang,
-												ignoreIllegals: true
-											}
-										).value}{:else}{code}{/if}{:catch}{code}{/await}</code
+								>{#await import('highlight.js')}{@render plainCode(code)}{:then { default: hljs }}{@render highlightedChatCode(hljs)}{:catch}{@render plainCode(code)}{/await}</code
 							></pre>
 					{/if}
 				{:else}
@@ -701,6 +738,30 @@
 		font-family: 'JetBrains Mono', 'Fira Code', ui-monospace, monospace;
 		font-size: inherit;
 		white-space: pre;
+	}
+	.code-wrapped :global(code) {
+		white-space: pre-wrap;
+		overflow-wrap: anywhere;
+	}
+	.code-numbered :global(code) {
+		position: relative;
+		display: block;
+		min-height: 1lh;
+		padding-inline-start: var(--code-gutter-width);
+		counter-reset: code-line;
+	}
+	.code-numbered :global(code > :is(.line, .code-block-line)) {
+		counter-increment: code-line;
+	}
+	.code-numbered :global(code > :is(.line, .code-block-line)::before) {
+		position: absolute;
+		inset-inline-start: 0;
+		width: calc(var(--code-gutter-width) - 1ch);
+		content: counter(code-line);
+		text-align: end;
+		opacity: 0.55;
+		user-select: none;
+		pointer-events: none;
 	}
 	:global(.dark) .document-code :global(.shiki),
 	:global(.dark) .document-code :global(.shiki span) {

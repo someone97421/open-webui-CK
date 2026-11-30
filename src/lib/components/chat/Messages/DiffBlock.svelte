@@ -4,9 +4,11 @@
 	export let code = '';
 	// Small, quiet variant for tool cards: the file path is shown above, so file headers are hidden.
 	export let compact = false;
+	export let showLineNumbers = true;
+	export let wrapLines = false;
 
 	$: rows = parseDiffRows(code).filter((row) => !compact || row.type !== 'file');
-	$: showNumbers = rows.some((row) => row.oldNumber !== null || row.newNumber !== null);
+	$: showNumbers = showLineNumbers && rows.some((row) => row.oldNumber !== null || row.newNumber !== null);
 	$: gutterWidth = `${rows.reduce((width, row) => Math.max(width, String(Math.max(row.oldNumber ?? 0, row.newNumber ?? 0)).length + 1), 3)}ch`;
 
 	const ROW: Record<DiffRow['type'], string> = {
@@ -65,7 +67,7 @@
 	style:--diff-gutter-width={gutterWidth}
 >
 	<pre
-		class="m-0! min-w-full w-max rounded-none! bg-transparent! text-inherit! [font-size:inherit]! [tab-size:4] {compact
+		class="m-0! min-w-full {wrapLines ? 'w-full' : 'w-max'} rounded-none! bg-transparent! text-inherit! [font-size:inherit]! [tab-size:4] {compact
 			? 'p-0! leading-normal'
 			: 'py-2! px-0! leading-[1.6]'}"><code
 			class="block p-0 bg-transparent text-inherit font-mono font-normal whitespace-pre [font-size:inherit]"
@@ -79,7 +81,7 @@
 							data-line-number={row.newNumber ?? ''}
 							aria-hidden="true"></span>{/if}<span
 						class="text-center {compact ? 'font-normal' : 'font-bold'}">{row.prefix}</span
-					><span class="pl-1 pr-4"
+					><span class="pl-1 pr-4 {wrapLines ? 'whitespace-pre-wrap [overflow-wrap:anywhere]' : ''}"
 						>{#each row.segments as segment}<span
 								class={segment.changed
 									? `rounded-xs [box-decoration-break:clone] ${changedClass[row.type] ?? ''}`

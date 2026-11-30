@@ -46,7 +46,7 @@
 	} from '$lib/stores/folderStates';
 	import { pendingChatRequest } from '$lib/stores/chatCache';
 	import { refreshFolderChatLists } from '$lib/stores/chatList';
-	import { sortFolders } from '$lib/utils/folders';
+	import { chatActivity, sortFolders } from '$lib/utils/folders';
 	import { updateNoteFolderIdById } from '$lib/apis/notes';
 	import { createNoteHandler } from '$lib/components/notes/utils';
 	import dayjs from '$lib/dayjs';
@@ -148,19 +148,7 @@
 			compactDisplay: 'short'
 		}).format(count);
 
-	const isUnreadChat = (chat) =>
-		!(chat.active ?? false) &&
-		(chat.last_read_at == null ||
-			(typeof chat.updated_at === 'number' &&
-				typeof chat.last_read_at === 'number' &&
-				chat.updated_at > chat.last_read_at));
-
-	const sortFolderChats = (items) =>
-		[...items].sort(
-			(a, b) =>
-				Number(isUnreadChat(b)) - Number(isUnreadChat(a)) ||
-				Number(b.updated_at ?? 0) - Number(a.updated_at ?? 0)
-		);
+	const sidebarChatSort = Object.freeze({ sortBy: 'updated_at' });
 
 	const mergeFolderChats = (items, nextItems) => {
 		const merged = [...items];
@@ -180,7 +168,7 @@
 			}
 		}
 
-		return sortFolderChats(merged);
+		return merged;
 	};
 
 	const applyReadState = (data) => {
@@ -634,13 +622,17 @@
 	$: visiblePageSize = isProject ? 3 : 5;
 	let visibleItemCount = 0;
 	$: if (!open || visibleItemCount === 0) visibleItemCount = visiblePageSize;
-	$: childFolders = (folders[folderId]?.childrenIds ?? [])
-		.map((id) => folders[id])
-		.filter(Boolean)
-		.sort((a, b) => a.name.localeCompare(b.name, undefined, { numeric: true, sensitivity: 'base' }));
-	$: visibleChats = (chats ?? []).slice(0, Math.max(0, visibleItemCount - childFolders.length));
+	$: childFolders = sortFolders(
+		(folders[folderId]?.childrenIds ?? []).map((id) => folders[id]).filter((folder) => folder?.name),
+		$settings?.folderOrder?.[folderId]
+	);
+	$: items = [
+		...childFolders.map((folder) => ({ kind: 'folder', value: folder, activity: folder.sidebar_activity_at ?? 0 })),
+		...(chats ?? []).map((chat) => ({ kind: 'chat', value: chat, activity: chatActivity(chat) }))
+	].sort((a, b) => b.activity - a.activity);
+	$: visibleItems = items.slice(0, visibleItemCount);
 	$: if (open) {
-		const newFolderIndex = childFolders.findIndex((folder) => folder.new);
+		const newFolderIndex = items.findIndex((item) => item.kind === 'folder' && item.value.new);
 		if (newFolderIndex >= visibleItemCount) {
 			visibleItemCount = Math.ceil((newFolderIndex + 1) / visiblePageSize) * visiblePageSize;
 		}
@@ -663,7 +655,7 @@
 		chatsPage = retained?.sidebarPage ?? 1;
 		const pages = Array.from(
 			{ length: chatsPage },
-			(_, index) => retained?.chatPages[folderChatPageKey({ page: index + 1 })]
+			(_, index) => retained?.chatPages[folderChatPageKey({ ...sidebarChatSort, page: index + 1 })]
 		);
 		chats = pages.some(Boolean)
 			? mergeFolderChats(
@@ -688,7 +680,7 @@
 					loadFolderChatPage(
 						localStorage.token,
 						folderId,
-						{ page: append ? nextPage : index + 1 },
+						{ ...sidebarChatSort, page: append ? nextPage : index + 1 },
 						!append && refresh
 					)
 				)
@@ -1094,14 +1086,14 @@
 				<div
 					class="ml-3 pl-1 mt-[0.0625rem] flex flex-col overflow-y-auto scrollbar-hidden border-s border-base-100 dark:border-base-900"
 				>
-					{#if childFolders.length > 0}
-						<div role="list">
-							{#each childFolders.slice(0, visibleItemCount) as childFolder (`${folderId}-${childFolder.id}`)}
+					<div role="list">
+						{#each visibleItems as item (`${item.kind}-${item.value.id}`)}
+							{#if item.kind === 'folder'}
 								<svelte:self
 									bind:folderRegistry
 									{onReorder}
 									{folders}
-									folderId={childFolder.id}
+									folderId={item.value.id}
 									{shiftKey}
 									parentDragged={dragged}
 									{onItemMove}
@@ -1117,31 +1109,8 @@
 										dispatch('change', e.detail);
 									}}
 								/>
-							{/each}
-						</div>
-					{/if}
-
-					{#if chats === null && chatsLoading}
-						<div class="flex gap-1 px-2 py-1.5" aria-label={$i18n.t('Loading')}>
-							<span class="size-1 rounded-full bg-base-400 animate-pulse dark:bg-base-600"></span>
-							<span
-								class="size-1 rounded-full bg-base-400 animate-pulse [animation-delay:150ms] dark:bg-base-600"
-							></span>
-							<span
-								class="size-1 rounded-full bg-base-400 animate-pulse [animation-delay:300ms] dark:bg-base-600"
-							></span>
-						</div>
-					{/if}
-
-					{#if chats !== null && chats.length === 0 && !chatsLoading}
-						<div class="px-2 py-0.5 text-[0.6875rem] text-base-400 dark:text-base-600">
-							{$i18n.t('No chats')}
-						</div>
-					{/if}
-
-					{#if visibleChats.length > 0}
-						<div role="list">
-							{#each visibleChats as chat (chat.id)}
+							{:else}
+								{@const chat = item.value}
 								<div role="listitem">
 									<ChatItem
 										id={chat.id}
@@ -1171,11 +1140,21 @@
 										}}
 									/>
 								</div>
-							{/each}
+							{/if}
+						{/each}
+					</div>
+					{#if chatsLoading && chats === null}
+						<div class="flex gap-1 px-2 py-1.5" aria-label={$i18n.t('Loading')}>
+							<span class="size-1 rounded-full bg-base-400 animate-pulse dark:bg-base-600"></span>
+							<span class="size-1 rounded-full bg-base-400 animate-pulse [animation-delay:150ms] dark:bg-base-600"></span>
+							<span class="size-1 rounded-full bg-base-400 animate-pulse [animation-delay:300ms] dark:bg-base-600"></span>
+						</div>
+					{:else if chats !== null && items.length === 0 && !chatsLoading}
+						<div class="px-2 py-0.5 text-[0.6875rem] text-base-400 dark:text-base-600">
+							{$i18n.t('No chats')}
 						</div>
 					{/if}
-
-					{#if childFolders.length + (chats?.length ?? 0) > visibleItemCount || hasMoreChats}
+					{#if items.length > visibleItemCount || hasMoreChats}
 						<button
 							type="button"
 							class="w-full px-2 py-0.5 text-left text-[0.6875rem] text-gray-400 transition hover:text-gray-700 disabled:cursor-not-allowed dark:text-gray-600 dark:hover:text-gray-300"

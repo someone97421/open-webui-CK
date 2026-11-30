@@ -55,7 +55,7 @@
 	} from '$lib/stores';
 	import { refreshSidebar, setChatTitle } from '$lib/stores/chatList';
 	import { updateFolderChatLists } from '$lib/stores/folderStates';
-	import { getCachedChat, pendingChatRequest, requestChat } from '$lib/stores/chatCache';
+	import { cachedChats, getCachedChat, pendingChatRequest, requestChat } from '$lib/stores/chatCache';
 	import { closeChatTabs } from '$lib/stores/chatViewStates';
 
 	import ChatMenu from './ChatMenu.svelte';
@@ -969,6 +969,16 @@
 							dispatch('unselect');
 						}}
 						onPinChange={(chat) => refreshAfterChange(chat.pinned ? null : chat.folder_id)}
+						onContinueInProject={async (folderId) => {
+							cachedChats.delete(id);
+							if ($pendingChatRequest?.id === id) pendingChatRequest.set(null);
+							if (id !== $chatId) {
+								if ($selectedFolder && !preserveSelectedFolder) selectedFolder.set(null);
+								await goto(`/c/${id}`);
+								if ($mobile) showSidebar.set(false);
+							}
+							await refreshAfterChange(folderId);
+						}}
 					>
 						<button
 							type="button"

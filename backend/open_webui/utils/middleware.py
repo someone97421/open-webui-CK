@@ -2189,6 +2189,59 @@ def sanitize_tool_pairs(messages: list[dict]) -> list[dict]:
     return sanitized
 
 
+async def apply_project_continuation(request, form_data, user, metadata, extra_params):
+    continuation = metadata.pop('project_continuation', None)
+    if not continuation:
+        return False
+
+    from open_webui.utils.machines import add_machine_agents_md, get_machine_agents_md
+    from open_webui.utils.project_chat import import_project_chat_files
+    from open_webui.utils.projects import get_project_for_folder, require_project_access
+
+    project = await get_project_for_folder(continuation['folder_id'])
+    project_settings = await require_project_access(user, project)
+    machine_id = project_settings['terminal_id']
+    metadata['machine_id'] = metadata['terminal_id'] = machine_id
+    metadata.update(folder_id=project.id, skill_mode='project', skill_project_id=project.id)
+    extra_params.setdefault('__features__', {})['code_interpreter'] = False
+
+    tools = metadata['tools']
+    removed_tools = {
+        name for name in ('continue_in_project', 'execute_code') if tools.get(name, {}).get('type') == 'builtin'
+    }
+    for name in removed_tools:
+        tools.pop(name)
+    machine_result = await get_machine_tools(request, machine_id, user, extra_params)
+    machine_tools, machine_prompt = machine_result if isinstance(machine_result, tuple) else (machine_result, None)
+    if 'display_file' in machine_tools and tools.get('display_file', {}).get('type') == 'builtin':
+        machine_tools['display_file'] = {**machine_tools['display_file'], 'file_tool': tools['display_file']}
+    tools.update(machine_tools)
+    await filter_user_terminal_tools(request, user, tools, metadata, extra_params)
+    replaced_tools = removed_tools.union(machine_tools)
+    form_data['tools'] = [
+        tool for tool in form_data.get('tools', []) if tool.get('function', {}).get('name') not in replaced_tools
+    ] + [{'type': 'function', 'function': tools[name]['spec']} for name in machine_tools if name in tools]
+
+    attachment_messages = continuation['attachment_messages']
+    saved_chat = await Chats.get_chat_payload_state(metadata['chat_id']) if attachment_messages else None
+    paths = await import_project_chat_files(
+        request, user, project, saved_chat, metadata, attachment_messages,
+    ) if saved_chat else {}
+    instructions = [
+        'This conversation has moved to a project. Continue the current task with the project Terminal. '
+        'Previous quick-chat execution used Pyodide and does not share this filesystem.',
+    ]
+    if machine_prompt:
+        instructions.append(machine_prompt)
+    if paths:
+        instructions.append('Original attachments in the project workspace: ' + JSONCodec.dumps(list(paths.values()), ensure_ascii=False))
+    form_data['messages'] = add_or_update_system_message('\n\n'.join(instructions), form_data['messages'], append=True)
+    agents_md = await get_machine_agents_md(request, user, metadata, extra_params)
+    if agents_md:
+        form_data['messages'] = add_machine_agents_md(form_data['messages'], agents_md)
+    return True
+
+
 async def process_chat_payload(request, form_data, user, metadata, model, *, browser_tools=None):
     # Ensure chat_id is always a string — external API clients may omit it.
     if not isinstance(metadata.get('chat_id'), str):
@@ -3125,6 +3178,43 @@ async def process_chat_payload(request, form_data, user, metadata, model, *, bro
                 model,
                 is_note_chat=is_note_chat,
             )
+            if (
+                saved_chat and saved_chat.user_id == user.id and not saved_chat.folder_id
+                and not (saved_chat.meta or {}).get('internal')
+                and user_message_id and form_data.get('stream') and ENABLE_TOOL_SERVERS
+                and not getattr(request.state, 'subagent', False)
+                and metadata.get('params', {}).get('function_calling') != 'legacy'
+                and machine_capability and await Config.get('machines.connections', [])
+                and (user.role == 'admin' or await has_permission(user.id, 'features.folders', await Config.get('user.permissions')))
+            ):
+                async def continue_in_project():
+                    from open_webui.internal.db import get_async_db_context
+                    from open_webui.routers.chats import create_project_from_quick_chat
+
+                    try:
+                        async with get_async_db_context() as db:
+                            folder = await create_project_from_quick_chat(
+                                chat_id, request, user, db,
+                                lambda func, *args: asyncio.create_task(func(*args)),
+                                parent_id=user_message_id, model_id=model['id'], from_tool=True,
+                            )
+                    except HTTPException as error:
+                        return {'error': error.detail}
+                    metadata['project_continuation'] = {
+                        'folder_id': folder.id, 'attachment_messages': attachment_messages,
+                    }
+                    return {'project_id': folder.id, 'message': 'Continue the current task using the project Terminal in the next round.'}
+
+                builtin_tools['continue_in_project'] = {
+                    'tool_id': 'builtin:continue_in_project',
+                    'type': 'builtin',
+                    'callable': continue_in_project,
+                    'spec': {
+                        'name': 'continue_in_project',
+                        'description': 'Continue in Project (在项目中继续). Move this saved quick chat into a new project when the user requests it or this task needs a persistent workspace, system commands, or dependencies unavailable in quick chat. Continue the same task with the project Terminal.',
+                        'parameters': {'type': 'object', 'properties': {}},
+                    },
+                }
             for name, tool_dict in builtin_tools.items():
                 if name not in tools_dict:
                     tools_dict[name] = tool_dict
@@ -3235,6 +3325,7 @@ async def process_chat_payload(request, form_data, user, metadata, model, *, bro
     if pending_assistant_message is not None:
         if await resume_tool_calls(request, form_data, user, model, metadata, pending_assistant_message):
             return form_data, metadata, events, True
+        await apply_project_continuation(request, form_data, user, metadata, extra_params)
         assistant_message = dict(pending_assistant_message)
         if assistant_message.get('model') != model['id'] and isinstance(assistant_message.get('output'), list):
             assistant_message['output'] = strip_reasoning_details(assistant_message['output'])
@@ -6576,6 +6667,14 @@ async def streaming_chat_response_handler(response, ctx):
                     output.extend(input_output)
 
                     try:
+                        original_system_message = get_system_message(form_data['messages'])
+                        if await apply_project_continuation(request, form_data, user, metadata, extra_params):
+                            DETECT_CODE_INTERPRETER = False
+                            system_message = get_system_message(form_data['messages'])
+                            if original_system_message in messages:
+                                messages[messages.index(original_system_message)] = system_message
+                            elif system_message is not None:
+                                messages.insert(0, system_message)
                         new_form_data = {
                             **form_data,
                             'stream': True,

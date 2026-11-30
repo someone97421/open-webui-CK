@@ -91,6 +91,7 @@
 		isProjectFolder,
 		PROJECT_IMPORT_ERROR
 	} from '$lib/utils/projects';
+	import { chatActivity, rollUpFolderActivity } from '$lib/utils/folders';
 
 	import InboxButton from './InboxButton.svelte';
 	import InboxHost from './InboxHost.svelte';
@@ -299,14 +300,6 @@
 				{ value: 'archived', label: $i18n.t('Archived') },
 				{ value: 'all', label: $i18n.t('All') }
 			]
-		},
-		{
-			label: $i18n.t('Sort by'),
-			key: 'sortBy',
-			choices: [
-				{ value: 'updated_at', label: $i18n.t('Last activity') },
-				{ value: 'created_at', label: $i18n.t('Created') }
-			]
 		}
 	] as const;
 
@@ -326,27 +319,29 @@
 
 	let sharedFolders: any[] = [];
 	$: projectTerminalOptions = getAccessibleProjectTerminals($machines ?? []);
-	$: activeProjectFolders = Object.fromEntries(
-		Object.entries(folders).filter(([, folder]) => isProjectFolder(folder) && !isArchivedProject(folder))
-	);
-	$: archivedProjectFolders = Object.fromEntries(
-		Object.entries(folders).filter(([, folder]) => isProjectFolder(folder) && isArchivedProject(folder))
-	);
+	$: sidebarFolders = rollUpFolderActivity(folders);
+	const projectTree = (folderMap: Record<string, any>, archived: boolean) => {
+		const tree: Record<string, any> = {};
+		const pending = Object.values(folderMap)
+			.filter((folder) => isProjectFolder(folder) && isArchivedProject(folder) === archived)
+			.map((folder) => folder.id);
+		while (pending.length) {
+			const id = pending.pop();
+			const folder = folderMap[id];
+			if (!folder || tree[id]) continue;
+			tree[id] = folder;
+			pending.push(...(folder.childrenIds ?? []));
+		}
+		return tree;
+	};
+	$: activeProjectFolders = projectTree(sidebarFolders, false);
+	$: archivedProjectFolders = projectTree(sidebarFolders, true);
 	$: legacyFolders = Object.fromEntries(
-		Object.entries(folders).filter(([, folder]) => !isProjectFolder(folder))
+		Object.entries(sidebarFolders).filter(([id]) => !activeProjectFolders[id] && !archivedProjectFolders[id])
 	);
-
-	const getActivityTime = (item: any, isFolder = false) =>
-		Math.max(
-			...[isFolder ? item?.last_activity_at : item?.updated_at, item?.created_at].map((value) => {
-				const timestamp = Number(value);
-				return Number.isFinite(timestamp) && timestamp > 0
-					? timestamp / (timestamp >= 1_000_000_000_000 ? 1000 : 1)
-					: 0;
-			})
-		);
-	const getLatestActivity = (items: any[], isFolder = false) =>
-		items.reduce((latest, item) => Math.max(latest, getActivityTime(item, isFolder)), 0);
+	const getLatestFolderActivity = (items: { sidebar_activity_at?: number }[]) =>
+		items.reduce((latest, item) => Math.max(latest, item.sidebar_activity_at ?? 0), 0);
+	$: sortedPinnedChats = [...$pinnedChats].sort((a, b) => chatActivity(b) - chatActivity(a));
 
 	$: canUseFolders =
 		$config?.features?.enable_folders &&
@@ -354,18 +349,17 @@
 	$: sidebarSections = [
 		{
 			id: 'chats',
-			activity: getLatestActivity(
-				[...($chats ?? []), ...$pinnedChats].filter((chat) => !chat.folder_id)
-			),
+			activity: [...($chats ?? []), ...$pinnedChats]
+				.filter((chat) => !chat.folder_id)
+				.reduce((latest, chat) => Math.max(latest, chatActivity(chat)), 0),
 			index: 0
 		},
-		{ id: 'folders', activity: getLatestActivity(Object.values(legacyFolders), true), index: 1 },
+		{ id: 'folders', activity: getLatestFolderActivity(Object.values(legacyFolders)), index: 1 },
 		{
 			id: 'projects',
-			activity: getLatestActivity(
-				[...Object.values(activeProjectFolders), ...Object.values(archivedProjectFolders)],
-				true
-			),
+			activity: getLatestFolderActivity([
+				...Object.values(activeProjectFolders), ...Object.values(archivedProjectFolders)
+			]),
 			index: 2
 		}
 	].sort((a, b) => b.activity - a.activity || a.index - b.index);
@@ -511,11 +505,6 @@
 				folderMap[folder.parent_id].childrenIds = folderMap[folder.parent_id].childrenIds
 					? [...folderMap[folder.parent_id].childrenIds, folder.id]
 					: [folder.id];
-
-				// Recently updated folders get the front seats.
-				folderMap[folder.parent_id].childrenIds.sort((a, b) => {
-					return folderMap[b].updated_at - folderMap[a].updated_at;
-				});
 			}
 		}
 
@@ -991,6 +980,12 @@
 			void initFolders().catch((error) => console.warn('刷新项目名称和描述失败', error));
 		};
 		socketInstance?.on('project:details', refreshProjectDetails);
+		const refreshPromotedChat = () => {
+			void refreshChatRows().catch((error) =>
+				console.warn('刷新转入项目的会话失败', error)
+			);
+		};
+		socketInstance?.on('chat:project', refreshPromotedChat);
 
 		const unregisterFolderRefreshHandler = registerFolderRefreshHandler(async (folderId, chat) => {
 			// null refreshes the folder tree; undefined refreshes all folder chat lists.
@@ -1005,7 +1000,7 @@
 							...folders,
 							[folderId]: {
 								...folders[folderId],
-								last_activity_at: Math.max(getActivityTime(folders[folderId], true), getActivityTime(chat))
+								last_activity_at: Math.max(folders[folderId].last_activity_at ?? 0, chatActivity(chat))
 							}
 						};
 					}
@@ -1039,6 +1034,7 @@
 
 			socketInstance?.off('events', chatActiveEventHandler);
 			socketInstance?.off('project:details', refreshProjectDetails);
+			socketInstance?.off('chat:project', refreshPromotedChat);
 
 			unregisterFolderRefreshHandler();
 		};
@@ -1101,9 +1097,6 @@
 			}
 
 			await refreshChatRows();
-			if (eventData.folder_id) {
-				await folderRegistry[eventData.folder_id]?.setFolderItems?.();
-			}
 		}
 	};
 
@@ -1994,7 +1987,7 @@
 											class="ml-3 pl-1 mt-[0.0625rem] flex flex-col overflow-y-auto scrollbar-hidden border-s border-base-100 dark:border-base-900 text-base-700 dark:text-base-300"
 											role="list"
 										>
-											{#each $pinnedChats.slice(0, visiblePinnedChatCount) as chat, idx (`pinned-chat-${chat?.id ?? idx}`)}
+											{#each sortedPinnedChats.slice(0, visiblePinnedChatCount) as chat, idx (`pinned-chat-${chat?.id ?? idx}`)}
 												<div role="listitem">
 													<ChatItem
 														className=""

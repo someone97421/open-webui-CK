@@ -11,11 +11,12 @@
 	import Tooltip from '$lib/components/common/Tooltip.svelte';
 	import Tags from '$lib/components/chat/Tags.svelte';
 	import {
+		continueChatInProject,
 		getChatById,
 		getChatPinnedStatusById,
 		toggleChatPinnedStatusById
 	} from '$lib/apis/chats';
-	import { chats, folders, settings, theme, user, visibleControls } from '$lib/stores';
+	import { chats, config, folders, settings, theme, user, visibleControls } from '$lib/stores';
 	import { createMessagesList } from '$lib/utils';
 	import { saveChatPdf, saveTextPdf } from '$lib/utils/pdf';
 	import { getOutputText } from '$lib/components/chat/Messages/structuredOutput';
@@ -53,12 +54,28 @@
 	export let archived = false;
 	export let readonly = false;
 	export let currentFolderId: string | null = null;
+	export let onContinueInProject: ((folderId: string) => void | Promise<void>) | null = null;
 
 	let show = false;
 	let pinned = false;
 
 	let chat = null;
 	let showFullMessages = false;
+	let promoting = false;
+
+	const promoteHandler = async () => {
+		if (promoting) return;
+		promoting = true;
+		try {
+			const folder = await continueChatInProject(localStorage.token, chatId);
+			currentFolderId = folder.id;
+			await onContinueInProject?.(folder.id);
+		} catch (error) {
+			toast.error(String(error));
+		} finally {
+			promoting = false;
+		}
+	};
 
 	export let onPinChange: (chat: {
 		pinned: boolean;
@@ -341,6 +358,19 @@
 						{/each}
 					</DropdownSub>
 				{/if}
+			{#if onContinueInProject && chatId && !archived && !effectiveFolderId && $config?.features?.enable_folders && $config?.features?.enable_tool_servers && ($user?.role === 'admin' || $user?.permissions?.features?.folders !== false)}
+				<button
+					type="button"
+					role="menuitem"
+					draggable="false"
+					disabled={promoting}
+					class="flex h-[1.6875rem] gap-2 items-center rounded-xl px-2 text-[0.8125rem] cursor-pointer hover:bg-base-100 dark:hover:bg-base-900 w-full"
+					on:click={promoteHandler}
+				>
+					<FolderIcon className="size-3.5" />
+					<div class="flex items-center">{$i18n.t('Continue in Project')}</div>
+				</button>
+			{/if}
 
 				{#if $visibleControls['chat.archive']}
 					<button

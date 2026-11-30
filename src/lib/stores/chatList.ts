@@ -6,6 +6,8 @@ import { renameChatTabs } from './chatViewStates';
 
 type ChatListItem = {
 	id: string;
+	created_at?: number;
+	updated_at?: number;
 	pending_approval?: boolean;
 	[key: string]: unknown;
 };
@@ -43,19 +45,19 @@ export const refreshActiveFolders = async (token: string = '') => {
 // How the sidebar's chat list is filtered and sorted; remembered per browser.
 export type ChatListView = {
 	status: 'active' | 'archived' | 'all';
-	sortBy: 'updated_at' | 'created_at';
+	sortBy: 'updated_at';
 };
 
 const chatListViewStore = writable<ChatListView>({
 	status: 'active',
-	sortBy: 'updated_at',
 	...(() => {
 		try {
 			return JSON.parse(localStorage.getItem('sidebar-chat-list-view') ?? '{}');
 		} catch {
 			return {};
 		}
-	})()
+	})(),
+	sortBy: 'updated_at'
 });
 export const chatListView = readonly(chatListViewStore);
 

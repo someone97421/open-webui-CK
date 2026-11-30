@@ -91,6 +91,8 @@ class InterfaceSettings(BaseModel):
     largeTextAsFile: bool | None = None
     copyFormatted: bool | None = None
     collapseCodeBlocks: bool | None = None
+    codeBlockWrap: bool | None = None
+    codeBlockLineNumbers: bool | None = None
     renderMarkdownInUserMessages: bool | None = None
     renderMarkdownInAssistantMessages: bool | None = None
     expandDetails: bool | None = None

@@ -1881,6 +1881,12 @@
 		});
 		openEmbeddedChatId = $chatId;
 	}
+	const chatProjectHandler = ({ chat_id, folder }) => {
+		if (chat_id !== $chatId || !folder?.id) return;
+		chatFolder = folder;
+		chatFolderChatId = chat_id;
+		chat = { user_id: $user.id, ...chat, id: chat_id, folder_id: folder.id };
+	};
 
 	const chatEventHandler = async (event, cb) => {
 		if (isTemporaryChatId(event.chat_id) && event.chat_id !== $chatId) return;
@@ -2370,6 +2376,7 @@
 		if (!embedded && appLayout) appLayout.initNewChat = initNewChat;
 		window.addEventListener('message', onMessageHandler);
 		$socket?.on('events', chatEventHandler);
+		$socket?.on('chat:project', chatProjectHandler);
 		$socket?.on('connect', handleSocketConnect);
 		$socket?.on('disconnect', clearTyping);
 		$socket?.on('disconnect', clearPresence);
@@ -2473,6 +2480,7 @@
 
 				window.removeEventListener('message', onMessageHandler);
 				$socket?.off('events', chatEventHandler);
+				$socket?.off('chat:project', chatProjectHandler);
 				$socket?.off('connect', handleSocketConnect);
 				$socket?.off('disconnect', clearTyping);
 				$socket?.off('disconnect', clearPresence);

@@ -2650,6 +2650,11 @@ class QuickChatProjectForm(BaseModel):
     terminal_ids: list[str]
 
 
+class ContinueInProjectForm(BaseModel):
+    parent_id: str | None = None
+    model_id: str | None = None
+
+
 async def existing_chat_project(chat, user, db):
     folder = await db.get(Folder, chat.folder_id) if chat and chat.folder_id else None
     if folder and folder.user_id == user.id and project_config(folder):
@@ -2662,25 +2667,75 @@ async def promote_quick_chat(
     id: str, form_data: QuickChatProjectForm, request: Request, background_tasks: BackgroundTasks,
     user=Depends(get_verified_user), db: AsyncSession = Depends(get_async_session),
 ):
+    return await create_project_from_quick_chat(id, request, user, db, background_tasks.add_task, automatic=form_data)
+
+
+@router.post('/{id}/continue-in-project', response_model=FolderModel)
+async def continue_chat_in_project(
+    id: str, form_data: ContinueInProjectForm, request: Request, background_tasks: BackgroundTasks,
+    user=Depends(get_verified_user), db: AsyncSession = Depends(get_async_session),
+):
+    return await create_project_from_quick_chat(
+        id, request, user, db, background_tasks.add_task, parent_id=form_data.parent_id, model_id=form_data.model_id,
+    )
+
+
+async def create_project_from_quick_chat(
+    id, request, user, db, schedule_details, *, automatic=None, parent_id=None, model_id=None, from_tool=False,
+):
     from open_webui.routers.folders import check_folders_permission
 
-    threshold = await Config.get('folders.auto_project_message_threshold', db=db)
-    if not threshold or not form_data.terminal_ids:
-        return None
+    def unavailable(detail):
+        if automatic is not None:
+            return None
+        raise HTTPException(status_code=409, detail=detail)
+
+    if automatic is not None:
+        threshold = await Config.get('folders.auto_project_message_threshold', db=db)
+        if not threshold or not automatic.terminal_ids:
+            return None
     await check_folders_permission(request, user, db=db)
     chat = await db.get(Chat, id)
     if not chat or chat.user_id != user.id:
         raise HTTPException(status_code=404, detail=ERROR_MESSAGES.NOT_FOUND)
     if chat.folder_id:
-        return await existing_chat_project(chat, user, db)
-    if chat.archived or (chat.meta or {}).get('internal') or chat.chat.get('workspace_has_files'):
-        return None
+        project = await existing_chat_project(chat, user, db)
+        return project or unavailable('此会话已移入文件夹，请刷新后重试。')
+    if chat.archived or (chat.meta or {}).get('internal'):
+        return unavailable('仅支持未归档的快速聊天。')
+    if chat.chat.get('workspace_has_files'):
+        return unavailable('此会话已有独立工作区文件，请先下载并移除这些文件，再转入项目。')
+    if not from_tool and await has_active_tasks(request.app.state.redis, id):
+        return unavailable('请等当前回复结束后再转入项目。')
     messages = await ChatMessages.get_messages_map_by_chat_id(id, db=db)
-    history = get_message_list(messages, form_data.parent_id)
-    user_message_count = sum(message.get('role') == 'user' for message in history)
-    if user_message_count + 1 < threshold or await has_active_tasks(request.app.state.redis, id):
-        return None
-    for terminal_id in dict.fromkeys(form_data.terminal_ids):
+    if automatic is not None:
+        history = get_message_list(messages, automatic.parent_id)
+        if sum(message.get('role') == 'user' for message in history) + 1 < threshold:
+            return None
+        model_ids, params, terminal_ids = automatic.model_ids, automatic.params, automatic.terminal_ids
+        prompt_excerpt = automatic.prompt_excerpt
+    else:
+        current_message_id = chat.current_message_id or (chat.chat.get('history') or {}).get('currentId')
+        history = get_message_list(messages, parent_id or current_message_id)
+        if not history:
+            return unavailable('此会话还没有可继续的消息。')
+        saved_models = chat.chat.get('models') or []
+        model_id = model_id or next(
+            (message['model'] for message in reversed(history) if message.get('role') == 'assistant' and message.get('model')),
+            saved_models[0] if saved_models else None,
+        )
+        if from_tool:
+            model = request.app.state.MODELS.get(model_id)
+        else:
+            models = await get_all_models(request, user=user)
+            model = next((item for item in models if item['id'] == model_id), None)
+        if not model or not ((model.get('info') or {}).get('meta', {}).get('capabilities') or {}).get('terminal', True):
+            return unavailable('当前模型无法使用项目 Terminal，请切换到支持 Terminal 的模型。')
+        model_ids = [model_id]
+        params = chat.chat.get('params') or {}
+        prompt_excerpt = ''
+        terminal_ids = [item['id'] for item in await Config.get('machines.connections', []) or [] if item.get('id')]
+    for terminal_id in dict.fromkeys(terminal_ids):
         try:
             await validate_project_terminal(request, user, terminal_id)
             break
@@ -2688,7 +2743,7 @@ async def promote_quick_chat(
             if exc.status_code not in (403, 409):
                 raise
     else:
-        return None
+        return unavailable('没有可用的项目 Terminal。')
 
     project_id = str(uuid4())
     # 先取得会话写锁，避免两个标签页各自创建一个项目。
@@ -2699,20 +2754,21 @@ async def promote_quick_chat(
     )
     if claimed is None:
         await db.rollback()
-        return await existing_chat_project(await db.get(Chat, id), user, db)
-    if claimed.chat.get('workspace_has_files'):
+        project = await existing_chat_project(await db.get(Chat, id), user, db)
+        return project or unavailable('会话状态已变更，请刷新后重试。')
+    if claimed.chat.get('workspace_has_files') or (claimed.meta or {}).get('internal'):
         await db.rollback()
-        return None
+        return unavailable('会话状态已变更，请刷新后重试。')
 
     name = await unique_project_name(db, user.id, project_id, '对话项目')
-    defaults = {key: value for key, value in form_data.params.items() if key not in ('machine_id', 'terminal_id')}
+    defaults = {key: value for key, value in params.items() if key not in ('machine_id', 'terminal_id')}
     now = int(time.time())
     project = FolderModel(
         id=project_id, user_id=user.id, name=name, created_at=now, updated_at=now, is_expanded=True,
         data={
             'project': {'version': 1, 'terminal_id': terminal_id, 'archived': False},
             'description': '',
-            'model_ids': form_data.model_ids, 'params': defaults,
+            'model_ids': model_ids, 'params': defaults,
         },
     )
     body = dict(claimed.chat)
@@ -2723,10 +2779,11 @@ async def promote_quick_chat(
     await publish_event(request, EVENTS.FOLDER_CREATED, actor=user, subject_id=project_id,
                         data={'name': name, 'parent_id': None, 'owner_id': user.id})
     await publish_event(request, EVENTS.CHAT_FOLDER_UPDATED, actor=user, subject_id=id, data={'folder_id': project_id})
-    background_tasks.add_task(
-        generate_project_details, request, user, project_id, name, form_data.model_ids[0],
-        defaults, history, form_data.prompt_excerpt,
-    )
+    schedule_details(generate_project_details, request, user, project_id, name, model_ids[0], defaults, history, prompt_excerpt)
+    if automatic is None:
+        from open_webui.socket.main import emit_to_users
+
+        await emit_to_users('chat:project', {'chat_id': id, 'folder': project.model_dump()}, [user.id])
     return project
 
 

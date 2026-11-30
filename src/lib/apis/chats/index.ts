@@ -602,10 +602,18 @@ export const getRecentProjectChatId = async (token: string, folderId: string): P
 	return res.json();
 };
 
-export const getChatListByFolderId = async (token: string, folderId: string, page: number = 1) => {
+export const getChatListByFolderId = async (
+	token: string,
+	folderId: string,
+	page: number = 1,
+	sortBy?: 'updated_at' | 'unread_updated_at',
+	sortDir?: 'asc' | 'desc'
+) => {
 	let error = null;
 
 	const searchParams = new URLSearchParams();
+	if (sortBy) searchParams.set('sort_by', sortBy);
+	if (sortDir) searchParams.set('sort_dir', sortDir);
 	if (page !== null) {
 		searchParams.append('page', `${page}`);
 	}
@@ -1164,6 +1172,16 @@ export const promoteQuickChat = async (
 		method: 'POST',
 		headers: { 'Content-Type': 'application/json', authorization: `Bearer ${token}` },
 		body: JSON.stringify(data)
+	});
+	if (!res.ok) throw getErrorDetail(await res.json());
+	return res.json();
+};
+
+export const continueChatInProject = async (token: string, id: string) => {
+	const res = await fetch(`${WEBUI_API_BASE_URL}/chats/${id}/continue-in-project`, {
+		method: 'POST',
+		headers: { 'Content-Type': 'application/json', authorization: `Bearer ${token}` },
+		body: '{}'
 	});
 	if (!res.ok) throw getErrorDetail(await res.json());
 	return res.json();
