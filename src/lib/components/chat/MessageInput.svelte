@@ -1496,10 +1496,8 @@
 
 				reader.onload = async (event) => {
 					if (!currentInput()) return;
-					let imageUrl = event.target.result;
-
-					// Compress the image if settings or config require it
-					imageUrl = await compressImageHandler(imageUrl, $settings, $config);
+					const originalUrl = event.target.result;
+					const imageUrl = await compressImageHandler(originalUrl, $settings, $config);
 					if (!currentInput()) return;
 
 					if ($temporary) {
@@ -1510,12 +1508,17 @@
 								url: imageUrl
 							}
 						];
+					} else if (imageUrl === originalUrl) {
+						uploadFileHandler(imageFile, false);
 					} else {
 						const blob = await (await fetch(imageUrl)).blob();
 						if (!currentInput()) return;
-						const compressedFile = new File([blob], imageFile.name, { type: imageFile.type });
-
-						uploadFileHandler(compressedFile, false);
+						let name = imageFile.name;
+						// Canvas falls back to PNG when it cannot encode the requested format.
+						if (blob.type === 'image/png' && blob.type !== imageFile.type && !/\.png$/i.test(name)) {
+							name = `${name.replace(/^(.+)\.[^.]*$/, '$1')}.png`;
+						}
+						uploadFileHandler(new File([blob], name, { type: blob.type }), false);
 					}
 				};
 

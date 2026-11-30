@@ -816,7 +816,7 @@ async def execute_code(
                         'code': code,
                         'session_id': (__metadata__.get('session_id') if __metadata__ else None),
                         'chat_id': (__metadata__.get('chat_id') if __metadata__ else None),
-                        'files': (__metadata__.get('files', []) if __metadata__ else []),
+                        'files': ((__metadata__ or {}).get('pyodide_files', (__metadata__ or {}).get('files')) or []),
                     },
                 }
             )

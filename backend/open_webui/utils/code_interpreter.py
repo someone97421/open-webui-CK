@@ -2,6 +2,7 @@ import asyncio
 import logging
 import uuid
 from typing import Optional
+from posixpath import splitext
 
 import aiohttp
 import websockets
@@ -10,6 +11,48 @@ from open_webui.utils.json_codec import JSONCodec
 from pydantic import BaseModel
 
 logger = logging.getLogger(__name__)
+
+
+def get_pyodide_attachments(messages: list, files: list | None = None, *, temporary: bool = False) -> list[dict]:
+    attachments = []
+    seen = set()
+    names = set()
+    message_files = [
+        file
+        for message in messages
+        if message.get('role') == 'user'
+        for file in (message.get('files') or [])
+    ]
+    for file in [*message_files, *(files or [])]:
+        if not isinstance(file, dict) or file.get('type') not in {'file', 'doc', 'image'}:
+            continue
+        file_id = file.get('id')
+        url = file.get('url')
+        if isinstance(file_id, str) and file_id:
+            key = ('id', file_id)
+        elif temporary and file.get('type') == 'image' and isinstance(url, str) and url.startswith('data:image/'):
+            key = ('url', url)
+        else:
+            continue
+        if key in seen:
+            continue
+        seen.add(key)
+        name = file.get('filename') or file.get('name')
+        name = name.replace('\\', '/').rsplit('/', 1)[-1].replace('\x00', '') if isinstance(name, str) else ''
+        if name in {'', '.', '..'}:
+            name = 'image' if key[0] == 'url' else 'file'
+            if key[0] == 'url':
+                mime = url.removeprefix('data:image/').split(';', 1)[0]
+                if mime in {'jpeg', 'png', 'gif', 'webp', 'bmp', 'avif'}:
+                    name += '.' + ('jpg' if mime == 'jpeg' else mime)
+        stem, ext = splitext(name)
+        index = 2
+        while name in names:
+            name = f'{stem} ({index}){ext}'
+            index += 1
+        names.add(name)
+        attachments.append({key[0]: key[1], 'name': name})
+    return attachments
 
 
 class ResultModel(BaseModel):

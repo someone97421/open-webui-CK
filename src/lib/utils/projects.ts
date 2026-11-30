@@ -55,7 +55,7 @@ export const isCrossProjectChatMove = (
 	sourceFolder: ProjectFolder | null | undefined,
 	targetFolder: ProjectFolder | null | undefined
 ) => {
-	if (!isProjectFolder(sourceFolder) && !isProjectFolder(targetFolder)) return false;
+	if (!isProjectFolder(sourceFolder)) return false;
 	return sourceFolder?.id !== targetFolder?.id;
 };
 

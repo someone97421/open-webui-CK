@@ -14,6 +14,7 @@ from fastapi import (
     Request,
     UploadFile,
 )
+from PIL import Image
 from open_webui.env import (
     AIOHTTP_CLIENT_ALLOW_REDIRECTS,
     AIOHTTP_CLIENT_SESSION_SSL,
@@ -206,6 +207,16 @@ async def get_file_url_from_base64(request, base64_file_string, metadata, user):
     return None
 
 
+def _get_verified_image_mime(data: bytes) -> Optional[str]:
+    try:
+        with Image.open(io.BytesIO(data)) as image:
+            content_type = Image.MIME.get(image.format)
+            image.verify()
+            return content_type if content_type and content_type.startswith('image/') else None
+    except Exception:
+        return None
+
+
 async def get_image_base64_from_file_id(id: str, user=None) -> Optional[str]:
     file = await Files.get_file_by_id(id)
     if not file:
@@ -228,12 +239,17 @@ async def get_image_base64_from_file_id(id: str, user=None) -> Optional[str]:
         # Check if the file already exists in the cache
         if file_path.is_file():
             async with aiofiles.open(file_path, 'rb') as image_file:
-                encoded_string = base64.b64encode(await image_file.read()).decode('utf-8')
-            content_type = mimetypes.guess_type(file_path.name)[0] or (file.meta or {}).get('content_type')
+                image_data = await image_file.read()
+            content_type = (
+                await asyncio.to_thread(_get_verified_image_mime, image_data)
+                or mimetypes.guess_type(file_path.name)[0]
+                or (file.meta or {}).get('content_type')
+            )
             if not content_type and ENABLE_IMAGE_CONTENT_TYPE_EXTENSION_FALLBACK:
                 content_type = _IMAGE_MIME_FALLBACK.get(file_path.suffix.lower())
             if not content_type:
                 return None
+            encoded_string = base64.b64encode(image_data).decode('utf-8')
             return f'data:{content_type};base64,{encoded_string}'
         else:
             return None

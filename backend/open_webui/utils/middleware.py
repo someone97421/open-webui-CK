@@ -90,7 +90,7 @@ from open_webui.utils.auth import get_verified_user_by_id
 from open_webui.utils.chat import generate_chat_completion
 from open_webui.utils.task_inputs import close_task_input, finish_task_inputs, take_task_inputs
 from open_webui.utils.chat_id import is_saved_chat_id, is_temporary_chat_id
-from open_webui.utils.code_interpreter import execute_code_jupyter
+from open_webui.utils.code_interpreter import execute_code_jupyter, get_pyodide_attachments
 from open_webui.utils.context_compaction import apply_summary_checkpoint, compact_messages, split_messages
 from open_webui.utils.files import (
     convert_markdown_base64_images,
@@ -1994,8 +1994,11 @@ async def convert_url_images_to_base64(form_data, user=None):
                             'image_url': image_url_payload,
                         }
                     )
-                else:
+                elif image_url.startswith(('http://', 'https://')):
                     new_content.append(item)
+                else:
+                    text_type = 'input_text' if item['type'] == 'input_image' else 'text'
+                    new_content.append({'type': text_type, 'text': '[图片附件无法读取]'})
             except Exception as e:
                 log.debug('Error converting image URL to base64: %s', e)
                 new_content.append(item)
@@ -2300,6 +2303,12 @@ async def process_chat_payload(request, form_data, user, metadata, model, *, bro
                                 if f.get('url')
                             ],
                         ]
+
+    attachment_messages = [
+        {'role': 'user', 'files': message['files']}
+        for message in form_data.get('messages', [])
+        if message.get('role') == 'user' and message.get('files')
+    ]
 
     if regeneration_prompt:
         form_data['messages'].append({'role': 'user', 'content': regeneration_prompt})
@@ -2661,6 +2670,12 @@ async def process_chat_payload(request, form_data, user, metadata, model, *, bro
         machine_id = None
         terminal_id = None
     files = form_data.pop('files', None)
+    if features.get('code_interpreter') and not project and (
+        metadata.get('code_interpreter_engine') or await Config.get('code_interpreter.engine', 'pyodide')
+    ) == 'pyodide':
+        metadata['pyodide_files'] = get_pyodide_attachments(
+            attachment_messages, files, temporary=is_temporary_chat_id(chat_id)
+        )
     form_data.pop('folder_id', None)
     metadata['terminal_id'] = terminal_id
     metadata['machine_id'] = machine_id
@@ -6823,7 +6838,7 @@ async def streaming_chat_response_handler(response, ctx):
                                                 'code': code,
                                                 'session_id': metadata.get('session_id', None),
                                                 'chat_id': metadata.get('chat_id'),
-                                                'files': metadata.get('files', []),
+                                                'files': metadata.get('pyodide_files', metadata.get('files')) or [],
                                             },
                                         }
                                     )

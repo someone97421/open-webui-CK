@@ -336,22 +336,24 @@
 
 		const worker = createPyodideWorker(scope, { background: true });
 
-		// Fetch file content from the server and prepare for the worker
-		let filePayloads = [];
-		if (files && files.length > 0) {
-			for (const file of files) {
-				try {
-					const fileId = file?.id;
-					const fileName = file?.filename || file?.name || 'file';
-					if (fileId) {
-						const content = await getFileContentById(fileId);
-						if (content) {
-							filePayloads.push({ name: fileName, data: content });
-						}
-					}
-				} catch (e) {
-					console.error('Failed to fetch file for Pyodide:', e);
+		const filePayloads = [];
+		const missingFiles = [];
+		for (const file of files) {
+			const fileName = file?.filename || file?.name || 'file';
+			try {
+				let content = null;
+				if (file?.id) {
+					content = await getFileContentById(file.id);
+				} else if (file?.url?.startsWith('data:image/')) {
+					const response = await fetch(file.url);
+					if (response.ok) content = await response.arrayBuffer();
+				} else {
+					continue;
 				}
+				if (content) filePayloads.push({ name: fileName, data: content });
+				else missingFiles.push(fileName);
+			} catch {
+				missingFiles.push(fileName);
 			}
 		}
 
@@ -360,8 +362,11 @@
 				if (event.data?.id !== id) return;
 				worker.removeEventListener('message', onMessage);
 				const { stdout = null, stderr = null, result = null } = event.data;
+				const outputError = missingFiles.length
+					? [stderr, `无法读取附件：${missingFiles.join('、')}`].filter(Boolean).join('\n')
+					: stderr;
 				try {
-					cb?.(JSON.parse(JSON.stringify({ stdout, stderr, result },
+					cb?.(JSON.parse(JSON.stringify({ stdout, stderr: outputError, result },
 						(_key, value) => typeof value === 'bigint' ? value.toString() : value)));
 				} finally {
 					const currentScope = getPyodideScope();

@@ -1828,8 +1828,9 @@
 			try {
 				const fresh = await getChatById(localStorage.token, id, signal);
 				if ($chatId !== id || joinedChatId !== id || signal.aborted) return;
-				// Nothing happened since the chat was shown from the cache: load the server's copy.
-				if (fresh && cachedHistory && !loading && !generating && equal(history, cachedHistory)) {
+				const folderChanged = fresh?.folder_id !== chat?.folder_id;
+				const stillShowingCachedHistory = cachedHistory && !loading && !generating && equal(history, cachedHistory);
+				if (fresh && (folderChanged || stillShowingCachedHistory)) {
 					await loadChat(signal, fresh);
 					return;
 				}
@@ -5413,6 +5414,7 @@
 							id: message.id,
 							role: message.role,
 							contextSummary: message?.contextSummary,
+							files: imageFiles,
 							content: [
 								{
 									type: 'text',

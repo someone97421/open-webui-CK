@@ -2945,19 +2945,33 @@ class ChatTable:
             return await self._with_histories(all_chats, db=session)
 
     async def update_chat_folder_id_by_id_and_user_id(
-        self, id: str, user_id: str, folder_id: str, db: AsyncSession | None = None
+        self,
+        id: str,
+        user_id: str,
+        folder_id: str | None,
+        *,
+        source_folder_id: str | None,
+        chat_data: dict | None = None,
+        db: AsyncSession | None = None,
     ) -> ChatModel | None:
         try:
             async with get_async_db_context(db) as session:
-                chat = await session.get(Chat, id)
-                chat.folder_id = folder_id
-                if chat.user_id == user_id:
-                    chat.pinned = False
+                values = {'folder_id': folder_id, 'pinned': case((Chat.user_id == user_id, False), else_=Chat.pinned)}
                 if folder_id is not None:
-                    # Folder listings only show unarchived chats, so moving an archived
-                    # chat into a folder would otherwise have no visible effect: the chat
-                    # stays in the archived list and never appears in the folder.
-                    chat.archived = False
+                    # Folder listings only show unarchived chats.
+                    values['archived'] = False
+                if chat_data is not None:
+                    values['chat'] = chat_data
+                result = await session.execute(
+                    update(Chat)
+                    .where(Chat.id == id, Chat.folder_id == source_folder_id)
+                    .values(**values)
+                    .returning(Chat)
+                    .execution_options(populate_existing=True)
+                )
+                chat = result.scalar_one_or_none()
+                if chat is None:
+                    return None
                 await session.commit()
                 return ChatModel.model_validate(chat)
         except Exception:

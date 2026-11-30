@@ -370,10 +370,7 @@ async def require_chat_import_permission(request: Request, user, db: AsyncSessio
         )
 
 
-async def prepare_project_chat(request: Request, user, folder_id: str | None, chat: dict, db: AsyncSession):
-    project = await get_project_for_folder(folder_id) if folder_id else None
-    if not project:
-        return
+async def require_writable_project_terminal(request: Request, user, project, db: AsyncSession) -> str:
     if not await has_folder_write_access(user.id, project.id, db=db):
         raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail=ERROR_MESSAGES.ACCESS_PROHIBITED)
     locked = await db.scalar(
@@ -387,12 +384,23 @@ async def prepare_project_chat(request: Request, user, folder_id: str | None, ch
     if config['archived']:
         raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail='项目已归档，请先恢复项目再创建聊天')
     await validate_project_terminal(request, user, config['terminal_id'])
+    return config['terminal_id']
+
+
+def bind_project_chat(chat: dict, terminal_id: str):
     params = chat.get('params') or {}
     if not isinstance(params, dict):
         raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail='聊天 params 必须为对象')
-    chat['params'] = {**params, 'terminal_id': config['terminal_id']}
-    chat['machine_id'] = config['terminal_id']
+    chat['params'] = {**params, 'terminal_id': terminal_id}
+    chat['machine_id'] = terminal_id
     chat.pop('terminal_id', None)
+
+
+async def prepare_project_chat(request: Request, user, folder_id: str | None, chat: dict, db: AsyncSession):
+    project = await get_project_for_folder(folder_id) if folder_id else None
+    if project:
+        terminal_id = await require_writable_project_terminal(request, user, project, db)
+        bind_project_chat(chat, terminal_id)
     return project
 
 
@@ -405,15 +413,36 @@ async def get_source_project(chat, db: AsyncSession):
     return await get_project_for_folder(folder_id) if folder_id else None
 
 
-async def require_same_project_scope(source_folder_id: str | None, target_folder_id: str | None):
+async def resolve_chat_move_projects(
+    source_folder_id: str | None, target_folder_id: str | None, *, allow_project_entry: bool = False
+):
     source = await get_project_for_folder(source_folder_id) if source_folder_id else None
     target = await get_project_for_folder(target_folder_id) if target_folder_id else None
-    if (source.id if source else None) != (target.id if target else None):
+    entering_project = source is None and target is not None
+    if (source.id if source else None) != (target.id if target else None) and not (
+        allow_project_entry and entering_project
+    ):
         raise HTTPException(
             status_code=status.HTTP_409_CONFLICT,
-            detail='首版暂不支持跨工作区移动聊天；工作区文件将保留，请在目标项目新建聊天',
+            detail='不能跨项目移动会话、将项目会话移出项目，或将他人的会话移入项目。',
         )
-    return target
+    return target, entering_project
+
+
+async def prepare_chat_project_move(request: Request, user, chat, project, db: AsyncSession) -> dict:
+    if project.user_id != user.id:
+        raise HTTPException(status_code=403, detail='只能将会话移入自己的项目。')
+    if await has_active_tasks(request.app.state.redis, chat.id):
+        raise HTTPException(status_code=409, detail='会话正在生成，请完成或停止后再移动。')
+    terminal_id = await require_writable_project_terminal(request, user, project, db)
+    row = await db.get(Chat, chat.id, with_for_update=True, populate_existing=True)
+    if not row or row.user_id != user.id or row.folder_id != chat.folder_id:
+        raise HTTPException(status_code=409, detail='会话已变更，请刷新后重试。')
+    if row.chat.get('workspace_has_files'):
+        raise HTTPException(status_code=409, detail='会话使用了独立工作区文件，请在目标项目新建会话。原文件会保留。')
+    body = dict(row.chat)
+    bind_project_chat(body, terminal_id)
+    return body
 
 
 # Get Chat List
@@ -2599,7 +2628,7 @@ async def update_chat_folder_id_by_id(
                 form_data.folder_id is None
                 or await has_folder_write_access(user.id, form_data.folder_id, db=db)
             ):
-                await require_same_project_scope(chat.folder_id, form_data.folder_id)
+                await resolve_chat_move_projects(chat.folder_id, form_data.folder_id)
             raise HTTPException(status_code=status.HTTP_401_UNAUTHORIZED, detail=ERROR_MESSAGES.DEFAULT())
     if chat:
         # None is allowed: it moves the chat out of any folder.
@@ -2609,11 +2638,17 @@ async def update_chat_folder_id_by_id(
                 detail=ERROR_MESSAGES.NOT_FOUND,
             )
 
-        project = await require_same_project_scope(chat.folder_id, form_data.folder_id)
+        project, entering_project = await resolve_chat_move_projects(
+            chat.folder_id, form_data.folder_id, allow_project_entry=chat.user_id == user.id
+        )
         if project and not await has_folder_write_access(user.id, project.id, db=db):
             raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail=ERROR_MESSAGES.ACCESS_PROHIBITED)
-
-        chat = await Chats.update_chat_folder_id_by_id_and_user_id(id, user.id, form_data.folder_id, db=db)
+        chat_data = await prepare_chat_project_move(request, user, chat, project, db) if entering_project else None
+        chat = await Chats.update_chat_folder_id_by_id_and_user_id(
+            id, user.id, form_data.folder_id, source_folder_id=chat.folder_id, chat_data=chat_data, db=db
+        )
+        if chat is None:
+            raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail='会话移动失败，请刷新后重试。')
         await publish_event(
             request,
             EVENTS.CHAT_FOLDER_UPDATED,
