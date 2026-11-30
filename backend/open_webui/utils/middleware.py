@@ -2581,6 +2581,18 @@ async def process_chat_payload(request, form_data, user, metadata, model, *, bro
         selected_machine_id = None
     form_data['machine_id'] = form_data['terminal_id'] = selected_machine_id
     metadata['machine_id'] = metadata['terminal_id'] = selected_machine_id
+    if project_settings and selected_machine_id and harness_chat and attachment_messages and saved_chat:
+        from open_webui.utils.project_chat import import_project_chat_files
+
+        imported_paths = await import_project_chat_files(request, user, project, saved_chat, metadata, attachment_messages)
+        if imported_paths:
+            form_data['messages'] = add_or_update_system_message(
+                'Original attachments copied from this chat to the project workspace. '
+                'Use these paths with Terminal when the user asks to work with the original files:\n'
+                + JSONCodec.dumps(list(imported_paths.values()), ensure_ascii=False),
+                form_data['messages'],
+                append=True,
+            )
     if harness_chat:
         features['code_interpreter'] = bool(
             not project and features.get('code_interpreter', True) and await Config.get('code_interpreter.enable')

@@ -29,7 +29,6 @@ from open_webui.models.chat_messages import ChatMessages
 from open_webui.models.chat_views import ChatViewStateForm, ChatViewStates, read_bounded_view
 from open_webui.models.chats import (
     AggregateChatStats,
-    DEFAULT_EMPTY_CHAT_TITLES,
     Chat,
     ChatBody,
     ChatForm,
@@ -62,9 +61,15 @@ from open_webui.utils.auth import bearer_security, get_admin_user, get_current_u
 from open_webui.utils.chat_fork import build_fork_history
 from open_webui.utils.context_compaction import compact_chat_branch, get_chat_context_usage
 from open_webui.utils.json_codec import JSONCodec
-from open_webui.utils.misc import get_content_from_message, get_message_list
+from open_webui.utils.misc import get_message_list
 from open_webui.utils.models import get_all_models
-from open_webui.utils.projects import get_project_for_folder, project_config, validate_project_terminal
+from open_webui.utils.project_chat import generate_project_details, unique_project_name
+from open_webui.utils.projects import (
+    get_project_for_folder,
+    project_config,
+    require_project_access,
+    validate_project_terminal,
+)
 from open_webui.utils.tool_permissions import DEFAULT_TOOL_PERMISSIONS_AUTO_PROMPT, get_tool_permissions_auto_config
 from open_webui.utils.tool_search import DEFAULT_TOOL_SEARCH_DECISIONS_PROMPT, validate_decisions_config
 from pydantic import BaseModel, Field, ValidationError, field_validator, model_validator
@@ -1194,6 +1199,32 @@ async def get_chat_list_by_folder_id(
     except Exception as e:
         log.exception(e)
         raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=ERROR_MESSAGES.DEFAULT())
+
+@router.get('/folder/{folder_id}/recent', response_model=str | None)
+async def get_recent_project_chat(
+    folder_id: str, user=Depends(get_verified_user), db: AsyncSession = Depends(get_async_session)
+):
+    folder = await db.get(Folder, folder_id)
+    await require_project_access(user, folder, writable=False, allow_archived=True)
+
+    project_folders = select(Folder.id).where(Folder.id == folder_id).cte('project_folders', recursive=True)
+    project_folders = project_folders.union(
+        select(Folder.id)
+        .join(project_folders, Folder.parent_id == project_folders.c.id)
+        .where(Folder.user_id == folder.user_id, Folder.data['project']['version'].as_integer().is_distinct_from(1))
+    )
+    return await db.scalar(
+        select(Chat.id)
+        .where(
+            Chat.user_id == user.id,
+            Chat.folder_id.in_(select(project_folders.c.id)),
+            Chat.archived.is_(False),
+            Chat.meta['internal'].as_boolean().is_not(True),
+        )
+        .order_by(Chat.updated_at.desc(), Chat.created_at.desc(), Chat.id)
+        .limit(1)
+    )
+
 
 
 # Get Pinned Chats
@@ -2628,7 +2659,7 @@ async def existing_chat_project(chat, user, db):
 
 @router.post('/{id}/auto-project', response_model=FolderModel | None)
 async def promote_quick_chat(
-    id: str, form_data: QuickChatProjectForm, request: Request,
+    id: str, form_data: QuickChatProjectForm, request: Request, background_tasks: BackgroundTasks,
     user=Depends(get_verified_user), db: AsyncSession = Depends(get_async_session),
 ):
     from open_webui.routers.folders import check_folders_permission
@@ -2645,8 +2676,9 @@ async def promote_quick_chat(
     if chat.archived or (chat.meta or {}).get('internal') or chat.chat.get('workspace_has_files'):
         return None
     messages = await ChatMessages.get_messages_map_by_chat_id(id, db=db)
-    previous = [msg for msg in get_message_list(messages, form_data.parent_id) if msg.get('role') == 'user']
-    if len(previous) + 1 < threshold or await has_active_tasks(request.app.state.redis, id):
+    history = get_message_list(messages, form_data.parent_id)
+    user_message_count = sum(message.get('role') == 'user' for message in history)
+    if user_message_count + 1 < threshold or await has_active_tasks(request.app.state.redis, id):
         return None
     for terminal_id in dict.fromkeys(form_data.terminal_ids):
         try:
@@ -2672,28 +2704,14 @@ async def promote_quick_chat(
         await db.rollback()
         return None
 
-    excerpts = []
-    for message in previous:
-        text = get_content_from_message(message)
-        if isinstance(text, str) and text.strip():
-            excerpts.append(' '.join(text.split())[:100])
-    if form_data.prompt_excerpt.strip():
-        excerpts.append(' '.join(form_data.prompt_excerpt.split())[:100])
-    name = (claimed.title or '').strip()[:100]
-    if name in DEFAULT_EMPTY_CHAT_TITLES:
-        name = excerpts[0][:48] if excerpts else '对话项目'
-    duplicate = await db.scalar(select(Folder.id).where(
-        Folder.user_id == user.id, Folder.parent_id.is_(None), Folder.name == name,
-    ).limit(1))
-    if duplicate:
-        name = f'{name} · {project_id[:8]}'
+    name = await unique_project_name(db, user.id, project_id, '对话项目')
     defaults = {key: value for key, value in form_data.params.items() if key not in ('machine_id', 'terminal_id')}
     now = int(time.time())
     project = FolderModel(
         id=project_id, user_id=user.id, name=name, created_at=now, updated_at=now, is_expanded=True,
         data={
             'project': {'version': 1, 'terminal_id': terminal_id, 'archived': False},
-            'description': '；'.join(dict.fromkeys(excerpts))[:300] or name,
+            'description': '',
             'model_ids': form_data.model_ids, 'params': defaults,
         },
     )
@@ -2705,6 +2723,10 @@ async def promote_quick_chat(
     await publish_event(request, EVENTS.FOLDER_CREATED, actor=user, subject_id=project_id,
                         data={'name': name, 'parent_id': None, 'owner_id': user.id})
     await publish_event(request, EVENTS.CHAT_FOLDER_UPDATED, actor=user, subject_id=id, data={'folder_id': project_id})
+    background_tasks.add_task(
+        generate_project_details, request, user, project_id, name, form_data.model_ids[0],
+        defaults, history, form_data.prompt_excerpt,
+    )
     return project
 
 

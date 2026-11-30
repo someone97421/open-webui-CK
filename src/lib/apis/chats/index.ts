@@ -594,6 +594,14 @@ export const getChatsByFolderId = async (token: string, folderId: string) => {
 	return res;
 };
 
+export const getRecentProjectChatId = async (token: string, folderId: string): Promise<string | null> => {
+	const res = await fetch(`${WEBUI_API_BASE_URL}/chats/folder/${folderId}/recent`, {
+		headers: { authorization: `Bearer ${token}` }
+	});
+	if (!res.ok) throw getErrorDetail(await res.json());
+	return res.json();
+};
+
 export const getChatListByFolderId = async (token: string, folderId: string, page: number = 1) => {
 	let error = null;
 

@@ -4292,7 +4292,7 @@
 		const id = $chatId || await getChatId(history, false, true);
 		if (!id || !isSavedChatId(id) || $chatId !== id) return;
 		const folder = await promoteQuickChat(localStorage.token, id, {
-			parent_id: parentId, prompt_excerpt: content.trim().slice(0, 100), model_ids: modelIds, terminal_ids: terminals,
+			parent_id: parentId, prompt_excerpt: content, model_ids: modelIds, terminal_ids: terminals,
 			params: { ...$settings?.params, ...Object.fromEntries(Object.entries(params).filter(([, value]) => value != null)) }
 		});
 		if (!folder || $chatId !== id) return id;

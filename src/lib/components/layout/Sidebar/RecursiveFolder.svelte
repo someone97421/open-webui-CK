@@ -716,8 +716,11 @@
 			!$activeChatTabId &&
 			!($pendingChatRequest && $pendingChatRequest.id === $page.params.id);
 
-	const openFolderHandler = async () => {
-		await goto(`/folders/${folderId}`, { keepFocus: true });
+	$: folderHref = `/folders/${folderId}`;
+	$: openFolderHref = isProject ? `${folderHref}?resume=1` : folderHref;
+
+	const openFolderHandler = async (href) => {
+		await goto(href, { keepFocus: true });
 		if ($mobile) showSidebar.set(false);
 	};
 
@@ -991,7 +994,8 @@
 							bind:open={openPreview}
 						>
 							<LinkPreview.Trigger
-								href={`/folders/${folderId}`}
+								href={openFolderHref}
+								data-sveltekit-preload-data={isProject ? 'off' : undefined}
 								draggable="false"
 								class="flex min-w-0 flex-1 self-stretch -my-1 -ms-1.5 ps-1.5 items-center gap-1.5 pr-6"
 								ondblclick={(e) => {
@@ -1004,13 +1008,13 @@
 									if (e.button !== 0 || e.ctrlKey || e.metaKey || e.shiftKey || e.altKey) return;
 									e.preventDefault();
 									// A double click's second click only renames.
-									if (e.detail < 2) openFolderHandler();
+									if (e.detail < 2) openFolderHandler(openFolderHref);
 								}}
 								onkeydown={(e) => {
 									if (e.currentTarget !== e.target) return;
 									if (e.key === ' ' && !e.ctrlKey && !e.metaKey && !e.shiftKey && !e.altKey) {
 										e.preventDefault();
-										openFolderHandler();
+										openFolderHandler(openFolderHref);
 									}
 								}}
 							>
@@ -1053,7 +1057,7 @@
 							canDelete={!isProject || folders[folderId]?.user_id === $user?.id || $user?.role === 'admin'}
 							onArchive={() => (showArchiveConfirm = true)}
 							onRestore={() => setProjectArchived(false)}
-							onNewChat={openFolderHandler}
+							onNewChat={() => openFolderHandler(folderHref)}
 							onNewNote={isWritable && ($user?.role === 'admin' || $user?.permissions?.features?.notes) ? newNoteHandler : null}
 							onEdit={() => {
 								showFolderModal = true;

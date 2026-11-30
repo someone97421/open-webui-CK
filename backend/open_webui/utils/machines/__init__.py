@@ -478,24 +478,26 @@ async def get_terminal_json(
         connection, headers, cookies = resolved
         json_body = body
         body = None
+        upload = None
         if file:
             from open_webui.models.files import Files
             from open_webui.storage.provider import Storage
 
             source = await Files.get_file_by_id(file['id'])
+            filename = file['name']
             if not source or source.user_id != (user.id if hasattr(user, 'id') else user['id']) or not source.path:
                 return None
             local_path = await asyncio.to_thread(Storage.get_file, source.path)
-            body = aiohttp.FormData()
-            body.add_field(
-                'file',
-                open(local_path, 'rb'),
-                filename=file['name'],
-                content_type=(source.meta or {}).get('content_type') or 'application/octet-stream',
-            )
+            body = aiohttp.FormData(quote_fields=False)
+            upload = open(local_path, 'rb')
             headers = {key: value for key, value in headers.items() if key.lower() != 'content-type'}
         timeout = aiohttp.ClientTimeout(total=AIOHTTP_CLIENT_TIMEOUT_MACHINE)
         try:
+            if upload is not None:
+                body.add_field(
+                    'file', upload, filename=filename,
+                    content_type=(source.meta or {}).get('content_type') or 'application/octet-stream',
+                )
             async with get_terminal_client(
                 get_terminal_server_url(connection),
                 connection.get('instance_user_id') or (user.id if hasattr(user, 'id') else user['id']),
@@ -519,6 +521,9 @@ async def get_terminal_json(
                 f"Terminal '{connection.get('name') or terminal_id}' timed out. "
                 'It may still be starting. Please try again.'
             ) from error
+        finally:
+            if upload is not None:
+                upload.close()
     return None
 
 

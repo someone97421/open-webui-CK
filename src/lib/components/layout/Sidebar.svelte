@@ -987,6 +987,10 @@
 
 		const socketInstance = $socket;
 		socketInstance?.on('events', chatActiveEventHandler);
+		const refreshProjectDetails = () => {
+			void initFolders().catch((error) => console.warn('刷新项目名称和描述失败', error));
+		};
+		socketInstance?.on('project:details', refreshProjectDetails);
 
 		const unregisterFolderRefreshHandler = registerFolderRefreshHandler(async (folderId, chat) => {
 			// null refreshes the folder tree; undefined refreshes all folder chat lists.
@@ -1034,6 +1038,7 @@
 			}
 
 			socketInstance?.off('events', chatActiveEventHandler);
+			socketInstance?.off('project:details', refreshProjectDetails);
 
 			unregisterFolderRefreshHandler();
 		};
