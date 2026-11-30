@@ -3662,6 +3662,8 @@
 	"settings.admin.general.events.webhooks.label": "Webhook",
 	"settings.admin.general.folderMaxFileCount.description": "每个分组允许的最大文件数量。",
 	"settings.admin.general.folderMaxFileCount.label": "分组最大文件数量",
+	"settings.admin.general.autoProjectThreshold.label": "快速聊天自动转项目的消息数",
+	"settings.admin.general.autoProjectThreshold.hint": "在当前分支发送第几条用户消息时转为项目。0 表示关闭，没有可用的项目 Terminal 时继续快速聊天。",
 	"settings.admin.general.folders.description": "允许用户将对话整理到分组中。",
 	"settings.admin.general.folders.label": "分组",
 	"settings.admin.general.help.description": "了解如何使用 Open WebUI 并寻求社区支持",

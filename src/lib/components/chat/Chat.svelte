@@ -112,7 +112,7 @@
 		runtimeAttachmentCapabilities, defaultAttachmentPolicy, type AttachmentPolicy, type SkillMode
 	} from '$lib/utils/skillPolicy';
 	import { loadSkillCatalog } from './skillCatalog';
-	import { getFolderProject, isProjectModelCompatible } from '$lib/utils/projects';
+	import { getAccessibleProjectTerminals, getFolderProject, isProjectModelCompatible } from '$lib/utils/projects';
 	import {
 		applyResponseStreamEvent,
 		getOutputText,
@@ -131,6 +131,7 @@
 		getChatById,
 		importChats,
 		resolveChatMessageToolCall,
+		promoteQuickChat,
 		updateChatById,
 		updateChatParams,
 		updateChatFolderIdById
@@ -4278,6 +4279,35 @@
 
 	// Chat functions
 
+	const maybePromoteQuickChat = async (parentId: string | null, modelIds: string[], content: string) => {
+		const threshold = $config?.features?.auto_project_message_threshold ?? 0;
+		if (!threshold || !$config?.features?.enable_tool_servers || !$config?.features?.enable_folders ||
+			($user?.role !== 'admin' && $user?.permissions?.features?.folders === false) ||
+			$temporaryChat || isShared || activeFolder || draftFolderId || chat?.folder_id ||
+			chat?.meta?.internal || chat?.archived || chat?.chat?.workspace_has_files) return;
+		const terminals = getAccessibleProjectTerminals($machines).map((machine) => machine.id).filter(Boolean);
+		if (!terminals.length || !modelIds.every((mid) => isProjectModelCompatible($models?.find((model) => model.id === mid)))) return;
+		const previous = createMessagesList(history, parentId);
+		if (previous.filter((message) => message.role === 'user').length + 1 < threshold) return;
+		const id = $chatId || await getChatId(history, false, true);
+		if (!id || !isSavedChatId(id) || $chatId !== id) return;
+		const folder = await promoteQuickChat(localStorage.token, id, {
+			parent_id: parentId, prompt_excerpt: content.trim().slice(0, 100), model_ids: modelIds, terminal_ids: terminals,
+			params: { ...$settings?.params, ...Object.fromEntries(Object.entries(params).filter(([, value]) => value != null)) }
+		});
+		if (!folder || $chatId !== id) return id;
+		chatFolder = folder;
+		chatFolderChatId = id;
+		chat = { user_id: $user.id, ...chat, id, folder_id: folder.id };
+		await tick();
+		await folderAttachmentsRequest;
+		await tick();
+		void Promise.all([refreshChatList(localStorage.token), refreshFolderChatLists(null), refreshFolderChatLists(folder.id)])
+			.catch((error) => console.warn('刷新项目列表失败', error));
+		if ($chatId === id && folderModeError) throw new Error('会话已移入项目，请刷新后继续。');
+		return id;
+	};
+
 	const submitPrompt = async (
 		inputContent: string,
 		inputFiles: any[],
@@ -4294,6 +4324,14 @@
 			messageInput?.setText(prompt);
 			return { status: 'deferred' as const };
 		}
+		const submissionId = $chatId;
+		const submissionHistory = history;
+		const currentId = history.currentId;
+		const parentId = bridgeRequest ? history.messages[bridgeRequest.userMessageId]?.parentId : currentId;
+		const overrideModel = bridgeRequest?.modelId ?? atSelectedModel?.id;
+		const preparedId = await maybePromoteQuickChat(parentId, overrideModel ? [overrideModel] : selectedModels, inputContent);
+		if ($chatId !== (preparedId ?? submissionId) || history !== submissionHistory || history.currentId !== currentId)
+			return { status: 'rejected' as const };
 		const _files = structuredClone(inputFiles);
 
 		chatFiles.push(
@@ -4342,7 +4380,6 @@
 
 		saveSessionSelectedModels();
 
-		const submissionHistory = history;
 		try {
 			return await sendMessage(history, userMessageId, {
 				modelId: bridgeRequest?.modelId ?? null

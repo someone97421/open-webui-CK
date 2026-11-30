@@ -29,6 +29,7 @@ from open_webui.models.chat_messages import ChatMessages
 from open_webui.models.chat_views import ChatViewStateForm, ChatViewStates, read_bounded_view
 from open_webui.models.chats import (
     AggregateChatStats,
+    DEFAULT_EMPTY_CHAT_TITLES,
     Chat,
     ChatBody,
     ChatForm,
@@ -44,7 +45,7 @@ from open_webui.models.chats import (
     MessageStats,
 )
 from open_webui.models.config import Config
-from open_webui.models.folders import Folder, Folders
+from open_webui.models.folders import Folder, FolderModel, Folders
 from open_webui.models.shared_chats import ChatShareMode, ShareChatForm, SharedChatResponse, SharedChats
 from open_webui.models.tags import TagModel, Tags, get_tag_id
 from open_webui.models.users import UserModel
@@ -61,7 +62,7 @@ from open_webui.utils.auth import bearer_security, get_admin_user, get_current_u
 from open_webui.utils.chat_fork import build_fork_history
 from open_webui.utils.context_compaction import compact_chat_branch, get_chat_context_usage
 from open_webui.utils.json_codec import JSONCodec
-from open_webui.utils.misc import get_message_list
+from open_webui.utils.misc import get_content_from_message, get_message_list
 from open_webui.utils.models import get_all_models
 from open_webui.utils.projects import get_project_for_folder, project_config, validate_project_terminal
 from open_webui.utils.tool_permissions import DEFAULT_TOOL_PERMISSIONS_AUTO_PROMPT, get_tool_permissions_auto_config
@@ -2608,6 +2609,103 @@ async def mark_chat_unread_by_id(
         'folder_id': folder_id,
         'folder_unread_counts': await get_folder_unread_counts(user.id, db=db),
     }
+
+
+class QuickChatProjectForm(BaseModel):
+    parent_id: str | None = None
+    prompt_excerpt: str = ''
+    model_ids: list[str] = Field(min_length=1)
+    params: dict
+    terminal_ids: list[str]
+
+
+async def existing_chat_project(chat, user, db):
+    folder = await db.get(Folder, chat.folder_id) if chat and chat.folder_id else None
+    if folder and folder.user_id == user.id and project_config(folder):
+        return FolderModel.model_validate(folder)
+    raise HTTPException(status_code=409, detail='会话归属已变更，请刷新后继续。')
+
+
+@router.post('/{id}/auto-project', response_model=FolderModel | None)
+async def promote_quick_chat(
+    id: str, form_data: QuickChatProjectForm, request: Request,
+    user=Depends(get_verified_user), db: AsyncSession = Depends(get_async_session),
+):
+    from open_webui.routers.folders import check_folders_permission
+
+    threshold = await Config.get('folders.auto_project_message_threshold', db=db)
+    if not threshold or not form_data.terminal_ids:
+        return None
+    await check_folders_permission(request, user, db=db)
+    chat = await db.get(Chat, id)
+    if not chat or chat.user_id != user.id:
+        raise HTTPException(status_code=404, detail=ERROR_MESSAGES.NOT_FOUND)
+    if chat.folder_id:
+        return await existing_chat_project(chat, user, db)
+    if chat.archived or (chat.meta or {}).get('internal') or chat.chat.get('workspace_has_files'):
+        return None
+    messages = await ChatMessages.get_messages_map_by_chat_id(id, db=db)
+    previous = [msg for msg in get_message_list(messages, form_data.parent_id) if msg.get('role') == 'user']
+    if len(previous) + 1 < threshold or await has_active_tasks(request.app.state.redis, id):
+        return None
+    for terminal_id in dict.fromkeys(form_data.terminal_ids):
+        try:
+            await validate_project_terminal(request, user, terminal_id)
+            break
+        except HTTPException as exc:
+            if exc.status_code not in (403, 409):
+                raise
+    else:
+        return None
+
+    project_id = str(uuid4())
+    # 先取得会话写锁，避免两个标签页各自创建一个项目。
+    claimed = await db.scalar(
+        update(Chat)
+        .where(Chat.id == id, Chat.user_id == user.id, Chat.folder_id.is_(None), Chat.archived.is_(False))
+        .values(folder_id=project_id).returning(Chat).execution_options(populate_existing=True)
+    )
+    if claimed is None:
+        await db.rollback()
+        return await existing_chat_project(await db.get(Chat, id), user, db)
+    if claimed.chat.get('workspace_has_files'):
+        await db.rollback()
+        return None
+
+    excerpts = []
+    for message in previous:
+        text = get_content_from_message(message)
+        if isinstance(text, str) and text.strip():
+            excerpts.append(' '.join(text.split())[:100])
+    if form_data.prompt_excerpt.strip():
+        excerpts.append(' '.join(form_data.prompt_excerpt.split())[:100])
+    name = (claimed.title or '').strip()[:100]
+    if name in DEFAULT_EMPTY_CHAT_TITLES:
+        name = excerpts[0][:48] if excerpts else '对话项目'
+    duplicate = await db.scalar(select(Folder.id).where(
+        Folder.user_id == user.id, Folder.parent_id.is_(None), Folder.name == name,
+    ).limit(1))
+    if duplicate:
+        name = f'{name} · {project_id[:8]}'
+    defaults = {key: value for key, value in form_data.params.items() if key not in ('machine_id', 'terminal_id')}
+    now = int(time.time())
+    project = FolderModel(
+        id=project_id, user_id=user.id, name=name, created_at=now, updated_at=now, is_expanded=True,
+        data={
+            'project': {'version': 1, 'terminal_id': terminal_id, 'archived': False},
+            'description': '；'.join(dict.fromkeys(excerpts))[:300] or name,
+            'model_ids': form_data.model_ids, 'params': defaults,
+        },
+    )
+    body = dict(claimed.chat)
+    bind_project_chat(body, terminal_id)
+    claimed.chat = body
+    db.add(Folder(**project.model_dump()))
+    await db.commit()
+    await publish_event(request, EVENTS.FOLDER_CREATED, actor=user, subject_id=project_id,
+                        data={'name': name, 'parent_id': None, 'owner_id': user.id})
+    await publish_event(request, EVENTS.CHAT_FOLDER_UPDATED, actor=user, subject_id=id, data={'folder_id': project_id})
+    return project
 
 
 @router.post('/{id}/folder', response_model=ChatResponse | None)

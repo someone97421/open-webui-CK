@@ -125,6 +125,7 @@ ADMIN_CONFIG_KEYS = {
     'ENABLE_MESSAGE_RATING': 'ui.enable_message_rating',
     'ENABLE_FOLDERS': 'folders.enable',
     'FOLDER_MAX_FILE_COUNT': 'folders.max_file_count',
+    'AUTO_PROJECT_MESSAGE_THRESHOLD': 'folders.auto_project_message_threshold',
     'AUTOMATION_MAX_COUNT': 'automations.max_count',
     'AUTOMATION_MIN_INTERVAL': 'automations.min_interval',
     'AUTOMATION_MAX_CONCURRENT': 'automations.max_concurrent',
@@ -1182,6 +1183,7 @@ class AdminConfig(MfaConfigForm):
     ENABLE_MESSAGE_RATING: bool
     ENABLE_FOLDERS: bool
     FOLDER_MAX_FILE_COUNT: int | str | None = None
+    AUTO_PROJECT_MESSAGE_THRESHOLD: int = Field(default=6, ge=0)
     AUTOMATION_MAX_COUNT: int | str | None = None
     AUTOMATION_MIN_INTERVAL: int | str | None = None
     AUTOMATION_MAX_CONCURRENT: int | None = Field(default=None, gt=0)
@@ -1265,6 +1267,8 @@ async def update_admin_config(request: Request, form_data: AdminConfig, user=Dep
         updates.pop('tools.output_max_chars', None)
     updates['ui.default_interface_settings'] = form_data.DEFAULT_INTERFACE_SETTINGS or {}
     updates['folders.max_file_count'] = int(form_data.FOLDER_MAX_FILE_COUNT) if form_data.FOLDER_MAX_FILE_COUNT else ''
+    if 'AUTO_PROJECT_MESSAGE_THRESHOLD' not in form_data.model_fields_set:
+        updates.pop('folders.auto_project_message_threshold', None)
     updates['automations.max_count'] = int(form_data.AUTOMATION_MAX_COUNT) if form_data.AUTOMATION_MAX_COUNT else ''
     updates['automations.min_interval'] = (
         int(form_data.AUTOMATION_MIN_INTERVAL) if form_data.AUTOMATION_MIN_INTERVAL else ''

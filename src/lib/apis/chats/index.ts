@@ -1148,6 +1148,19 @@ export const shareChatById = async (token: string, id: string, shareMode?: 'cont
 	return res;
 };
 
+export const promoteQuickChat = async (
+	token: string, id: string,
+	data: { parent_id: string | null; prompt_excerpt: string; model_ids: string[]; params: Record<string, unknown>; terminal_ids: string[] }
+) => {
+	const res = await fetch(`${WEBUI_API_BASE_URL}/chats/${id}/auto-project`, {
+		method: 'POST',
+		headers: { 'Content-Type': 'application/json', authorization: `Bearer ${token}` },
+		body: JSON.stringify(data)
+	});
+	if (!res.ok) throw getErrorDetail(await res.json());
+	return res.json();
+};
+
 export const updateChatFolderIdById = async (token: string, id: string, folderId?: string) => {
 	let error = null;
 

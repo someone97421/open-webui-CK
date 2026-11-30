@@ -59,6 +59,7 @@
 		ENABLE_MESSAGE_RATING: $i18n.t('settings.admin.general.messageRating.label'),
 		ENABLE_FOLDERS: $i18n.t('settings.admin.general.folders.label'),
 		FOLDER_MAX_FILE_COUNT: $i18n.t('settings.admin.general.folderMaxFileCount.label'),
+		AUTO_PROJECT_MESSAGE_THRESHOLD: $i18n.t('settings.admin.general.autoProjectThreshold.label'),
 		ENABLE_MEMORIES: $i18n.t('settings.admin.general.memories.label'),
 		ENABLE_MEMORY_SYSTEM_CONTEXT: $i18n.t('settings.admin.general.memorySystemContext.label'),
 		ENABLE_SKILL_LAZY_LOADING: $i18n.t('settings.admin.general.skillLazyLoading.label'),
@@ -345,6 +346,18 @@
 				</AdminSettingRow>
 
 				{#if adminConfig.ENABLE_FOLDERS}
+					<AdminSettingField
+						label={settingLabels.AUTO_PROJECT_MESSAGE_THRESHOLD}
+						forId="auto-project-message-threshold"
+					>
+						<input
+							id="auto-project-message-threshold"
+							class={inputClass}
+							type="number" min="0" step="1" required
+							title={$i18n.t('settings.admin.general.autoProjectThreshold.hint')}
+							bind:value={adminConfig.AUTO_PROJECT_MESSAGE_THRESHOLD}
+						/>
+					</AdminSettingField>
 					<AdminSettingField
 						label={$i18n.t('settings.admin.general.folderMaxFileCount.label')}
 						description={$i18n.t('settings.admin.general.folderMaxFileCount.description')}
