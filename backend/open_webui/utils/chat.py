@@ -270,12 +270,16 @@ async def generate_chat_completion(
     user: Any,
     bypass_filter: bool = False,
     bypass_system_prompt: bool = False,
+    *,
+    model_infos: dict[str, ModelModel | None] | None = None,
 ):
     # Read before dispatch; pipes take the metadata and may swap in their base model.
     model_id = form_data.get('model')
     task = (form_data.get('metadata') or {}).get('task')
 
-    response = await dispatch_chat_completion(request, form_data, user, bypass_filter, bypass_system_prompt)
+    response = await dispatch_chat_completion(
+        request, form_data, user, bypass_filter, bypass_system_prompt, model_infos=model_infos
+    )
 
     # Task calls never reach the chat response handler, which logs chat replies.
     if task and isinstance(response, dict):
