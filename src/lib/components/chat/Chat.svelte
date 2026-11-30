@@ -391,8 +391,9 @@
 		modelIds: string[] = [],
 		projectMode = !!readProject($selectedFolder ?? activeFolder)
 	) => {
+		const modelCatalog = $models ?? [];
 		const selected = resolveDefaultModelIds(
-			projectMode ? $models.filter(isProjectModelCompatible) : $models,
+			projectMode ? modelCatalog.filter(isProjectModelCompatible) : modelCatalog,
 			modelIds,
 			$settings?.models,
 			$config?.default_models?.split(','),
@@ -554,12 +555,12 @@
 		}
 		return JSON.stringify(chain);
 	};
-	$: attachmentFolderSignature = folderAttachmentSignature(activeFolder, $folders);
+	$: attachmentFolderSignature = folderAttachmentSignature(activeFolder, $folders ?? []);
 	$: if (attachmentFolderSignature !== attachmentFolderKey) {
 		folderAttachmentsRequest = loadFolderAttachments(activeFolder, attachmentFolderSignature);
 	}
 	$: attachmentMode = folderAttachments?.mode ?? (project ? 'project' : activeFolder ? 'assistant' : 'chat');
-	$: attachmentModels = selectedModelIds.map((id) => $models.find((model) => model.id === id)).filter(Boolean);
+	$: attachmentModels = selectedModelIds.map((id) => $models?.find((model) => model.id === id)).filter(Boolean);
 	$: attachmentCaps = runtimeAttachmentCapabilities(attachmentModels, $config, $user, attachmentMode,
 		{ web_search: webSearchActive, image_generation: imageGenerationEnabled, code_interpreter: codeInterpreterEnabled },
 		{ ...$settings?.params, ...params }, !!$socket?.id, chat?.meta?.internal === true && chat?.meta?.type === 'note');
@@ -669,7 +670,7 @@
 		: readProject(activeFolder);
 	$: modeMachineId = project?.terminal_id ?? null;
 	$: chatMode.set({ project, ready: !loading && !folderModeError && !attachmentsLoading && attachmentsInitialized });
-	$: if (!loading && !folderModeError && !attachmentsLoading && project && $models.length > 0) {
+	$: if (!loading && !folderModeError && !attachmentsLoading && project && $models?.length) {
 		const incompatibleIds = new Set(
 			$models.filter((model) => !isProjectModelCompatible(model)).map((model) => model.id)
 		);
@@ -686,7 +687,7 @@
 		if ($temporaryChat) temporaryChat.set(false);
 	}
 	let interpreterModeKey = '';
-	$: {
+	$: if ($models !== null) {
 		const allowed = !!$config?.features?.enable_code_interpreter &&
 			($user?.role === 'admin' || !!$user?.permissions?.features?.code_interpreter) &&
 			selectedModelIds.length > 0 && selectedModelIds.every((id) =>
@@ -3251,7 +3252,7 @@
 
 			// Unavailable models filtering
 			selectedModels = selectedModels.filter((modelId) =>
-				$models.some((model) => model.id === modelId &&
+				$models?.some((model) => model.id === modelId &&
 					(!readProject($selectedFolder) || isProjectModelCompatible(model)))
 			);
 		} else {
@@ -3431,10 +3432,12 @@
 			messageInput?.setTextHandler(q);
 		}
 
-		selectedModels = selectedModels.map((modelId) =>
-			$models.some((model) => model.id === modelId &&
-				(!readProject(activeFolder) || isProjectModelCompatible(model))) ? modelId : ''
-		);
+		if ($models !== null) {
+			selectedModels = selectedModels.map((modelId) =>
+				$models.some((model) => model.id === modelId &&
+					(!readProject(activeFolder) || isProjectModelCompatible(model))) ? modelId : ''
+			);
+		}
 
 		await tick();
 		if (!$mobile) messageInput?.focus({ preventScroll: true });
@@ -3521,7 +3524,7 @@
 						: [chatContent.models ?? ''];
 
 				// An empty model list is not evidence that the chat's models are gone.
-				if ($models.length > 0) {
+				if ($models?.length) {
 					selectedModels = selectedModels.filter((modelId) =>
 						$models.some((model) => model.id === modelId &&
 							(!readProject(activeFolder) || isProjectModelCompatible(model)))
