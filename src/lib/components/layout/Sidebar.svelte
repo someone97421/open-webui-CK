@@ -1121,6 +1121,33 @@
 		}
 	};
 
+	const sidebarMenuTriggerSelector = '[data-sidebar-menu-trigger] button[aria-haspopup]';
+	const toggleSidebarItemMenu = (trigger: HTMLButtonElement) => {
+		// 沿用下拉菜单的键盘开关，避免触发链接或重命名的点击处理。
+		trigger.dispatchEvent(
+			new KeyboardEvent('keydown', { key: 'Enter', bubbles: true, cancelable: true })
+		);
+	};
+	const closeSidebarItemMenus = (except?: HTMLButtonElement) => {
+		const openTriggers = navElement?.querySelectorAll<HTMLButtonElement>(
+			`${sidebarMenuTriggerSelector}[aria-expanded="true"]`
+		);
+		openTriggers?.forEach((trigger) => {
+			if (trigger !== except) toggleSidebarItemMenu(trigger);
+		});
+	};
+	const sidebarContextMenuHandler = (event: MouseEvent) => {
+		if (event.defaultPrevented || !$showSidebar || !(event.target instanceof Element)) return;
+		const row = event.target.closest('[data-sidebar-menu-row]');
+		const trigger = row?.querySelector<HTMLButtonElement>(sidebarMenuTriggerSelector);
+		if (!trigger || trigger.disabled) return;
+
+		event.preventDefault();
+		closeSidebarItemMenus(trigger);
+		if (trigger.getAttribute('aria-expanded') !== 'true') toggleSidebarItemMenu(trigger);
+	};
+	$: if (!$showSidebar && navElement) closeSidebarItemMenus();
+
 	const sidebarPageDragHandler = (event: DragEvent) => {
 		if (!(event.target instanceof Element) || !event.dataTransfer) return;
 		const link =
@@ -1479,6 +1506,7 @@
 			aria-label={$i18n.t('Chat history')}
 			aria-hidden={!$showSidebar}
 			inert={!$showSidebar}
+			on:contextmenu={sidebarContextMenuHandler}
 			class="h-screen max-h-[100dvh] min-h-screen select-none {$mobile
 				? visible
 					? 'bg-base-50 dark:bg-base-950 z-50'

@@ -144,6 +144,7 @@
 		| ((instruction: string, file: import('$lib/apis/machines').FilesystemFile) => Promise<void>)
 		| null = null;
 	export let onDraftPrompt: ((text: string) => void) | null = null;
+	export let onAddFile: ((file: File) => void) | undefined = undefined;
 	export let showMessage: Function = () => {};
 	export let modelId: string | null = null;
 	export let systemPrompt = '';
@@ -2424,6 +2425,7 @@
 										onBrowseDirectory={(path) =>
 											openFiles(tab.machineId, path, false, fileTarget?.context.modelId)}
 										{onAskFile}
+										{onAddFile}
 										overlay={isDragging}
 										chatId={chatView.chatId}
 										bind:machineContext={fileContexts[tab.id]}
@@ -2454,7 +2456,7 @@
 						{/if}
 					</div>
 				{:else if tab.kind === 'files' && codeInterpreterEnabled}
-					<PyodideFileNav overlay={isDragging} />
+					<PyodideFileNav overlay={isDragging} {onAddFile} />
 				{/if}
 			</div>
 		{/each}

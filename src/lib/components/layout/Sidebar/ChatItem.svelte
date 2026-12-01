@@ -730,6 +730,7 @@
 	id="sidebar-chat-group"
 	data-sidebar-chat-id={id}
 	data-sidebar-chat-readonly={readonly}
+	data-sidebar-menu-row
 	bind:this={itemElement}
 	class=" w-full {className} relative group"
 	draggable={allowDrag && !confirmEdit && (!readonly || canMove) && !selecting}
@@ -936,7 +937,7 @@
 					{/if}
 				</div>
 			{:else}
-				<div class="flex self-center z-10 items-end">
+				<div class="flex self-center z-10 items-end" data-sidebar-menu-trigger>
 					<ChatMenu
 						{readonly}
 						{archived}

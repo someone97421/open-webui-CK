@@ -267,12 +267,6 @@ async def get_image_base64_from_file_id(id: str, user=None) -> Optional[str]:
 GEMINI_MEDIA_FILE_LIMIT = 12 * 1024 * 1024
 # 预留至少 1 MiB 给文本、工具和 JSON 包装，最终按完整请求的实际字节数检查。
 GEMINI_MEDIA_REQUEST_BUDGET = MAX_REQUEST_BYTES - 1024 * 1024
-_GEMINI_MEDIA_TYPES = {
-    'image/jpeg', 'image/png', 'image/webp', 'image/heic', 'image/heif',
-    'audio/wav', 'audio/mpeg', 'audio/aiff', 'audio/aac', 'audio/ogg', 'audio/flac', 'audio/mp4',
-    'video/mp4', 'video/mpeg', 'video/quicktime', 'video/x-msvideo', 'video/x-flv', 'video/webm',
-    'video/x-ms-wmv', 'video/3gpp', 'application/pdf',
-}
 _GEMINI_MEDIA_ALIASES = {
     'audio/x-wav': 'audio/wav', 'audio/wave': 'audio/wav', 'audio/mp3': 'audio/mpeg',
     'audio/x-aiff': 'audio/aiff', 'audio/x-flac': 'audio/flac', 'audio/x-m4a': 'audio/mp4',
@@ -389,7 +383,7 @@ async def inline_gemini_attachments(
         encoded_length = len(url) - match.end()
         padding = 2 if url.endswith('==') else 1 if url.endswith('=') else 0
         if (
-            mime not in _GEMINI_MEDIA_TYPES
+            not _is_gemini_media(mime)
             or encoded_length // 4 * 3 - padding > GEMINI_MEDIA_FILE_LIMIT
             or not is_valid_media_base64(url, match.end())
         ):
@@ -426,7 +420,7 @@ async def inline_gemini_attachments(
                         )
                     size = meta.get('size')
                     limit = raw_limit()
-                    if mime in _GEMINI_MEDIA_TYPES and file.path and limit and (
+                    if _is_gemini_media(mime) and file.path and limit and (
                         0 < size <= limit if isinstance(size, int) else '://' not in file.path
                     ):
                         url = await asyncio.to_thread(_read_inline_media, file.path, mime, limit)

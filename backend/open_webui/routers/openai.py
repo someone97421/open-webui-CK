@@ -1738,16 +1738,19 @@ async def generate_chat_completion_with_lookup(request, form_data, user, get_mod
 
         r = await post(body)
         if is_gemini and r.status in (400, 413, 415, 422):
-            attachments = list(gemini_transport.media_parts(payload, include_images=True))
-            retry_parts = (
-                gemini_transport.media_rejection_parts(attachments, r.status, await r.text(errors='replace'))
-                if attachments else []
-            )
-            if retry_parts:
-                r.release()
-                r = None
+            error_body = await r.text(errors='replace')
+            missing_paths = gemini_transport.missing_part_data_paths(r.status, error_body)
+            if missing_paths:
+                retry = gemini_transport.remove_missing_part_data(payload, missing_paths)
+            else:
+                attachments = list(gemini_transport.media_parts(payload, include_images=True))
+                retry_parts = gemini_transport.media_rejection_parts(attachments, r.status, error_body)
                 for part in retry_parts:
                     gemini_transport.omit_media(part, '上游拒绝此请求中的媒体')
+                retry = bool(retry_parts)
+            if retry:
+                r.release()
+                r = None
                 r = await post(gemini_transport.encode_request(payload))
 
         # Check if response is SSE

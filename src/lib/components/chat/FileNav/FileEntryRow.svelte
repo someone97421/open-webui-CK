@@ -98,6 +98,7 @@
 	export let machineSessionId: string | undefined = undefined;
 
 	export let onOpen: (entry: FileEntry) => void = () => {};
+	export let onAddToChat: ((path: string) => void) | undefined = undefined;
 	export let onDragStart: ((event: DragEvent, path: string) => void) | null = null;
 	export let onNewFolder: ((path: string) => void) | undefined = undefined;
 	export let onNewFile: ((path: string) => void) | undefined = undefined;
@@ -186,6 +187,7 @@
 	let dragOverFolder = false;
 	let expandTimer: ReturnType<typeof setTimeout> | null = null;
 	let menuOpen = false;
+	let rowMenu: Dropdown;
 	let openPreview = false;
 	let dragging = false;
 	const closeHoverPreview = () => (openPreview = false);
@@ -474,6 +476,12 @@
 				: 'hover:bg-base-100 dark:hover:bg-base-0/10'}
 			{dragOverFolder ? 'bg-blue-50 dark:bg-blue-500/15 ring-2 ring-blue-500/60 ring-inset' : ''}"
 		role="presentation"
+		on:contextmenu={(event) => {
+			if (event.defaultPrevented || renaming || dragging) return;
+			event.preventDefault();
+			event.stopPropagation();
+			rowMenu.openWithFocus();
+		}}
 		on:dragover={(e) => {
 			if (entry.type !== 'directory') return;
 			if (!canMutate) {
@@ -741,7 +749,7 @@
 			{/if}
 		</LinkPreview.Root>
 
-		<Dropdown bind:show={menuOpen} align="end" sideOffset={4}>
+		<Dropdown bind:this={rowMenu} bind:show={menuOpen} align="end" sideOffset={4}>
 			<button
 				type="button"
 				class="shrink-0 flex {($settings?.highContrastMode ?? false)
@@ -810,6 +818,15 @@
 							<div class="flex items-center">
 								{entry.type === 'directory' ? $i18n.t('Open Folder') : $i18n.t('Open')}
 							</div>
+						</button>
+					{/if}
+					{#if entry.type === 'file' && onAddToChat}
+						<button type="button" class={menuItemClass} on:click|stopPropagation={() => {
+							menuOpen = false;
+							onAddToChat?.(entryPath);
+						}}>
+							<Icon name="chat-plus" size={14} strokeWidth={1.5} />
+							<span>{$i18n.t('Add to chat')}</span>
 						</button>
 					{/if}
 					{#if entry.type === 'file' && onSelectForComparison}

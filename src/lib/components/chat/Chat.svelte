@@ -889,6 +889,17 @@
 		}
 	};
 
+	const addWorkspaceFile = async (file: File) => {
+		const currentHistory = history;
+		if (fullWidthTabs) {
+			tabs?.focusMainChat();
+			await tick();
+		}
+		if (history !== currentHistory || !messageInput) return;
+		void messageInput.addWorkspaceFile(file);
+		messageInput.focus({ preventScroll: true });
+	};
+
 	// Adds text to the composer for the user to review, keeping any draft already there.
 	const draftPrompt = async (text: string) => {
 		if (fullWidthTabs) {
@@ -6703,6 +6714,7 @@
 					{canOpenChatTab}
 					systemPrompt={params?.system || $settings.system || ''}
 					onAskFile={askFile}
+					onAddFile={addWorkspaceFile}
 					onDraftPrompt={draftPrompt}
 					{showMessage}
 					{codeInterpreterEnabled}

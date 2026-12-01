@@ -1191,7 +1191,7 @@
 		if ($embed?.file?.attachedFiles === attachedFiles) embed.set(null);
 	});
 
-	const uploadFileHandler = async (file, process = true, itemData = {}) => {
+	const uploadFileHandler = async (file, process = true, itemData = {}, fromWorkspace = false) => {
 		const uploadHistory = history;
 		const uploadUserId = $_user?.id;
 		const uploadProjectId = $chatMode?.project?.terminal_id ?? null;
@@ -1202,7 +1202,7 @@
 			return null;
 		}
 
-		const filesystemUploadMachine = getFilesystemUploadMachine();
+		const filesystemUploadMachine = !fromWorkspace && getFilesystemUploadMachine();
 
 		if (!filesystemUploadMachine && fileUploadCapableModels.length !== selectedModelIds.length) {
 			toast.error($i18n.t('Model(s) do not support file upload'));
@@ -1336,7 +1336,8 @@
 		}
 	};
 
-	const inputFilesHandler = async (inputFiles) => {
+	export const addWorkspaceFile = (file: File) => inputFilesHandler([file], true);
+	const inputFilesHandler = async (inputFiles, fromWorkspace = false) => {
 		const inputHistory = history;
 		const inputUserId = $_user?.id;
 		const inputChatId = chatId;
@@ -1444,7 +1445,7 @@
 							}
 						];
 					} else if (imageUrl === originalUrl) {
-						uploadFileHandler(imageFile, false);
+						uploadFileHandler(imageFile, false, {}, fromWorkspace);
 					} else {
 						const blob = await (await fetch(imageUrl)).blob();
 						if (!currentInput()) return;
@@ -1453,13 +1454,13 @@
 						if (blob.type === 'image/png' && blob.type !== imageFile.type && !/\.png$/i.test(name)) {
 							name = `${name.replace(/^(.+)\.[^.]*$/, '$1')}.png`;
 						}
-						uploadFileHandler(new File([blob], name, { type: blob.type }), false);
+						uploadFileHandler(new File([blob], name, { type: blob.type }), false, {}, fromWorkspace);
 					}
 				};
 
 				reader.readAsDataURL(imageFile);
 			} else {
-				uploadFileHandler(file);
+				uploadFileHandler(file, true, {}, fromWorkspace);
 			}
 		});
 	};

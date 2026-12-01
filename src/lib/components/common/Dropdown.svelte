@@ -410,6 +410,7 @@
 <svelte:window
 	on:click|capture={handleOutsideInteraction}
 	on:dragstart|capture={handleOutsideInteraction}
+	on:pointerdown|capture={(event) => { if (event.button === 2) handleOutsideInteraction(event); }}
 	on:keydown={handleKeydown}
 	on:scroll|capture={positionContent}
 	on:resize={positionContent}

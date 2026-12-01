@@ -164,6 +164,7 @@
 	}
 	$: void checkCloneSupport(selectedMachine, chatId, !!onSelectDirectory);
 	export let manageFileRequests = true;
+	export let onAddFile: ((file: File) => void) | undefined = undefined;
 	export let showTerminalDock = true;
 	export let onOpenFile: ((path: string, page?: number | null) => void) | null = null;
 	export let onBrowseDirectory: ((path: string) => void) | null = null;
@@ -1761,6 +1762,19 @@
 	};
 
 	let downloading = false;
+
+	const addFileToChat = async (path: string) => {
+		const machine = selectedMachine;
+		const session = chatId;
+		if (!machine || !onAddFile) return;
+		const result = await downloadFileBlob(machine, path);
+		if (disposed || session !== chatId || machine !== selectedMachine) return;
+		if (!result) {
+			toast.error($i18n.t('Failed to download file.'));
+			return;
+		}
+		onAddFile(new File([result.blob], result.filename, { type: result.blob.type }));
+	};
 
 	const downloadFile = async (path: string) => {
 		const terminal = selectedMachine;
@@ -3362,6 +3376,7 @@
 									{selectionMode}
 									selectedPaths={selectedEntries}
 									onDragStart={dragAttachments}
+									onAddToChat={onAddFile && selectedMachine ? addFileToChat : undefined}
 									onOpen={(row) =>
 										openEntry({
 											...row,

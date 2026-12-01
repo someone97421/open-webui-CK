@@ -1,5 +1,6 @@
 <script lang="ts">
 	import { v4 as uuidv4 } from 'uuid';
+	import { toast } from 'svelte-sonner';
 	import { getContext, onMount, onDestroy, tick } from 'svelte';
 	import {
 		createPyodideWorker,
@@ -7,6 +8,7 @@
 		type PyodideScope
 	} from '$lib/pyodide/createPyodideWorker';
 	import type { FileEntry } from '$lib/apis/machines';
+	import { fileContentType } from '$lib/utils/chatFiles';
 
 	import FileNavToolbar from './FileNav/FileNavToolbar.svelte';
 	import FilesOverlay from './MessageInput/FilesOverlay.svelte';
@@ -19,6 +21,7 @@
 
 	const i18n = getContext('i18n');
 	const ensureWorkspaceChat = getContext<(() => Promise<string | null>) | undefined>('ensureWorkspaceChat');
+	export let onAddFile: ((file: File) => void) | undefined = undefined;
 	export let overlay = false;
 
 	type Context = { scope: PyodideScope; generation: number; path: string };
@@ -239,6 +242,36 @@
 			URL.revokeObjectURL(url);
 		} catch (error) {
 			if (isCurrent(context)) console.error('Download failed:', error);
+		}
+	};
+
+	const addToChat = async (path: string) => {
+		const context = captureContext();
+		const addFile = onAddFile;
+		if (!context || !addFile) return;
+
+		const name = path.slice(path.lastIndexOf('/') + 1);
+		let file: File;
+		try {
+			const { data } = await sendWorkerMessage({ type: 'fs:read', path }, context);
+			if (!isCurrent(context) || onAddFile !== addFile) return;
+			if (!(data instanceof ArrayBuffer)) throw new Error('Invalid Python file data');
+			file = new File([data], name, { type: fileContentType(name) });
+		} catch (error) {
+			if (isCurrent(context) && onAddFile === addFile) {
+				console.error('Failed to read Pyodide attachment:', error);
+				toast.error($i18n.t('Failed to read file'));
+			}
+			return;
+		}
+
+		try {
+			addFile(file);
+		} catch (error) {
+			if (isCurrent(context)) {
+				console.error('Failed to attach Pyodide file:', error);
+				toast.error($i18n.t('Failed to upload file.'));
+			}
 		}
 	};
 
@@ -562,6 +595,7 @@
 							{currentPath}
 							onOpen={openEntry}
 							onDownload={downloadFile}
+							onAddToChat={onAddFile && entry.type === 'file' ? addToChat : undefined}
 							onDelete={confirmDelete}
 						/>
 					{/each}

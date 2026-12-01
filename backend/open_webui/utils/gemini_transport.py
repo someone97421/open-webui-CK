@@ -1,4 +1,4 @@
-"""Gemini 原生连接的端点、模型发现和媒体请求体预算。"""
+"""Gemini 原生连接的端点、模型发现和请求体处理。"""
 
 import re
 from urllib.parse import urlsplit
@@ -10,6 +10,10 @@ from open_webui.utils.json_codec import JSONCodec, dumps_bytes
 MAX_REQUEST_BYTES = 18 * 1024 * 1024
 _MAX_MODEL_PAGES = 50
 _MEDIA_BASE64 = re.compile(r'[A-Za-z0-9+/]++={0,2}')
+_MISSING_PART_DATA = re.compile(
+    r'(?<![\w.])(?:GenerateContentRequest\.)?contents\[([0-9]{1,9})\]\.parts\[([0-9]{1,9})\]'
+    r'\.data\s*:\s*required oneof\b', re.IGNORECASE
+)
 
 
 def is_valid_media_base64(value: str, start: int = 0) -> bool:
@@ -104,6 +108,51 @@ def encode_request(payload):
         if len(body) > MAX_REQUEST_BYTES:
             raise HTTPException(413, 'Gemini 请求体超过 18 MiB，请缩短上下文或减少附件')
     return body
+
+
+def missing_part_data_paths(status: int, body: str) -> set[tuple[int, int]]:
+    if status != 400:
+        return set()
+    try:
+        error = JSONCodec.loads(body)
+    except JSONCodec.JSONDecodeError:
+        error = body
+    if isinstance(error, dict):
+        error = error.get('error', error)
+        if isinstance(error, dict):
+            error = error.get('message')
+    if not isinstance(error, str):
+        return set()
+    return {(int(content), int(part)) for content, part in _MISSING_PART_DATA.findall(error)}
+
+
+def remove_missing_part_data(payload: dict, paths: set[tuple[int, int]]) -> bool:
+    if not paths:
+        return False
+    contents = payload['contents']
+
+    def is_placeholder(part: dict) -> bool:
+        return (
+            part.keys() <= {'text', 'thought', 'thoughtSignature', 'videoMetadata', 'partMetadata'}
+            and part.get('text', '') == ''
+        )
+
+    # 中转增删开头的 system 内容时，同一请求中的所有索引使用相同偏移。
+    matches = []
+    for offset in (0, -1, 1):
+        positions = [(index + offset, part) for index, part in paths]
+        if all(
+            0 <= index < len(contents) and contents[index]['role'] == 'model'
+            and part < len(contents[index]['parts']) and is_placeholder(contents[index]['parts'][part])
+            and any(not is_placeholder(item) for item in contents[index]['parts'])
+            for index, part in positions
+        ):
+            matches.append(positions)
+    if len(matches) != 1:
+        return False
+    for index, part in sorted(matches[0], reverse=True):
+        del contents[index]['parts'][part]
+    return True
 
 
 def media_rejection_parts(parts: list[dict], status: int, message: str) -> list[dict]:

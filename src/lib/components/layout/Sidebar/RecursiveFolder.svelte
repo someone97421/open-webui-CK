@@ -895,12 +895,16 @@
 			<div
 				bind:this={rowElement}
 				id="folder-{folderId}-button"
+				data-sidebar-menu-row={isWritable && !edit ? '' : undefined}
 				class="relative w-full py-1 px-1.5 rounded-xl flex items-center gap-1.5 transition {current
 					? ($settings?.highContrastMode ?? false)
 						? 'bg-base-1000/[0.035] dark:bg-base-0/[0.06]'
 						: 'bg-base-1000/[0.035] dark:bg-base-0/[0.045]'
 					: 'hover:bg-base-100 dark:hover:bg-base-900'}"
 				on:click|stopPropagation
+				on:contextmenu={() => {
+					if (isWritable && !edit) closeActiveHoverPreview?.();
+				}}
 			>
 				<button
 					class="text-base-600 dark:text-base-400 transition-all p-1 hover:bg-base-100 dark:hover:bg-base-900 rounded-lg"
@@ -1041,6 +1045,7 @@
 					<div
 						class="absolute z-10 right-2 hover-reveal pointer-coarse:opacity-100! pointer-coarse:pointer-events-auto! self-center flex items-center dark:text-base-300"
 						role="presentation"
+						data-sidebar-menu-trigger
 						on:pointerdown={() => (openPreview = false)}
 					>
 						<FolderMenu
