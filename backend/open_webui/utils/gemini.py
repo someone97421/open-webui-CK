@@ -8,6 +8,7 @@ from dataclasses import dataclass, field
 from uuid import uuid4
 
 from open_webui.utils.anthropic_native import _sse_events
+from open_webui.utils.gemini_transport import is_valid_media_base64
 from open_webui.utils.json_codec import JSONCodec
 from open_webui.utils.upstream_retry import StreamInterruptedError
 
@@ -123,6 +124,8 @@ def _content_parts(content) -> list[dict]:
         mime = header_parts[0]
         if not separator or len(header_parts) < 2 or header_parts[-1].lower() != 'base64' or '/' not in mime or not data:
             raise ValueError(f'Gemini {kind} 缺少媒体类型或 base64 数据')
+        if not is_valid_media_base64(data):
+            raise ValueError(f'Gemini {kind} 的 base64 数据无效')
         parts.append({'inlineData': {'mimeType': mime, 'data': data}})
     return parts
 

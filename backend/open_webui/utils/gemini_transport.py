@@ -1,5 +1,6 @@
 """Gemini 原生连接的端点、模型发现和媒体请求体预算。"""
 
+import re
 from urllib.parse import urlsplit
 
 from fastapi import HTTPException
@@ -8,6 +9,12 @@ from open_webui.utils.json_codec import JSONCodec, dumps_bytes
 
 MAX_REQUEST_BYTES = 18 * 1024 * 1024
 _MAX_MODEL_PAGES = 50
+_MEDIA_BASE64 = re.compile(r'[A-Za-z0-9+/]++={0,2}')
+
+
+def is_valid_media_base64(value: str, start: int = 0) -> bool:
+    length = len(value) - start
+    return length > 0 and length % 4 == 0 and _MEDIA_BASE64.fullmatch(value, start) is not None
 
 
 def models_url(base_url):
@@ -99,12 +106,20 @@ def encode_request(payload):
     return body
 
 
-def is_media_rejection(status, message):
-    if status in (413, 415):
-        return True
+def media_rejection_parts(parts: list[dict], status: int, message: str) -> list[dict]:
     lower = message.lower()
-    return status in (400, 422) and any(word in lower for word in (
+    image_rejected = any(word in lower for word in (
+        'image/', 'input image', 'cannot process image', 'unsupported image',
+    ))
+    media_rejected = status in (413, 415) or image_rejected or any(word in lower for word in (
         'inlinedata', 'inline_data', 'inline data', 'mime', 'unsupported media', 'media type',
         'audio/', 'video/', 'application/pdf', 'payload size', 'too large', 'exceeds the maximum',
-        'unable to process input image', 'cannot process audio', 'cannot process video',
+        'cannot process audio', 'cannot process video',
     ))
+    if not media_rejected:
+        return []
+    images, other_media = [], []
+    for part in parts:
+        target = images if part['inlineData']['mimeType'].startswith('image/') else other_media
+        target.append(part)
+    return images if image_rejected else other_media or images

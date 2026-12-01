@@ -1738,10 +1738,12 @@ async def generate_chat_completion_with_lookup(request, form_data, user, get_mod
 
         r = await post(body)
         if is_gemini and r.status in (400, 413, 415, 422):
-            retry_parts = list(gemini_transport.media_parts(payload)) or list(
-                gemini_transport.media_parts(payload, include_images=True)
+            attachments = list(gemini_transport.media_parts(payload, include_images=True))
+            retry_parts = (
+                gemini_transport.media_rejection_parts(attachments, r.status, await r.text(errors='replace'))
+                if attachments else []
             )
-            if retry_parts and gemini_transport.is_media_rejection(r.status, await r.text(errors='replace')):
+            if retry_parts:
                 r.release()
                 r = None
                 for part in retry_parts:

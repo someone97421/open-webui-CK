@@ -32,7 +32,7 @@ from open_webui.routers.images import (
     upload_image,
 )
 from open_webui.storage.provider import Storage
-from open_webui.utils.gemini_transport import MAX_REQUEST_BYTES
+from open_webui.utils.gemini_transport import MAX_REQUEST_BYTES, is_valid_media_base64
 from open_webui.utils.json_codec import dumps_bytes
 from open_webui.utils.misc import get_audio_content_type
 
@@ -388,7 +388,11 @@ async def inline_gemini_attachments(
         mime = _gemini_media_mime(match[1])
         encoded_length = len(url) - match.end()
         padding = 2 if url.endswith('==') else 1 if url.endswith('=') else 0
-        if mime not in _GEMINI_MEDIA_TYPES or encoded_length % 4 or encoded_length // 4 * 3 - padding > GEMINI_MEDIA_FILE_LIMIT:
+        if (
+            mime not in _GEMINI_MEDIA_TYPES
+            or encoded_length // 4 * 3 - padding > GEMINI_MEDIA_FILE_LIMIT
+            or not is_valid_media_base64(url, match.end())
+        ):
             return None
         prefix = f'data:{mime};base64,'
         if charge:
