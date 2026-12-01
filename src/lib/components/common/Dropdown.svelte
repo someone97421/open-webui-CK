@@ -44,6 +44,7 @@
 	let contentEl: HTMLElement | null = null;
 	let previouslyFocused: HTMLElement | null = null;
 	let shouldFocusContent = false;
+	let anchorPoint: { x: number; y: number } | null = null;
 	let positionFrame: number | undefined;
 	let settleTimers: number[] = [];
 	let resolvedMaxHeight = maxHeight ?? DEFAULT_MAX_HEIGHT;
@@ -96,8 +97,17 @@
 				else openDropdown(true);
 			}
 		}
+		function handleOpenAt(e: Event) {
+			const detail = (e as CustomEvent<{ x?: number; y?: number }>).detail;
+			if (typeof detail?.x === 'number' && typeof detail?.y === 'number') {
+				openAt(detail.x, detail.y);
+			} else {
+				openDropdown(true);
+			}
+		}
 		node.addEventListener('click', handleClick);
 		node.addEventListener('keydown', handleKeydown);
+		node.addEventListener('dropdown:open-at', handleOpenAt);
 		return {
 			update(expanded: boolean) {
 				triggerControl?.setAttribute('aria-expanded', String(expanded));
@@ -105,6 +115,7 @@
 			destroy() {
 				node.removeEventListener('click', handleClick);
 				node.removeEventListener('keydown', handleKeydown);
+				node.removeEventListener('dropdown:open-at', handleOpenAt);
 			}
 		};
 	}
@@ -130,35 +141,67 @@
 		};
 	}
 
+	function getAnchorRect() {
+		if (anchorPoint) {
+			return {
+				left: anchorPoint.x,
+				right: anchorPoint.x,
+				top: anchorPoint.y,
+				bottom: anchorPoint.y
+			};
+		}
+		return (anchorElement ?? triggerEl)!.getBoundingClientRect();
+	}
+
 	function positionContentDefault() {
 		if (!triggerEl || !contentEl) return;
-		const rect = (anchorElement ?? triggerEl).getBoundingClientRect();
+		const rect = getAnchorRect();
+		const effectiveSide = anchorPoint ? 'bottom' : side;
+		const effectiveSideOffset = anchorPoint ? 2 : sideOffset;
 		resolvedMaxHeight = effectiveMaxHeight;
 
 		contentEl.style.position = 'fixed';
 		contentEl.style.zIndex = '9999';
 
 		const contentHeight = naturalContentHeight();
-		const spaceBelow = window.innerHeight - rect.bottom - sideOffset;
-		const spaceAbove = rect.top - sideOffset;
+		const spaceBelow = window.innerHeight - rect.bottom - effectiveSideOffset;
+		const spaceAbove = rect.top - effectiveSideOffset;
 
 		// Auto-flip: prefer the requested side, but flip if not enough space
-		let openAbove = side === 'top';
-		if (side === 'bottom' && spaceBelow < contentHeight && spaceAbove > spaceBelow) {
+		let openAbove = effectiveSide === 'top';
+		if (effectiveSide === 'bottom' && spaceBelow < contentHeight && spaceAbove > spaceBelow) {
 			openAbove = true;
-		} else if (side === 'top' && spaceAbove < contentHeight && spaceBelow > spaceAbove) {
+		} else if (effectiveSide === 'top' && spaceAbove < contentHeight && spaceBelow > spaceAbove) {
 			openAbove = false;
 		}
 
 		if (openAbove) {
-			contentEl.style.bottom = `${window.innerHeight - rect.top + sideOffset}px`;
+			let bottom = window.innerHeight - rect.top + effectiveSideOffset;
+			if (anchorPoint && contentHeight && bottom + contentHeight + 8 > window.innerHeight) {
+				bottom = Math.max(8, window.innerHeight - contentHeight - 8);
+			}
+			contentEl.style.bottom = `${bottom}px`;
 			contentEl.style.top = 'auto';
 		} else {
-			contentEl.style.top = `${rect.bottom + sideOffset}px`;
+			let top = rect.bottom + effectiveSideOffset;
+			if (anchorPoint && contentHeight && top + contentHeight + 8 > window.innerHeight) {
+				top = Math.max(8, window.innerHeight - contentHeight - 8);
+			}
+			contentEl.style.top = `${top}px`;
 			contentEl.style.bottom = 'auto';
 		}
 
-		if (align === 'end') {
+		if (anchorPoint) {
+			const contentWidth = contentEl.offsetWidth || 0;
+			const pad = 8;
+			let left = rect.left;
+			if (left + contentWidth + pad > window.innerWidth) {
+				left = rect.left - contentWidth;
+			}
+			left = Math.max(pad, Math.min(left, window.innerWidth - contentWidth - pad));
+			contentEl.style.left = `${left}px`;
+			contentEl.style.right = 'auto';
+		} else if (align === 'end') {
 			let right = window.innerWidth - rect.right;
 			// Shift if overflowing left edge
 			const contentWidth = contentEl.offsetWidth || 0;
@@ -181,7 +224,9 @@
 
 	function positionContentVisualViewport() {
 		if (!triggerEl || !contentEl) return;
-		const rect = (anchorElement ?? triggerEl).getBoundingClientRect();
+		const rect = getAnchorRect();
+		const effectiveSide = anchorPoint ? 'bottom' : side;
+		const effectiveSideOffset = anchorPoint ? 2 : sideOffset;
 		const viewport = visualViewportRect();
 		const viewportRight = viewport.left + viewport.width;
 		const viewportBottom = viewport.top + viewport.height;
@@ -191,14 +236,14 @@
 		contentEl.style.zIndex = '9999';
 
 		const contentHeight = naturalContentHeight();
-		const spaceBelow = viewportBottom - rect.bottom - sideOffset - pad;
-		const spaceAbove = rect.top - viewport.top - sideOffset - pad;
+		const spaceBelow = viewportBottom - rect.bottom - effectiveSideOffset - pad;
+		const spaceAbove = rect.top - viewport.top - effectiveSideOffset - pad;
 
 		// Auto-flip: prefer the requested side, but flip if not enough space
-		let openAbove = side === 'top';
-		if (side === 'bottom' && spaceBelow < contentHeight && spaceAbove > spaceBelow) {
+		let openAbove = effectiveSide === 'top';
+		if (effectiveSide === 'bottom' && spaceBelow < contentHeight && spaceAbove > spaceBelow) {
 			openAbove = true;
-		} else if (side === 'top' && spaceAbove < contentHeight && spaceBelow > spaceAbove) {
+		} else if (effectiveSide === 'top' && spaceAbove < contentHeight && spaceBelow > spaceAbove) {
 			openAbove = false;
 		}
 
@@ -207,10 +252,16 @@
 			? Math.min(contentHeight, availableHeight)
 			: contentHeight;
 		const preferredTop = openAbove
-			? rect.top - constrainedHeight - sideOffset
-			: rect.bottom + sideOffset;
+			? rect.top - constrainedHeight - effectiveSideOffset
+			: rect.bottom + effectiveSideOffset;
 		const contentWidth = Math.max(contentEl.scrollWidth || 0, contentEl.offsetWidth || 0);
-		const preferredLeft = align === 'end' && contentWidth ? rect.right - contentWidth : rect.left;
+		const preferredLeft = anchorPoint
+			? rect.left + contentWidth + pad > viewportRight
+				? rect.left - contentWidth
+				: rect.left
+			: align === 'end' && contentWidth
+				? rect.right - contentWidth
+				: rect.left;
 		const maxLeft = contentWidth ? viewportRight - contentWidth - pad : preferredLeft;
 
 		const top = Math.max(
@@ -291,8 +342,12 @@
 		}
 	}
 
-	function openDropdown(focusContent = false) {
-		if (show) return;
+	function openDropdown(focusContent = false, point: { x: number; y: number } | null = null) {
+		anchorPoint = point;
+		if (show) {
+			positionContent();
+			return;
+		}
 		if (focusContent) {
 			previouslyFocused =
 				document.activeElement instanceof HTMLElement ? document.activeElement : null;
@@ -303,10 +358,12 @@
 	}
 
 	export const openWithFocus = () => openDropdown(true);
+	export const openAt = (x: number, y: number) => openDropdown(true, { x, y });
 
 	function closeDropdown(restoreFocus = !!contentEl?.contains(document.activeElement)) {
 		if (!show) return;
 		show = false;
+		anchorPoint = null;
 		onOpenChange(false);
 		shouldFocusContent = false;
 
@@ -317,12 +374,12 @@
 	}
 
 	function restoreFocusAfterClose() {
+		anchorPoint = null;
 		if (contentEl?.contains(document.activeElement) && previouslyFocused?.isConnected) {
 			previouslyFocused.focus();
 		}
 		previouslyFocused = null;
 	}
-
 	function toggleOpen() {
 		if (show) {
 			closeDropdown();

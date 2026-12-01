@@ -1144,7 +1144,16 @@
 
 		event.preventDefault();
 		closeSidebarItemMenus(trigger);
-		if (trigger.getAttribute('aria-expanded') !== 'true') toggleSidebarItemMenu(trigger);
+		if (event.clientX || event.clientY) {
+			trigger.dispatchEvent(
+				new CustomEvent('dropdown:open-at', {
+					bubbles: true,
+					detail: { x: event.clientX, y: event.clientY }
+				})
+			);
+		} else if (trigger.getAttribute('aria-expanded') !== 'true') {
+			toggleSidebarItemMenu(trigger);
+		}
 	};
 	$: if (!$showSidebar && navElement) closeSidebarItemMenus();
 

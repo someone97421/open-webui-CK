@@ -480,7 +480,11 @@
 			if (event.defaultPrevented || renaming || dragging) return;
 			event.preventDefault();
 			event.stopPropagation();
-			rowMenu.openWithFocus();
+			if (event.clientX || event.clientY) {
+				rowMenu.openAt(event.clientX, event.clientY);
+			} else {
+				rowMenu.openWithFocus();
+			}
 		}}
 		on:dragover={(e) => {
 			if (entry.type !== 'directory') return;

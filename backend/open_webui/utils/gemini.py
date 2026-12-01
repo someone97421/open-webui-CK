@@ -160,7 +160,10 @@ def _replay_parts(parts: list[dict]) -> list[dict]:
         media = part.get('inlineData')
         if isinstance(media, dict) and (not media.get('mimeType') or not media.get('data')):
             del part['inlineData']
-        if part.keys() <= {'thought', 'thoughtSignature', 'videoMetadata', 'partMetadata'}:
+        if (
+            part.keys() <= {'text', 'thought', 'thoughtSignature', 'videoMetadata', 'partMetadata'}
+            and part.get('text', '') == ''
+        ):
             if not part.get('thoughtSignature'):
                 continue
             # 流末尾的独立签名需要显式的 text 才能作为 Part 回放。

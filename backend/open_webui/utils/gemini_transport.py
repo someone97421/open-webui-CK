@@ -137,20 +137,37 @@ def remove_missing_part_data(payload: dict, paths: set[tuple[int, int]]) -> bool
             and part.get('text', '') == ''
         )
 
-    # 中转增删开头的 system 内容时，同一请求中的所有索引使用相同偏移。
-    matches = []
+    def resolve_part(parts: list[dict], part_index: int, strip_thoughts: bool) -> int | None:
+        if not strip_thoughts:
+            return part_index if 0 <= part_index < len(parts) else None
+        kept = [i for i, item in enumerate(parts) if not item.get('thought')]
+        return kept[part_index] if 0 <= part_index < len(kept) else None
+
+    # 中转可能增删开头的 system 内容或剥离 thought 块，同一请求中的所有索引按相同规则映射。
+    matches = set()
     for offset in (0, -1, 1):
-        positions = [(index + offset, part) for index, part in paths]
-        if all(
-            0 <= index < len(contents) and contents[index]['role'] == 'model'
-            and part < len(contents[index]['parts']) and is_placeholder(contents[index]['parts'][part])
-            and any(not is_placeholder(item) for item in contents[index]['parts'])
-            for index, part in positions
-        ):
-            matches.append(positions)
+        for strip_thoughts in (False, True):
+            positions = []
+            valid = True
+            for content_index, part_index in paths:
+                index = content_index + offset
+                if not (0 <= index < len(contents) and contents[index]['role'] == 'model'):
+                    valid = False
+                    break
+                parts = contents[index]['parts']
+                resolved = resolve_part(parts, part_index, strip_thoughts)
+                if resolved is None or not is_placeholder(parts[resolved]):
+                    valid = False
+                    break
+                if not any(not is_placeholder(item) for item in parts):
+                    valid = False
+                    break
+                positions.append((index, resolved))
+            if valid:
+                matches.add(frozenset(positions))
     if len(matches) != 1:
         return False
-    for index, part in sorted(matches[0], reverse=True):
+    for index, part in sorted(next(iter(matches)), reverse=True):
         del contents[index]['parts'][part]
     return True
 
