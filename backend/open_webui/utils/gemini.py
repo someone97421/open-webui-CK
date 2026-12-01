@@ -151,6 +151,24 @@ def _tool_args(arguments) -> dict:
     return arguments
 
 
+def _replay_parts(parts: list[dict]) -> list[dict]:
+    result = []
+    for part in parts:
+        if not isinstance(part, dict):
+            continue
+        part = {key: value for key, value in part.items() if value is not None}
+        media = part.get('inlineData')
+        if isinstance(media, dict) and (not media.get('mimeType') or not media.get('data')):
+            del part['inlineData']
+        if part.keys() <= {'thought', 'thoughtSignature', 'videoMetadata', 'partMetadata'}:
+            if not part.get('thoughtSignature'):
+                continue
+            # 流末尾的独立签名需要显式的 text 才能作为 Part 回放。
+            part['text'] = ''
+        result.append(part)
+    return result
+
+
 def _model_parts(message: dict, model: str, context_tools: dict) -> tuple[list[dict], dict[str, dict]]:
     calls = {call['id']: call for call in message.get('tool_calls') or [] if call['id'] not in context_tools}
     details = message.get('reasoning_details')
@@ -165,10 +183,10 @@ def _model_parts(message: dict, model: str, context_tools: dict) -> tuple[list[d
         if not isinstance(detail, dict) or detail.get('format') != _REASONING_FORMAT or detail.get('model') != model:
             continue
         block = JSONCodec.loads(detail['data'])
-        block_parts = block['parts']
+        block_parts = _replay_parts(block['parts'])
         block_calls = [part['functionCall'] for part in block_parts if 'functionCall' in part]
         if len(block_calls) != len(block['tool_call_ids']):
-            raise ValueError('Gemini 原生 parts 与工具调用 ID 数量不一致')
+            continue
         native_calls.update(zip(block['tool_call_ids'], block_calls))
         native_parts.extend(block_parts)
 
@@ -390,12 +408,10 @@ class _Candidate:
         images = []
         if candidate.get('finishReason') not in (None, '', 'FINISH_REASON_UNSPECIFIED'):
             self.reason = candidate['finishReason']
-        for part in (candidate.get('content') or {}).get('parts', []):
-            if not isinstance(part, dict):
-                continue
+        for part in _replay_parts((candidate.get('content') or {}).get('parts') or []):
             self._append_part(part)
-            if part.get('thought'):
-                if isinstance(part.get('text'), str) and part['text']:
+            if 'text' in part and part.get('thought'):
+                if isinstance(part['text'], str) and part['text']:
                     thoughts.append(part['text'])
             elif 'text' in part:
                 if isinstance(part.get('text'), str) and part['text']:
@@ -409,7 +425,7 @@ class _Candidate:
                     'type': 'function',
                     'function': {'name': call['name'], 'arguments': JSONCodec.dumps(call.get('args') or {})},
                 })
-            elif isinstance(part.get('inlineData'), dict):
+            elif not part.get('thought') and isinstance(part.get('inlineData'), dict):
                 media = part['inlineData']
                 mime = media.get('mimeType')
                 data = media.get('data')
