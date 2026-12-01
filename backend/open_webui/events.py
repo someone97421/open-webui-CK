@@ -703,14 +703,6 @@ class EventDefinitions(BaseModel):
     VIDEO_GENERATED: EventDefinition = EventDefinition(
         name='video.generated', description='A video was generated.', message='Video generated'
     )
-    AUDIO_SPEECH_REQUESTED: EventDefinition = EventDefinition(
-        name='audio.speech_requested', description='Speech generation was requested.', message='Speech requested'
-    )
-    AUDIO_TRANSCRIPTION_REQUESTED: EventDefinition = EventDefinition(
-        name='audio.transcription_requested',
-        description='Audio transcription was requested.',
-        message='Transcription requested',
-    )
     TERMINAL_SESSION_OPENED: EventDefinition = EventDefinition(
         name='terminal.session.opened', description='A terminal session was opened.', message='Terminal Session opened'
     )

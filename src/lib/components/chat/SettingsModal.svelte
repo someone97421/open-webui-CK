@@ -25,7 +25,6 @@
 	import Interface from './Settings/Interface.svelte';
 	import Notifications from './Settings/Notifications.svelte';
 	import Shortcuts from './Settings/Shortcuts.svelte';
-	import Audio from './Settings/Audio.svelte';
 	import DataControls from './Settings/DataControls.svelte';
 	import Usage from './Settings/Usage.svelte';
 	import ArchivedChats from './Settings/ArchivedChats.svelte';
@@ -35,7 +34,6 @@
 	import DatabaseSettings from '../icons/DatabaseSettings.svelte';
 	import SettingsAlt from '../icons/SettingsAlt.svelte';
 	import UserCircle from '../icons/UserCircle.svelte';
-	import SoundHigh from '../icons/SoundHigh.svelte';
 	import InfoCircle from '../icons/InfoCircle.svelte';
 	import Face from '../icons/Face.svelte';
 	import AppNotification from '../icons/AppNotification.svelte';
@@ -57,7 +55,6 @@
 	import AdminCodeExecution from '$lib/components/admin/Settings/CodeExecution.svelte';
 	import AdminPipelines from '$lib/components/admin/Settings/Pipelines.svelte';
 	import AdminInterface from '$lib/components/admin/Settings/Interface.svelte';
-	import AdminAudio from '$lib/components/admin/Settings/Audio.svelte';
 	import AdminImages from '$lib/components/admin/Settings/Images.svelte';
 	import AdminDatabase from '$lib/components/admin/Settings/Database.svelte';
 
@@ -110,6 +107,7 @@
 			loadPersonalUiSettings();
 		} else if (typeof show === 'string') {
 			selectedTab = show;
+			tabState = null;
 			show = true;
 			lastShow = true;
 			modalShow = true;
@@ -149,7 +147,6 @@
 		connections: $i18n.t('Services'),
 		tools: $i18n.t('Services'),
 		personalization: $i18n.t('Preferences'),
-		audio: $i18n.t('Preferences'),
 		data_controls: $i18n.t('Data'),
 		usage: $i18n.t('Data'),
 		archived_chats: $i18n.t('Data'),
@@ -166,7 +163,6 @@
 		'admin:subagents': $i18n.t('AI'),
 		'admin:integrations': $i18n.t('Tools'),
 		'admin:documents': $i18n.t('Tools'),
-		'admin:audio': $i18n.t('Tools'),
 		'admin:images': $i18n.t('Tools'),
 		'admin:web': $i18n.t('Tools'),
 		'admin:code-execution': $i18n.t('Tools'),
@@ -223,12 +219,6 @@
 			titleKey: 'settings.personal.personalization.title',
 			title: $i18n.t('settings.personal.personalization.title'),
 			searchPrefixes: ['settings.personal.personalization.']
-		},
-		{
-			id: 'audio',
-			titleKey: 'settings.personal.audio.title',
-			title: $i18n.t('settings.personal.audio.title'),
-			searchPrefixes: ['settings.personal.audio.']
 		},
 		{
 			id: 'data_controls',
@@ -318,12 +308,6 @@
 			searchPrefixes: ['settings.admin.web.']
 		},
 		{
-			id: 'admin:audio',
-			titleKey: 'settings.admin.audio.title',
-			title: $i18n.t('settings.admin.audio.title'),
-			searchPrefixes: ['settings.admin.audio.']
-		},
-		{
 			id: 'admin:images',
 			titleKey: 'Images & Videos',
 			title: $i18n.t('Images & Videos'),
@@ -354,7 +338,6 @@
 			searchPrefixes: ['settings.admin.db.']
 		}
 	];
-	let availableSettings: SettingsTab[] = [];
 	let filteredSettings: string[] = [];
 	let filteredPersonalSettings: string[] = [];
 	let filteredAdminSettings: string[] = [];
@@ -372,19 +355,10 @@
 		});
 	}
 
-	const getAvailableSettings = (personalTabs: SettingsTab[], administratorTabs: SettingsTab[]) => {
-		const personalSettings = personalTabs.filter((tab) => {
+	$: availableSettings = (() => {
+		const personalSettings = allSettings.filter((tab) => {
 			if (tab.id === 'interface') {
 				return $user?.role === 'admin' || ($user?.permissions?.settings?.interface ?? true);
-			}
-
-			if (tab.id === 'audio') {
-				return (
-					$user?.role === 'admin' ||
-					($user?.permissions?.chat?.stt ?? true) ||
-					($user?.permissions?.chat?.tts ?? true) ||
-					($user?.permissions?.chat?.call ?? true)
-				);
 			}
 
 			if (tab.id === 'usage') {
@@ -402,11 +376,11 @@
 		});
 
 		return (
-			$user?.role === 'admin' ? [...personalSettings, ...administratorTabs] : personalSettings
+			$user?.role === 'admin' ? [...personalSettings, ...adminSettings] : personalSettings
 		).filter(
 			(tab) => tab.id !== 'admin:analytics' || ($config?.features?.enable_admin_analytics ?? true)
 		);
-	};
+	})();
 
 	$: searchIndex = buildSettingsSearchIndex(availableSettings, english, $i18n, {
 		user: $user,
@@ -596,25 +570,13 @@
 		tabElement?.scrollIntoView({ behavior: 'smooth', block: 'nearest', inline: 'start' });
 	};
 
-	$: if ($user?.role !== 'admin' && isAdminTab(selectedTab)) {
+	$: if ($user && $config && !availableSettings.some((tab) => tab.id === selectedTab)) {
 		selectedTab = 'general';
-	}
-
-	$: if (
-		$config &&
-		$user &&
-		availableSettings.length &&
-		!availableSettings.some((tab) => tab.id === selectedTab)
-	) {
-		selectedTab = 'general';
+		tabState = null;
 	}
 
 	$: if (modalShow && selectedTab) {
 		scrollToSelectedTab();
-	}
-
-	$: if ($config && $user) {
-		availableSettings = getAvailableSettings(allSettings, adminSettings);
 	}
 </script>
 
@@ -805,19 +767,6 @@
 								<Face className="size-3.5" strokeWidth="2" />
 								<span>{$i18n.t('settings.personal.personalization.title')}</span>
 							</button>
-						{:else if tabId === 'audio'}
-							<button
-								role="tab"
-								aria-controls="tab-audio"
-								aria-selected={selectedTab === 'audio'}
-								class={tabButtonClass(selectedTab === 'audio')}
-								on:click={() => {
-									selectTab('audio');
-								}}
-							>
-								<SoundHigh className="size-3.5" strokeWidth="2" />
-								<span>{$i18n.t('settings.personal.audio.title')}</span>
-							</button>
 						{:else if tabId === 'data_controls'}
 							<button
 								role="tab"
@@ -987,13 +936,6 @@
 						toast.success($i18n.t('Settings saved successfully!'));
 					}}
 				/>
-			{:else if selectedTab === 'audio'}
-				<Audio
-					{saveSettings}
-					on:save={() => {
-						toast.success($i18n.t('Settings saved successfully!'));
-					}}
-				/>
 			{:else if selectedTab === 'data_controls'}
 				<DataControls {saveSettings} />
 			{:else if selectedTab === 'usage'}
@@ -1040,12 +982,6 @@
 				/>
 			{:else if selectedTab === 'admin:interface'}
 				<AdminInterface
-					saveHandler={() => {
-						toast.success($i18n.t('Settings saved successfully!'));
-					}}
-				/>
-			{:else if selectedTab === 'admin:audio'}
-				<AdminAudio
 					saveHandler={() => {
 						toast.success($i18n.t('Settings saved successfully!'));
 					}}

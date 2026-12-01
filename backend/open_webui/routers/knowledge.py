@@ -54,6 +54,7 @@ from open_webui.utils.access_control import filter_allowed_access_grants, has_pe
 from open_webui.utils.access_control.files import has_access_to_file
 from open_webui.utils.auth import get_admin_user, get_verified_user, get_verified_user_by_id
 from open_webui.utils.json_codec import JSONCodec
+from open_webui.utils.misc import get_audio_content_type
 from pydantic import BaseModel, Field
 from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -421,6 +422,10 @@ async def reindex_knowledge_files(
                     file.filename,
                 )
 
+                content_type = (file.meta or {}).get('content_type')
+                if get_audio_content_type(content_type, file.filename):
+                    continue
+
                 try:
                     if file.id not in extracted_file_ids:
                         extracted_file_ids.add(file.id)
@@ -429,7 +434,7 @@ async def reindex_knowledge_files(
                             await ASYNC_VECTOR_DB_CLIENT.delete_collection(collection_name=file_collection)
 
                         # PDF page numbers only come from extraction; media keeps its stored content.
-                        if file.path and not await is_media_content_type(file.meta.get('content_type')):
+                        if file.path and not is_media_content_type(content_type, file.filename):
                             try:
                                 await index_file(request, ProcessFileForm(file_id=file.id), user, db)
                             except Exception as e:
@@ -1544,7 +1549,7 @@ async def add_file_to_knowledge_by_id(
             status_code=status.HTTP_400_BAD_REQUEST,
             detail=ERROR_MESSAGES.NOT_FOUND,
         )
-    if not file.data:
+    if not file.data and not get_audio_content_type((file.meta or {}).get('content_type'), file.filename):
         raise HTTPException(
             status_code=status.HTTP_400_BAD_REQUEST,
             detail=ERROR_MESSAGES.FILE_NOT_PROCESSED,
@@ -1659,10 +1664,9 @@ async def update_file_from_knowledge_by_id(
             detail=ERROR_MESSAGES.NOT_FOUND,
         )
 
-    # Remove content from the vector database
-    await ASYNC_VECTOR_DB_CLIENT.delete(collection_name=knowledge.id, filter={'file_id': form_data.file_id})
+    if not get_audio_content_type((file.meta or {}).get('content_type'), file.filename):
+        await ASYNC_VECTOR_DB_CLIENT.delete(collection_name=knowledge.id, filter={'file_id': form_data.file_id})
 
-    # Add content to the vector database
     try:
         await process_file(
             request,

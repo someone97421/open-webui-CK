@@ -30,7 +30,6 @@
 	let pendingPageTab: { href: string; label: string; inSplit?: boolean } | null = null;
 	import {
 		config,
-		socket,
 		embed,
 		temporaryChat,
 		machines,
@@ -40,7 +39,6 @@
 		chatTabRequest,
 		showSidebar,
 		mobile,
-		voiceCall,
 		showEmbeds,
 		settings,
 		showFileNav,
@@ -51,7 +49,6 @@
 	} from '$lib/stores';
 
 	import { commentsRequest, resourceQuery } from '$lib/apis/comments';
-	import { getBackendConfig } from '$lib/apis';
 	import CommentsPanel, {
 		type CommentsRequest
 	} from '$lib/components/comments/CommentsPanel.svelte';
@@ -107,11 +104,9 @@
 	import MachinePicker, { type MachineOption } from './Tabs/MachinePicker.svelte';
 	import { machineIdOf, selectMachine } from '$lib/utils/machines';
 	import { terminalIconName } from '$lib/utils/terminal';
-	import VoiceNote from './Tabs/VoiceNote.svelte';
 	import Browser from './Tabs/Browser.svelte';
 	import Desktop from './Tabs/Desktop.svelte';
 	import XTerminal from './XTerminal.svelte';
-	import CallPanel from './MessageInput/CallPanel.svelte';
 	import Drawer from '../common/Drawer.svelte';
 	import MobileSwipePanel from '../common/MobileSwipePanel.svelte';
 	import GitBar from './Tabs/GitBar.svelte';
@@ -145,17 +140,11 @@
 	export let chatUser = null;
 	export let mainArtifacts: Readable<{ type: string; content: string }[]> = readable([]);
 
-	export let bridge: import('$lib/utils/realtime').RealtimeCall | undefined = undefined;
-	export let callMode = 'current';
-	export let eventTarget = new EventTarget();
-	export let submitPrompt: Function = () => {};
 	export let onAskFile:
 		| ((instruction: string, file: import('$lib/apis/machines').FilesystemFile) => Promise<void>)
 		| null = null;
 	export let onDraftPrompt: ((text: string) => void) | null = null;
-	export let stopResponse: Function = () => {};
 	export let showMessage: Function = () => {};
-	export let files: any[] = [];
 	export let modelId: string | null = null;
 	export let systemPrompt = '';
 	export let canOpenChatTab = false;
@@ -424,7 +413,8 @@
 			if (viewState !== loading) return;
 			// The chat restores its machine and directory together; layouts must not override them.
 			entry.state.selectedMachineId = $selectedMachineId;
-			let panels = setMainChatTab(entry.state.panels, true, mainTabTitle);
+			// Remove the retired call tab from layouts saved with it open.
+			let panels = setMainChatTab(removeTab(entry.state.panels, 'voice'), true, mainTabTitle);
 			const mainGroup = panels.groups.find((group) => group.tabIds.includes(mainChatTabId));
 			const activeIds = [panels.activeId, mainGroup?.activeId];
 			// Opening a chat shows that chat, not the page or other chat it was left on. A folder opens
@@ -582,59 +572,6 @@
 	let closingTabIds = new Set<string>();
 	let selectedConnection: MachineTarget | null = null;
 	let showQuickOpen = false;
-	let voiceNote: VoiceNote;
-	let voiceNoteDestination: {
-		target: MachineTarget;
-		chatId: string | null;
-		directory?: string;
-	} | null = null;
-	$: voiceNoteEnabled = $config?.audio?.voice_note?.enabled === true;
-	$: canVoiceNote = voiceNoteEnabled && supportsMachineFiles && !!$user;
-	$: canTranscribeVoiceNote = $user?.role === 'admin' || ($user?.permissions?.chat?.stt ?? true);
-	const openVoiceNote = () => {
-		if (!voiceNoteEnabled) return;
-		if (voiceNoteDestination) {
-			voiceNote?.finishRecording();
-			return;
-		}
-		if (!selectedConnection) return askForMachine(openVoiceNote);
-		if (!canVoiceNote || !$user) return;
-		voiceNoteDestination = {
-			target: selectedConnection,
-			chatId: panelChatId,
-			directory: getCurrentDirectory(selectedConnection.selector)
-		};
-	};
-
-	onMount(() => {
-		const socketInstance = $socket;
-		let refreshVersion = 0;
-		const updateVoiceNoteConfig = ({ enabled }: { enabled: boolean }) => {
-			++refreshVersion;
-			config.update((value) => value?.audio ? {
-				...value,
-				audio: { ...value.audio, voice_note: { enabled: enabled === true } }
-			} : value);
-		};
-		const refreshVoiceNoteConfig = async () => {
-			const version = ++refreshVersion;
-			try {
-				const value = await getBackendConfig(localStorage.token);
-				if (!disposed && version === refreshVersion)
-					updateVoiceNoteConfig({ enabled: value?.audio?.voice_note?.enabled === true });
-			} catch (error) {
-				console.error('Unable to refresh voice note settings', error);
-			}
-		};
-		socketInstance?.on('audio:voice-note:updated', updateVoiceNoteConfig);
-		socketInstance?.on('connect', refreshVoiceNoteConfig);
-		void refreshVoiceNoteConfig();
-		return () => {
-			++refreshVersion;
-			socketInstance?.off('audio:voice-note:updated', updateVoiceNoteConfig);
-			socketInstance?.off('connect', refreshVoiceNoteConfig);
-		};
-	});
 	$: if (!supportsMachineFiles) showQuickOpen = false;
 	let supportsMachine = false;
 	let supportsDesktop = false;
@@ -692,7 +629,6 @@
 			desktop: 'monitor',
 			artifacts: 'code',
 			preview: 'browser',
-			voice: 'microphone',
 			comments: 'chat-bubble',
 			overview: 'grid'
 		})[kind];
@@ -1004,7 +940,7 @@
 		openArtifacts(code);
 	}
 	export const openFeatureTab = (
-		kind: 'artifacts' | 'preview' | 'voice' | 'comments' | 'chat',
+		kind: 'artifacts' | 'preview' | 'comments' | 'chat',
 		inSplit = false,
 		text?: string,
 		files?: any[]
@@ -1363,10 +1299,6 @@
 				selectTab(id);
 				if (!(await fileViews[id].requestClose())) return;
 			}
-			if (tab.kind === 'voice') {
-				bridge?.end();
-				voiceCall.set(false);
-			}
 			if (tab.kind === 'preview') showEmbeds.set(false);
 			chatView.drafts.delete(id);
 			const previousPanels = chatView.state.panels;
@@ -1638,12 +1570,11 @@
 		},
 		{ kind: 'artifacts', label: $i18n.t('Artifacts'), available: showArtifactsTab },
 		{ kind: 'preview', label: $i18n.t('Preview'), available: showPreviewTab },
-		{ kind: 'voice', label: $i18n.t('Voice'), available: !!bridge && $voiceCall },
 		{ kind: 'comments', label: $i18n.t('Comments'), available: showCommentsTab }
 	];
 
 	$: newTabViews = availableViews.filter(
-		(view) => view.kind !== 'files' && view.kind !== 'voice' && view.available
+		(view) => view.kind !== 'files' && view.available
 	);
 	$: canOpenNewTab =
 		showFilesTab ||
@@ -1657,7 +1588,7 @@
 			const view = availableViews.find((view) => view.available);
 			if (!view) return;
 			if (view.kind === 'files') openFiles();
-			else openFeatureTab(view.kind as 'artifacts' | 'preview' | 'voice' | 'comments' | 'chat');
+			else openFeatureTab(view.kind as 'artifacts' | 'preview' | 'comments' | 'chat');
 		}
 		tabs = setSplitTabs(tabs, true);
 	};
@@ -1681,9 +1612,6 @@
 		const shortcut = matchKeybinding(event);
 		let action: (() => void) | undefined;
 		switch (shortcut) {
-			case Shortcut.VOICE_NOTE:
-				if (voiceNoteEnabled && (voiceNoteDestination || canVoiceNote || canSelectMachine)) action = openVoiceNote;
-				break;
 			case Shortcut.QUICK_OPEN:
 				if (supportsMachineFiles && selectedConnection)
 					action = () => {
@@ -1828,7 +1756,7 @@
 				.filter((view) => view.available && view.kind !== 'chat')
 				.map((view) => () => {
 					if (view.kind === 'files') openFiles();
-					else openFeatureTab(view.kind as 'artifacts' | 'preview' | 'voice' | 'comments' | 'chat');
+					else openFeatureTab(view.kind as 'artifacts' | 'preview' | 'comments' | 'chat');
 				}),
 			...(supportsMachineFiles ? [openNewFileTab] : []),
 			...(supportsMachine ? [openNewTerminalTab] : []),
@@ -1864,10 +1792,6 @@
 		openPreview();
 		showEmbeds.set(false);
 	}
-	$: if (viewReady && $voiceCall) openFeatureTab('voice');
-	$: if (viewReady && !$voiceCall && tabs.tabs.some((tab) => tab.kind === 'voice'))
-		closeTab('voice');
-	$: if (viewReady && $showTabs === 'voice') openFeatureTab('voice');
 	$: if (viewReady && $showFileNav) {
 		const request = $showFileNav;
 		showFileNav.set(null);
@@ -2082,19 +2006,6 @@
 	</div>
 {/if}
 
-{#if voiceNoteDestination}
-	{@const target = voiceNoteDestination}
-	<VoiceNote
-		bind:this={voiceNote}
-		{...target}
-		canTranscribe={canTranscribeVoiceNote}
-		onclose={() => {
-			voiceNoteDestination = null;
-		}}
-		onsaved={(path) => openFile(path, target.target.selector)}
-	/>
-{/if}
-
 {#if showQuickOpen && supportsMachineFiles && selectedConnection}
 	{#key JSON.stringify( [selectedConnection.baseUrl, selectedConnection.context.modelId, panelChatId] )}
 		<QuickOpen
@@ -2266,18 +2177,6 @@
 							if (label && tabs.tabs.find((item) => item.id === tab.id)?.label !== label)
 								updateViewTab(chatView, tab.id, { label });
 						}}
-					/>
-				{:else if tab.kind === 'voice' && bridge}
-					<CallPanel
-						{bridge}
-						bind:callMode
-						bind:files
-						{submitPrompt}
-						{stopResponse}
-						{modelId}
-						chatId={chatId ?? ''}
-						{eventTarget}
-						on:close={() => closeTab(tab.id)}
 					/>
 				{:else if tab.kind === 'preview'}
 					{#if tab.embed?.file?.knowledgeId}
@@ -2717,9 +2616,7 @@
 								]
 									.filter(Boolean)
 									.join(' · ')}
-								aria-label={tab.kind === 'voice'
-									? $i18n.t('End call')
-									: `${$i18n.t('Close')} ${tabLabel(tab)}`}
+								aria-label={`${$i18n.t('Close')} ${tabLabel(tab)}`}
 								on:click|stopPropagation={() => closeTab(tab.id)}
 								><Icon name="xmark" size={12} /></button
 							>{/if}
@@ -2752,13 +2649,6 @@
 										>{$i18n.t('New Terminal')}</span
 									><HotkeyHint name="newTerminal" className="ms-auto" /></button
 								>{/if}
-							{#if voiceNoteEnabled && (canVoiceNote || canSelectMachine)}
-								<button on:click={openVoiceNote}>
-									<Icon name="microphone" size={14} />
-									<span class="flex-1 text-start">{$i18n.t('Voice Note')}</span>
-									<HotkeyHint name="voiceNote" className="ms-auto" />
-								</button>
-							{/if}
 							{#if supportsBrowser || canSelectMachine}<button on:click={() => openBrowser()}
 									><Icon name="browser" size={14} /><span class="flex-1 text-start"
 										>{$i18n.t('Browser')}</span
@@ -2773,7 +2663,7 @@
 								<button
 									on:click={() =>
 										openFeatureTab(
-											view.kind as 'artifacts' | 'preview' | 'voice' | 'comments' | 'chat'
+											view.kind as 'artifacts' | 'preview' | 'comments' | 'chat'
 										)}
 								>
 									{#if view.kind === 'comments'}

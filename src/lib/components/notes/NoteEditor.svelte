@@ -88,15 +88,12 @@
 	import RichTextInput from '../common/RichTextInput.svelte';
 	import { fileUploadsKey } from '../common/RichTextInput/FileAttachment';
 	import Spinner from '../common/Spinner.svelte';
-	import Mic from '../icons/Mic.svelte';
-	import VoiceRecording from '../chat/MessageInput/VoiceRecording.svelte';
 	import DeleteConfirmDialog from '$lib/components/common/ConfirmDialog.svelte';
 
 	import AccessButton from '../common/AccessButton.svelte';
 	import ChatParticipants from '../common/ChatParticipants.svelte';
 
 	import FilesOverlay from '../chat/MessageInput/FilesOverlay.svelte';
-	import RecordMenu from './RecordMenu.svelte';
 	import NoteMenu from './Notes/NoteMenu.svelte';
 	import EllipsisHorizontal from '../icons/EllipsisHorizontal.svelte';
 	import Sparkles from '../icons/Sparkles.svelte';
@@ -349,9 +346,6 @@
 	let versionIdx = null;
 	let selectedModelId = null;
 
-	let recording = false;
-	$: if (!($config?.audio?.stt?.enabled ?? true)) recording = false;
-	let displayMediaRecord = false;
 
 	let showNoteChat = false;
 	$: commentsEnabled = !!($config?.features?.enable_comments && $user && note?.id);
@@ -806,13 +800,7 @@ ${content}
 			return await uploadImagePromise;
 		} else {
 			if (!file.size) throw new Error($i18n.t('You cannot upload an empty file.'));
-			const metadata =
-				(file.type.startsWith('audio/') || file.type.startsWith('video/')) &&
-				$settings?.audio?.stt?.language
-					? { language: $settings.audio.stt.language }
-					: null;
-			// Save the attachment as soon as it is uploaded; transcription runs on the server.
-			const uploaded = await uploadFile(localStorage.token, file, metadata, null, false);
+			const uploaded = await uploadFile(localStorage.token, file, null, null, false);
 			if (!uploaded?.id) return null;
 			if (uploaded.error) toast.warning(uploaded.error);
 			return { type: 'file', id: uploaded.id, name: file.name, size: file.size };
@@ -1312,66 +1300,6 @@ ${content}
 									resource={{ resource_type: 'note', resource_id: note.id }}
 								/>
 
-								{#if note?.write_access && ($config?.audio?.stt?.enabled ?? true)}
-									<RecordMenu
-										onRecord={async () => {
-											displayMediaRecord = false;
-
-											try {
-												let stream = await navigator.mediaDevices
-													.getUserMedia({ audio: true })
-													.catch(function (err) {
-														toast.error(
-															$i18n.t(`Permission denied when accessing microphone: {{error}}`, {
-																error: err
-															})
-														);
-														return null;
-													});
-
-												if (stream) {
-													recording = true;
-													const tracks = stream.getTracks();
-													tracks.forEach((track) => track.stop());
-												}
-												stream = null;
-											} catch {
-												toast.error($i18n.t('Permission denied when accessing microphone'));
-											}
-										}}
-										onCaptureAudio={async () => {
-											displayMediaRecord = true;
-
-											recording = true;
-										}}
-										onUpload={async () => {
-											const input = document.createElement('input');
-											input.type = 'file';
-											input.accept = 'audio/*';
-											input.multiple = false;
-											input.click();
-
-											input.onchange = async (e) => {
-												const files = e.target.files;
-
-												if (files && files.length > 0) {
-													await inputFileHandler(files[0]);
-												}
-											};
-										}}
-									>
-										<Tooltip content={$i18n.t('Record')} placement="top">
-											<button
-												type="button"
-												class="p-1 bg-transparent hover:bg-white/5 transition rounded-lg"
-												aria-label={$i18n.t('Record')}
-											>
-												<Mic className="size-4" />
-											</button>
-										</Tooltip>
-									</RecordMenu>
-								{/if}
-
 								<NoteMenu
 									bind:autoFormat
 									showAutoFormat={note?.write_access ?? false}
@@ -1689,32 +1617,6 @@ ${content}
 				</div>
 			{/if}
 		</div>
-		{#if recording}
-			<div class="absolute z-50 bottom-0 right-0 p-3.5 flex select-none">
-				<div class="flex-1 w-full">
-					<VoiceRecording
-						bind:recording
-						className="p-1 w-full max-w-full"
-						transcribe={false}
-						displayMedia={displayMediaRecord}
-						echoCancellation={false}
-						noiseSuppression={false}
-						onCancel={() => {
-							recording = false;
-							displayMediaRecord = false;
-						}}
-						onConfirm={(data) => {
-							if (data?.file) {
-								inputFileHandler(data?.file);
-							}
-
-							recording = false;
-							displayMediaRecord = false;
-						}}
-					/>
-				</div>
-			</div>
-		{/if}
 	</div>
 	<NotePanel bind:show={showNoteChat} ariaLabel={$i18n.t('Chat')} onClose={closeNotePanel}>
 		<div class="flex items-center justify-between px-2 pt-2 pb-1 shrink-0">

@@ -55,7 +55,6 @@
 	import InputMenu from './MessageInput/InputMenu.svelte';
 	import Tooltip from '../common/Tooltip.svelte';
 	import RichTextInput from '../common/RichTextInput.svelte';
-	import VoiceRecording from '../chat/MessageInput/VoiceRecording.svelte';
 	import FileItem from '../common/FileItem.svelte';
 	import Image from '../common/Image.svelte';
 	import FilesOverlay from '../chat/MessageInput/FilesOverlay.svelte';
@@ -63,7 +62,6 @@
 	import MentionList from './MessageInput/MentionList.svelte';
 	import Skeleton from '../chat/Messages/Skeleton.svelte';
 	import XMark from '../icons/XMark.svelte';
-	import Mic from '../icons/Mic.svelte';
 	import PlusAlt from '../icons/PlusAlt.svelte';
 
 	export let placeholder: string | undefined = undefined;
@@ -100,8 +98,6 @@
 	let draggedOver = false;
 	let shiftKey = false;
 
-	let recording = false;
-	$: if (!($config?.audio?.stt?.enabled ?? true)) recording = false;
 	let content = '';
 	let inputEditor: Editor | null = null;
 	let files: any[] = [];
@@ -511,20 +507,12 @@
 		try {
 			if (prepareImage) file = await prepareImageFileHandler(file);
 			if (get(user)?.id !== senderId) return;
-			// During the file upload, file content is automatically extracted.
-			// If the file is an audio file, provide the language for STT.
-			let metadata = {
-				channel_id: targetChannelId,
-				// If the file is an audio file, provide the language for STT.
-				...((file.type.startsWith('audio/') || file.type.startsWith('video/')) &&
-				$settings?.audio?.stt?.language
-					? {
-							language: $settings?.audio?.stt?.language
-						}
-					: {})
-			};
-
-			const uploadedFile = await uploadFile(localStorage.token, file, metadata, process);
+			const uploadedFile = await uploadFile(
+				localStorage.token,
+				file,
+				{ channel_id: targetChannelId },
+				process
+			);
 
 			if (uploadedFile) {
 				console.info('File upload completed:', {
@@ -965,33 +953,6 @@
 			<div
 				class="{disabled ? 'opacity-50 pointer-events-none cursor-not-allowed' : ''} relative z-20"
 			>
-				{#if recording && ($config?.audio?.stt?.enabled ?? true)}
-					<VoiceRecording
-						bind:recording
-						onCancel={async () => {
-							recording = false;
-
-							await tick();
-
-							if (chatInputElement) {
-								chatInputElement.focus();
-							}
-						}}
-						onConfirm={async (data) => {
-							const { text, filename } = data;
-							recording = false;
-
-							await tick();
-							insertTextAtCursor(text);
-
-							await tick();
-
-							if (chatInputElement) {
-								chatInputElement.focus();
-							}
-						}}
-					/>
-				{:else}
 					<form
 						class="w-full flex flex-col gap-1.5"
 						on:submit|preventDefault={() => {
@@ -1268,45 +1229,6 @@
 								</div>
 
 								<div class="mr-1 flex items-center gap-1 shrink-0">
-									{#if content === '' && ($config?.audio?.stt?.enabled ?? true)}
-										<Tooltip content={$i18n.t('Record voice')}>
-											<button
-												id="voice-input-button"
-												class=" text-base-600 dark:text-base-300 hover:text-base-700 dark:hover:text-base-200 transition rounded-full p-1.5 self-center mr-0.5"
-												type="button"
-												on:click={async () => {
-													try {
-														let stream = await navigator.mediaDevices
-															.getUserMedia({ audio: true })
-															.catch(function (err) {
-																toast.error(
-																	$i18n.t(
-																		`Permission denied when accessing microphone: {{error}}`,
-																		{
-																			error: err
-																		}
-																	)
-																);
-																return null;
-															});
-
-														if (stream) {
-															recording = true;
-															const tracks = stream.getTracks();
-															tracks.forEach((track) => track.stop());
-														}
-														stream = null;
-													} catch {
-														toast.error($i18n.t('Permission denied when accessing microphone'));
-													}
-												}}
-												aria-label={$i18n.t('Voice Input')}
-											>
-												<Mic className="size-[1.125rem]" />
-											</button>
-										</Tooltip>
-									{/if}
-
 									<div class=" flex items-center">
 										{#if inputLoading && onStop}
 											<div class=" flex items-center">
@@ -1366,7 +1288,6 @@
 							</div>
 						</MessageComposerShell>
 					</form>
-				{/if}
 			</div>
 		</div>
 	</div>

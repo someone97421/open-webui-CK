@@ -55,7 +55,7 @@ from open_webui.utils.access_control.files import get_owner_accessible_folder_fi
 from open_webui.utils.access_control.folders import has_folder_access
 from open_webui.utils.access_control.notes import has_note_access
 from open_webui.utils.headers import get_json_bearer_headers, include_user_info_headers
-from open_webui.utils.misc import get_content_from_message, get_message_list, strict_match_mime_type
+from open_webui.utils.misc import get_audio_content_type, get_content_from_message, get_message_list
 
 log = logging.getLogger(__name__)
 
@@ -80,10 +80,10 @@ def is_youtube_url(url: str) -> bool:
     return re.match(youtube_regex, url) is not None
 
 
-async def is_media_content_type(content_type: str | None) -> bool:
-    content_type = content_type or ''
-    stt_supported = await Config.get('audio.stt.supported_content_types', [])
-    return content_type.startswith(('image/', 'video/')) or bool(strict_match_mime_type(stt_supported, content_type))
+def is_media_content_type(content_type: str | None, filename: str) -> bool:
+    return (content_type or '').lower().startswith(('image/', 'video/')) or bool(
+        get_audio_content_type(content_type, filename)
+    )
 
 
 def get_loader(request, url: str, config: dict):

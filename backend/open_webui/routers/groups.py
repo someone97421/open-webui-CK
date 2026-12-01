@@ -24,6 +24,7 @@ from open_webui.models.groups import (
     Groups,
     GroupUpdateForm,
     UserIdsForm,
+    strip_legacy_voice_permissions,
 )
 from open_webui.models.knowledge import Knowledges
 from open_webui.models.models import Models
@@ -434,9 +435,9 @@ async def preview_group_access(
             'items': [{'id': t.id, 'name': t.name} for t in all_tools if t.id in accessible_tool_ids],
             'total': len(all_tools),
         },
-        'permissions': group.permissions or {},
-        'inherited_permissions': inherited_permissions,
-        'effective_permissions': effective_permissions,
+        'permissions': strip_legacy_voice_permissions(group.permissions or {}),
+        'inherited_permissions': strip_legacy_voice_permissions(inherited_permissions),
+        'effective_permissions': strip_legacy_voice_permissions(effective_permissions),
     }
 
 

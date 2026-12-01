@@ -5,6 +5,7 @@ import difflib
 import hashlib
 import ipaddress
 import logging
+import mimetypes
 import re
 import threading
 import time
@@ -1419,11 +1420,9 @@ def strict_match_mime_type(supported: list[str] | str, header: str) -> str | Non
         if isinstance(supported, str):
             supported = supported.split(',')
 
-        supported = [s for s in supported if s.strip() and '/' in s]
-
-        if len(supported) == 0:
-            # Default to common types if none are specified
-            supported = ['audio/*', 'video/webm']
+        supported = [s.strip() for s in supported if '/' in s]
+        if not supported:
+            return None
 
         match = mimeparse.best_match(supported, header)
         if not match:
@@ -1439,6 +1438,18 @@ def strict_match_mime_type(supported: list[str] | str, header: str) -> str | Non
     except Exception as e:
         log.exception(f'Failed to match mime type {header}: {e}')
         return None
+
+
+def get_audio_content_type(content_type: str | None, filename: str) -> str | None:
+    base_content_type = (content_type or '').split(';', 1)[0].strip().lower()
+    if base_content_type.startswith('audio/'):
+        return base_content_type
+    if base_content_type in {'', 'application/octet-stream', 'application/ogg'}:
+        guessed_type = mimetypes.guess_type(filename)[0]
+        if guessed_type and guessed_type.startswith('audio/'):
+            return guessed_type
+    return None
+
 
 
 def is_raster_image_content_type(content_type: str | None) -> bool:

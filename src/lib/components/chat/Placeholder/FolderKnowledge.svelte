@@ -11,7 +11,6 @@
 		config,
 		embed,
 		selectedFolder,
-		settings,
 		showEmbeds,
 		showTabs,
 		user
@@ -168,13 +167,7 @@
 		uploads = [...uploads, pending];
 
 		try {
-			// Audio and video are transcribed on upload, in the user's speech-to-text language.
-			const language = $settings?.audio?.stt?.language;
-			const metadata =
-				(file.type.startsWith('audio/') || file.type.startsWith('video/')) && language
-					? { language }
-					: null;
-			const uploaded = await uploadFile(localStorage.token, file, metadata);
+			const uploaded = await uploadFile(localStorage.token, file);
 			if (!uploaded) return;
 			if (uploaded.error) toast.warning(uploaded.error);
 

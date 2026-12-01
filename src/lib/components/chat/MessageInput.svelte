@@ -29,7 +29,6 @@
 
 	import { createPicker, getAuthToken } from '$lib/utils/google-drive-picker';
 	import { pickAndDownloadFiles } from '$lib/utils/onedrive-file-picker';
-	import { KokoroWorker } from '$lib/workers/KokoroWorker';
 
 	const dispatch = createEventDispatcher();
 
@@ -38,7 +37,6 @@
 		mobile,
 		settings,
 		config,
-		voiceCall,
 		tools,
 		skills,
 		machines,
@@ -47,7 +45,6 @@
 		showTabs,
 		showSettings,
 		showFileNavDir,
-		TTSWorker,
 		chatTabRequest,
 		visibleControls,
 		imageModels,
@@ -92,7 +89,6 @@
 	import { getSuggestionRenderer } from '../common/RichTextInput/suggestions';
 
 	import InputMenu from './MessageInput/InputMenu.svelte';
-	import VoiceRecording from './MessageInput/VoiceRecording.svelte';
 	import ModelSelector from './ModelSelector.svelte';
 	import ModelControls from './MessageInput/ModelControls.svelte';
 
@@ -114,10 +110,8 @@
 	import ArrowUpLeft from '../icons/ArrowUpLeft.svelte';
 	import Cube from '../icons/Cube.svelte';
 	import Sparkles from '../icons/Sparkles.svelte';
-	import Mic from '../icons/Mic.svelte';
 
 	import InputVariablesModal from './MessageInput/InputVariablesModal.svelte';
-	import Voice from '../icons/Voice.svelte';
 	import Terminal from '../icons/Terminal.svelte';
 	import IntegrationsMenu from './MessageInput/IntegrationsMenu.svelte';
 	import MachineMenu from './MessageInput/MachineMenu.svelte';
@@ -193,10 +187,6 @@
 	export let contextCompactionEnabled = false;
 	export let embedded = false;
 	export let autofocus = true;
-	// Recorded audio goes to the host when given (note chats), otherwise it is attached to the message.
-	export let onRecordedAudio: ((file: File) => unknown) | null = null;
-	export let callActive = false;
-	export let callEnabled = true;
 
 	export let autoScroll = false;
 	export let generating = false;
@@ -577,7 +567,7 @@
 
 	export const setText = (text: string = '') => {
 		chatInputElement?.setText(text);
-		if (!$mobile && !$voiceCall) {
+		if (!$mobile) {
 			focus();
 		}
 	};
@@ -792,11 +782,6 @@
 	let showSkills = false;
 
 	let loaded = false;
-	let recording = false;
-	let audioRecording = false;
-	let audioRecordingDisplayMedia = false;
-	$: if (!($config?.audio?.stt?.enabled ?? true) && recording) recording = false;
-
 	let isComposing = false;
 	// Safari has a bug where compositionend is not triggered correctly #16615
 	// when using the virtual keyboard on iOS.
@@ -1019,15 +1004,6 @@
 		$config?.features?.enable_code_interpreter &&
 		($_user.role === 'admin' || $_user?.permissions?.features?.code_interpreter);
 
-	let showCallButton = false;
-	$: showCallButton =
-		($config?.audio?.call?.enabled ?? true) &&
-		($_user?.role === 'admin' || ($_user?.permissions?.chat?.call ?? true)) &&
-		(callActive ||
-			$config?.audio?.realtime?.enabled ||
-			($config?.audio?.stt?.engine !== 'web' &&
-				($_user?.role === 'admin' || ($_user?.permissions?.chat?.stt ?? true))));
-
 	$: if (webSearchCapableModels.length < selectedModelIds.length) webSearchEnabled = false;
 	$: if (imageGenerationCapableModels.length < selectedModelIds.length)
 		imageGenerationEnabled = false;
@@ -1207,36 +1183,6 @@
 		return !files.some((item) => item.status === 'pending' && item.file instanceof File);
 	};
 
-	const recordedAudioHandler = async (file: File) => {
-		if (onRecordedAudio) await onRecordedAudio(file);
-		else await uploadFileHandler(file);
-	};
-
-	const recordActions = {
-		record: async () => {
-			try {
-				let stream = await navigator.mediaDevices.getUserMedia({ audio: true }).catch((err) => {
-					toast.error(
-						$i18n.t(`Permission denied when accessing microphone: {{error}}`, { error: err })
-					);
-					return null;
-				});
-				if (stream) {
-					stream.getTracks().forEach((track) => track.stop());
-					audioRecordingDisplayMedia = false;
-					audioRecording = true;
-				}
-				stream = null;
-			} catch {
-				toast.error($i18n.t('Permission denied when accessing microphone'));
-			}
-		},
-		captureAudio: () => {
-			audioRecordingDisplayMedia = true;
-			audioRecording = true;
-		}
-	};
-
 	// A file's tab offers its context only while the file is still here to be sent
 	const attachedFiles = writable<any[]>([]);
 	$: attachedFiles.set(files);
@@ -1315,19 +1261,8 @@
 
 		if (!$temporary) {
 			try {
-				// If the file is an audio file, provide the language for STT.
-				let metadata = null;
-				if (
-					(file.type.startsWith('audio/') || file.type.startsWith('video/')) &&
-					$settings?.audio?.stt?.language
-				) {
-					metadata = {
-						language: $settings?.audio?.stt?.language
-					};
-				}
-
 				// During the file upload, file content is automatically extracted.
-				const uploadedFile = await uploadFile(localStorage.token, file, metadata, process);
+				const uploadedFile = await uploadFile(localStorage.token, file, null, process);
 				if (!currentUpload()) return null;
 
 				if (uploadedFile) {
@@ -1732,34 +1667,6 @@
 			shiftKey = true;
 		}
 
-		if (
-			$settings?.keyboardShortcuts !== false &&
-			(recording ||
-				(document.activeElement?.closest('[data-composer-id]')?.getAttribute('data-composer-id') ??
-					'chat-input') === inputId) &&
-			matchKeybinding(e) === Shortcut.TOGGLE_DICTATION
-		) {
-			e.preventDefault();
-			if (recording) {
-				// Confirm and stop recording
-				document
-					.getElementById(
-						inputId === 'chat-input'
-							? 'confirm-recording-button'
-							: `${inputId}-confirm-recording-button`
-					)
-					?.click();
-			} else {
-				// Start recording (same logic as voice-input-button click)
-				document
-					.getElementById(
-						inputId === 'chat-input' ? 'voice-input-button' : `${inputId}-voice-input-button`
-					)
-					?.click();
-			}
-			return;
-		}
-
 		if (e.key === 'Escape') {
 			console.log('Escape');
 			dragged = false;
@@ -1857,7 +1764,6 @@
 							'fork',
 							'status',
 							'comments',
-							'record',
 							'side',
 							'model',
 							'compare',
@@ -1905,7 +1811,6 @@
 					onCompact: compactHandler,
 					onStatus: statusHandler,
 					onComments: openComments,
-					onRecord: () => recordActions.record(),
 					onSide: () => {
 						if (!canSide) return;
 						chatTabRequest.set({ parentChatId: chatId, prompt: '' });
@@ -2037,7 +1942,7 @@
 		loaded = true;
 
 		window.setTimeout(() => {
-			if (autofocus && !$mobile && !$voiceCall) {
+			if (autofocus && !$mobile) {
 				const chatInput = document.getElementById(inputId);
 				chatInput?.focus();
 			}
@@ -2219,56 +2124,8 @@
 						}}
 					/>
 
-					<!-- pb-2 matches the form's gap-1.5 + mb-0.5 below the composer card. -->
-					<div class={recording || audioRecording ? 'pb-2' : 'hidden'}>
-						<div class={recording ? '' : 'hidden'}>
-							<VoiceRecording
-								confirmButtonId={inputId === 'chat-input'
-									? 'confirm-recording-button'
-									: `${inputId}-confirm-recording-button`}
-								bind:recording
-								onCancel={async () => {
-									recording = false;
-
-									await tick();
-									focus({ preventScroll: true });
-								}}
-								onConfirm={async (data) => {
-									const { text, filename } = data;
-
-									recording = false;
-
-									await tick();
-									await insertTextAtCursor(`${text}`);
-									await tick();
-									focus({ preventScroll: true });
-
-									if ($settings?.speechAutoSend ?? false) {
-										dispatch('submit', prompt);
-									}
-								}}
-							/>
-						</div>
-						{#if audioRecording}
-							<VoiceRecording
-								confirmButtonId={`${inputId}-confirm-audio-recording-button`}
-								bind:recording={audioRecording}
-								transcribe={false}
-								displayMedia={audioRecordingDisplayMedia}
-								echoCancellation={false}
-								noiseSuppression={false}
-								onCancel={() => {
-									audioRecording = false;
-								}}
-								onConfirm={async (data) => {
-									audioRecording = false;
-									if (data?.file) await recordedAudioHandler(data.file);
-								}}
-							/>
-						{/if}
-					</div>
 					<form
-						class="w-full flex flex-col gap-1.5 {recording || audioRecording ? 'hidden' : ''}"
+						class="w-full flex flex-col gap-1.5"
 						on:submit|preventDefault={() => {
 							dispatch('submit', prompt);
 						}}
@@ -2740,7 +2597,6 @@
 										{visionCapableModels}
 										{toolApprovalMode}
 										{onToolApprovalModeChange}
-										{recordActions}
 										{screenCaptureHandler}
 										{inputFilesHandler}
 										uploadFilesHandler={() => {
@@ -3195,123 +3051,6 @@
 											</Tooltip>
 										</div>
 									{:else}
-										{#if !history?.currentId || history.messages[history.currentId]?.done == true}
-									{#if ($config?.audio?.stt?.enabled ?? true) && ($_user?.role === 'admin' || ($_user?.permissions?.chat?.stt ?? true))}
-												<!-- {$i18n.t('Record voice')} -->
-												<Tooltip content={$i18n.t('Dictate')}>
-													<button
-														id={inputId === 'chat-input'
-															? 'voice-input-button'
-															: `${inputId}-voice-input-button`}
-														class=" text-base-600 dark:text-base-300 hover:text-base-700 dark:hover:text-base-200 transition rounded-full p-1.5 self-center mr-0.5"
-														type="button"
-														on:click={async () => {
-															try {
-																let stream = await navigator.mediaDevices
-																	.getUserMedia({ audio: true })
-																	.catch(function (err) {
-																		toast.error(
-																			$i18n.t(
-																				`Permission denied when accessing microphone: {{error}}`,
-																				{
-																					error: err
-																				}
-																			)
-																		);
-																		return null;
-																	});
-
-																if (stream) {
-																	recording = true;
-																	const tracks = stream.getTracks();
-																	tracks.forEach((track) => track.stop());
-																}
-																stream = null;
-															} catch {
-																toast.error($i18n.t('Permission denied when accessing microphone'));
-															}
-														}}
-														aria-label={$i18n.t('Voice Input')}
-													>
-														<Mic className="size-[1.125rem]" />
-													</button>
-												</Tooltip>
-											{/if}
-										{/if}
-
-										{#if callEnabled && !embedded && prompt === '' && files.length === 0 && showCallButton}
-											<div class=" flex items-center">
-												<!-- {$i18n.t('Call')} -->
-												<Tooltip
-													content={callActive ? $i18n.t('Call in progress') : $i18n.t('Voice mode')}
-												>
-													<button
-														class=" bg-base-1000 text-base-0 hover:bg-base-900 dark:bg-base-0 dark:text-base-1000 dark:hover:bg-base-100 transition rounded-full p-[0.3125rem] self-center"
-														class:call-active={callActive}
-														type="button"
-														on:click={async () => {
-															if (callActive) {
-																voiceCall.set(true);
-																showTabs.set('voice');
-																return;
-															}
-															if (selectedModels.length > 1) {
-																toast.error($i18n.t('Select only one model to call'));
-
-																return;
-															}
-
-															if ($config?.audio?.realtime?.enabled) {
-																voiceCall.set(true);
-																showTabs.set(true);
-																return;
-															}
-
-															// check if user has access to getUserMedia
-															try {
-																let stream = await navigator.mediaDevices.getUserMedia({
-																	audio: true
-																});
-																// If the user grants the permission, proceed to show the call overlay
-
-																if (stream) {
-																	const tracks = stream.getTracks();
-																	tracks.forEach((track) => track.stop());
-																}
-
-																stream = null;
-
-																if ($settings.audio?.tts?.engine === 'browser-kokoro') {
-																	// If the user has not initialized the TTS worker, initialize it
-																	if (!$TTSWorker) {
-																		await TTSWorker.set(
-																			new KokoroWorker({
-																				dtype: $settings.audio?.tts?.engineConfig?.dtype ?? 'fp32'
-																			})
-																		);
-
-																		await $TTSWorker.init();
-																	}
-																}
-
-																voiceCall.set(true);
-																showTabs.set(true);
-															} catch (err) {
-																// If the user denies the permission or an error occurs, show an error message
-																toast.error(
-																	$i18n.t('Permission denied when accessing media devices')
-																);
-															}
-														}}
-														aria-label={callActive
-															? $i18n.t('Return to call')
-															: $i18n.t('Voice mode')}
-													>
-														<Voice className="size-5" strokeWidth="2.5" />
-													</button>
-												</Tooltip>
-											</div>
-										{:else}
 											<div class=" flex items-center">
 												<!-- Preserve the former upload label for i18n extraction: $i18n.t('Waiting for upload...') -->
 												<Tooltip content={onSubmitNow ? `${$i18n.t('Send message')} (${$settings?.ctrlEnterToSend ? 'Ctrl + Enter' : 'Enter'}) · ${$i18n.t('Send now')} (Alt + Enter)` : $i18n.t('Send message')}>
@@ -3341,7 +3080,6 @@
 													</button>
 												</Tooltip>
 											</div>
-										{/if}
 									{/if}
 								</div>
 							</div>
@@ -3360,17 +3098,3 @@
 		</div>
 	</div>
 {/if}
-
-<style>
-	.call-active {
-		box-shadow:
-			0 0 8px 2px rgb(0 0 0 / 0.25),
-			0 0 20px 4px rgb(0 0 0 / 0.15);
-	}
-
-	:global(.dark) .call-active {
-		box-shadow:
-			0 0 8px 2px rgb(255 255 255 / 0.4),
-			0 0 20px 4px rgb(255 255 255 / 0.25);
-	}
-</style>

@@ -1,14 +1,14 @@
 import logging
 import time
 import uuid
-from typing import Optional
+from typing import Annotated, Optional
 from contextlib import asynccontextmanager
 
 from open_webui.env import DEFAULT_GROUP_SHARE_PERMISSION
 from open_webui.internal.db import Base, JSONField, get_async_db_context, get_async_db
 from open_webui.models.access_grants import AccessGrant
 from open_webui.models.files import FileMetadataResponse
-from pydantic import BaseModel, ConfigDict, field_validator
+from pydantic import AfterValidator, BaseModel, ConfigDict, field_validator
 from sqlalchemy import (
     JSON,
     BigInteger,
@@ -29,6 +29,17 @@ from sqlalchemy import (
 from sqlalchemy.ext.asyncio import AsyncSession
 
 log = logging.getLogger(__name__)
+
+def strip_legacy_voice_permissions(permissions: dict) -> dict:
+    chat = permissions.get('chat')
+    removed_keys = {'stt', 'tts', 'call'}
+    if not isinstance(chat, dict) or removed_keys.isdisjoint(chat):
+        return permissions
+    return {**permissions, 'chat': {key: value for key, value in chat.items() if key not in removed_keys}}
+
+
+GroupPermissions = Annotated[dict, AfterValidator(strip_legacy_voice_permissions)]
+
 
 # UserGroup DB Schema
 
@@ -66,7 +77,7 @@ class GroupModel(BaseModel):
     data: Optional[dict] = None
     meta: Optional[dict] = None
 
-    permissions: Optional[dict] = None
+    permissions: Optional[GroupPermissions] = None
 
     created_at: int  # timestamp in epoch
     updated_at: int  # timestamp in epoch
@@ -120,7 +131,7 @@ class GroupForm(BaseModel):
     parent_group_id: Optional[str] = None
     name: str
     description: str
-    permissions: Optional[dict] = None
+    permissions: Optional[GroupPermissions] = None
     data: Optional[dict] = None
 
     @field_validator('name')

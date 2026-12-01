@@ -1225,13 +1225,12 @@ class ChatTable:
         messages = history.setdefault('messages', {})
 
         if message_id in messages:
-            # Voice updates must not replace approval-resume metadata, and approval
-            # pauses must retain speech and response timing already attached to this turn.
+            # Preserve historical transcripts and response timing when replacing message metadata.
             existing_meta = messages[message_id].get('meta')
             existing_meta = existing_meta if isinstance(existing_meta, dict) else {}
             incoming_meta = message.get('meta')
             if isinstance(incoming_meta, dict):
-                if set(incoming_meta) <= {'voice', 'task_id', 'response_started_at', 'response_ended_at'}:
+                if set(incoming_meta) <= {'task_id', 'response_started_at', 'response_ended_at'}:
                     message = {**message, 'meta': {**existing_meta, **incoming_meta}}
                 else:
                     message = {

@@ -31,7 +31,6 @@
 	workspaceHref={$user?.role === 'admin' || $user?.permissions?.workspace?.skills
 		? '/workspace/skills'
 		: ''}
-	variant="dropdown"
 	on:select={(e) => {
 		selectedSkillIds = selectedSkillIds.includes(e.detail.id)
 			? selectedSkillIds.filter((id) => id !== e.detail.id)

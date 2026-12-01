@@ -341,9 +341,7 @@ av==14.0.1 \
     --hash=sha256:e85d933bbcde2db01d114419283edda35330ca651b11f9f5d6a694ce0c1b26ee \
     --hash=sha256:f1f13b662e8f8a7736fb7bc34e17d6c5a4e57b7142bae6b0502d962173883b26 \
     --hash=sha256:fc82c6e03ba88015b4f15ad2f1bbc1a9a9bdc9f9dca126300b08f1f06cda5be4
-    # via
-    #   -r requirements.txt
-    #   faster-whisper
+    # via -r requirements.txt
 azure-ai-documentintelligence==1.0.2 \
     --hash=sha256:4d75a2513f2839365ebabc0e0e1772f5601b3a8c9a71e75da12440da13b63484 \
     --hash=sha256:e1fb446abbdeccc9759d897898a0fe13141ed29f9ad11fc705f951925822ed59
@@ -1324,53 +1322,6 @@ cryptography==48.0.1 \
     #   msoffcrypto-tool
     #   oracledb
     #   pyjwt
-ctranslate2==4.8.5 \
-    --hash=sha256:0413ce473dcc9ff6c69ea9320b06e5192a81992e89e4e3b54241f914594f78f5 \
-    --hash=sha256:058d0fb7345b333eaa88bc6b223cd59d6ff7a3722cb6266f94cc909f4e367787 \
-    --hash=sha256:059bb9d3b36e2e1a40d2ade38394559a82cd0ab11a3e323b001ae9fe1f58f013 \
-    --hash=sha256:07a646fa0bda0a5d4c1c8355aa895652daa449505c3853949f4a3f60ba1658e0 \
-    --hash=sha256:0d4dad21333aaf2f2c2e53e18df29e5d9bb7c32c58a5a1f365e113051a39151f \
-    --hash=sha256:0d8d49beee0d957e4f25a93378981d55801d0f392d59e650ca98ddd84c77113f \
-    --hash=sha256:0df05afe820f5399ad31862fc594b6812c716e4931daf21bab416c3b3985dad6 \
-    --hash=sha256:16b1478f9dccd3c6eedb7a1b2e23cb2a41f03976266b71afa1bd9019df7c7014 \
-    --hash=sha256:18b78daa5f4104d25e4c1427826188e894affab3adbac10371d9fd783c486242 \
-    --hash=sha256:19499d132075e2c07a5158718323b085160b228791734c66f2e49a815b6dfe43 \
-    --hash=sha256:1a3124eaedea2cea8bc2d8d12f9bae61c9cf1ce96bff37a2a7e4abbb40d5289b \
-    --hash=sha256:218744480043d9aa710c4a9b1c276352d874a20778c2339a04f10150896ad503 \
-    --hash=sha256:2418a819d2cc0b1f56f339336f6a2e95e2d3728f62454d966387937dbd373c03 \
-    --hash=sha256:286167d454f99a8f532d0e2d6546dd514c41327b05b17a6d0faf3b93e5a2b7b6 \
-    --hash=sha256:3165777ae547b61a7c49580076f97f0347222a2be37b89285512efaa9656ef7d \
-    --hash=sha256:319cfaec8ba37df6061a5d4e73f0a744de0b57ecf8444624298d6e711757a460 \
-    --hash=sha256:4b0a0739ef45dc3aa581cdb4af83181893c4719dd68c56a02cf6c31999a2125b \
-    --hash=sha256:4c371af61ceb604a3ab95eed263f971ec6497240d259bcaef6cf52cdb23b723b \
-    --hash=sha256:61b7297633b4a26eb79c53830438de792c0721a45d121a2217b27c7f7af53743 \
-    --hash=sha256:63028bc60c87eff33cbcac66527b2b0b21bd2a571924b8b9ef814729e569bad7 \
-    --hash=sha256:6e0c0d618b5c64b044fd190ffd53d2e62122c4b68ce6a7353fcf0fb981c4b717 \
-    --hash=sha256:79a30a2c974530dbb5083f4922d28ffad87e08542f423aa91c53fbf4543cc35f \
-    --hash=sha256:79b518ced6e279bd96862f60e2fc3bab2f26dd67fd0b1712d9a7a46b5fa5762f \
-    --hash=sha256:7e14afe62f1e200dfbe939d118803f7a0eccf876378e17f363dd7e2f69f22e07 \
-    --hash=sha256:86876e8b579ef61e4d1402002f7728fca40967fe79ac2ef71a65d1b8dc5a18ee \
-    --hash=sha256:870964b5fcedf156c7efc0a4c7cd192d10cce5e0668751999238b587a20c49d4 \
-    --hash=sha256:961a52e8b875380d3db2436f7f18459802684b7a5ae116866076ff51a0498daf \
-    --hash=sha256:9667fa5589dec8b57eaa31d4602935259092e4185e016afb0c7d4a5efaaaedfb \
-    --hash=sha256:97dec760093de6d18b624574b7c1e96dd1ee822b38d6f7f7049a2bf59d98fb92 \
-    --hash=sha256:97fe1ffa5bb9576051502da62324bd59d14d7334f18b79f6529a7a317ab35416 \
-    --hash=sha256:9dceef8fcd9388ecac5c6316dfcfe41c7d8e4e9fa4c5d7ccb53014116fbfca44 \
-    --hash=sha256:b00981983371bf1d2e15a2a15a5032a07141483b038600bed5921ffd1ede8cca \
-    --hash=sha256:b5e6181bbdd789dfd01a832eec8cffa342e81fc66836002534f171f9d8738e2c \
-    --hash=sha256:b9efe6d3a4a3bda42ac579c461d073985dc9d2796773d13a95d7d26018363807 \
-    --hash=sha256:c74d27a0cf972cb6d82bc3ae69a794b514ec1b233413ec931a66a81963fdcb20 \
-    --hash=sha256:c8773efb6b4b8a9dbe27bb19c7ff35ca8775cb5c540845dc89f4aef69498c4c1 \
-    --hash=sha256:ca2dc77d43fe05346d8d8113b171aa3c5d7632be286eafc9042edd813c1c8b14 \
-    --hash=sha256:cb918ee10fd228c2aa2a5fde3e62999a4617cb11dae51644d5286a1b6d6783dd \
-    --hash=sha256:d24a3f2853d3d11c0f14dc418dd7436cef3c9874ccf704e90ba23305e35145e7 \
-    --hash=sha256:d27bfa59dd1305f7ce9d85125b3c2477ade9200ab3716c38cbea20c74ce02044 \
-    --hash=sha256:e2b23cb42650f993a4832bd667e1fac4f2db3be74fd49df7225d42ed440ce4d0 \
-    --hash=sha256:e4da4fdf48c324e53a6110e1e618ada5ef6d1b225b59ea7accfa7b78448ab6fb \
-    --hash=sha256:eb0d63683530a664955ffa54f3d0706c6123fe03dd15499af9d03cf76c230c31 \
-    --hash=sha256:ee052b9c7e4d210b93735f4f5955ad9e864091a17f03aafcdeeb5ba60a6f79fe \
-    --hash=sha256:f590841d72417bc71556a0669712b8d52b7048e8233422b846a69f967d9aa63b
-    # via faster-whisper
 cymem==2.0.16 \
     --hash=sha256:019cf10bcb650adb9f80f90f8ab55f06fc201dfcc2e8df3d73195035dd76cf35 \
     --hash=sha256:02d86c6528cb55ed205d4a77abbd47d166cdf3a474d19a10b68dadc13a5ff46e \
@@ -1522,9 +1473,6 @@ fake-useragent==2.2.0 \
 fastapi==0.136.3 \
     --hash=sha256:3d2a69bdf04b7e9f3afa292c3bc7a98816bbfafa10bc9b45f3f3700d2f761620 \
     --hash=sha256:e487fae93ad408e6f47641ee4dfe389864fd7bec92e547ea8498fc13f43e83ab
-    # via -r requirements.txt
-faster-whisper==1.2.1 \
-    --hash=sha256:79a66ad50688c0b794dd501dc340a736992a6342f7f95e5811be60b5224a26a7
     # via -r requirements.txt
 filelock==3.32.7 \
     --hash=sha256:37b8a3d9811b0f9aef7e5ec5c71bb320de52df51e6ca9bcd6f5ad81187660da7 \
@@ -2287,7 +2235,6 @@ huggingface-hub==1.33.0 \
     # via
     #   accelerate
     #   datasets
-    #   faster-whisper
     #   sentence-transformers
     #   tokenizers
     #   transformers
@@ -3435,7 +3382,6 @@ numpy==2.5.4 \
     #   accelerate
     #   blis
     #   chromadb
-    #   ctranslate2
     #   datasets
     #   numba
     #   onnxruntime
@@ -3496,7 +3442,6 @@ onnxruntime==1.26.0 \
     # via
     #   -r requirements.txt
     #   chromadb
-    #   faster-whisper
 openai==2.29.0 \
     --hash=sha256:32d09eb2f661b38d3edd7d7e1a2943d1633f572596febe64c0cd370c86d52bec \
     --hash=sha256:b7c5de513c3286d17c5e29b92c4c98ceaf0d775244ac8159aeb1bddf840eb42a
@@ -5312,7 +5257,6 @@ pyyaml==6.0.3 \
     # via
     #   accelerate
     #   chromadb
-    #   ctranslate2
     #   datasets
     #   huggingface-hub
     #   kubernetes
@@ -6445,7 +6389,6 @@ tokenizers==0.22.2 \
     --hash=sha256:f01a9c019878532f98927d2bacb79bbb404b43d3437455522a00a30718cdedb5
     # via
     #   chromadb
-    #   faster-whisper
     #   transformers
 tqdm==4.70.1 \
     --hash=sha256:c293e525e6fef9c20e8728fd4612df02a0aa31bb5fe91ecd93e123b1b7bffa73 \
@@ -6454,7 +6397,6 @@ tqdm==4.70.1 \
     #   chromadb
     #   colbert-ai
     #   datasets
-    #   faster-whisper
     #   huggingface-hub
     #   openai
     #   rapidocr

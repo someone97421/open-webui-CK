@@ -75,8 +75,6 @@ class InterfaceSettings(BaseModel):
     showUsername: bool | None = None
     showUpdateToast: bool | None = None
     showChangelog: bool | None = None
-    showEmojiInCall: bool | None = None
-    voiceInterruption: bool | None = None
     displayMultiModelResponsesInTabs: bool | None = None
     chatFadeStreamingText: bool | None = None
     richTextInput: bool | None = None

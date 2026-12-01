@@ -155,7 +155,6 @@ from open_webui.models.users import Users
 from open_webui.routers import (
     apps,
     analytics,
-    audio,
     browse,
     auths,
     automations,
@@ -776,14 +775,6 @@ async def initialize_runtime_config(app: FastAPI):
     )
 
 
-# Audio
-
-
-app.state.faster_whisper_model = None
-app.state.speech_synthesiser = None
-app.state.speech_speaker_embeddings_dataset = None
-
-
 # WebUI
 
 app.state.MODELS = MODELS
@@ -839,7 +830,6 @@ app.include_router(tasks.router, prefix='/api/v1/tasks', tags=['tasks'])
 app.include_router(images.router, prefix='/api/v1/images', tags=['images'])
 app.include_router(videos.router, prefix='/api/v1/videos', tags=['videos'])
 
-app.include_router(audio.router, prefix='/api/v1/audio', tags=['audio'])
 app.include_router(retrieval.router, prefix='/api/v1/retrieval', tags=['retrieval'])
 
 app.include_router(configs.router, prefix='/api/v1/configs', tags=['configs'])
@@ -2481,16 +2471,6 @@ async def get_app_config(request: Request):
         'ui.i18n',
         'code_execution.engine',
         'code_interpreter.engine',
-        'audio.call.enabled',
-        'audio.voice_note.enabled',
-        'audio.stt.enabled',
-        'audio.realtime.enabled',
-        'audio.realtime.model',
-        'audio.realtime.voice',
-        'audio.tts.engine',
-        'audio.tts.voice',
-        'audio.tts.split_on',
-        'audio.stt.engine',
         'rag.file.max_size',
         'rag.file.max_count',
         'rag.full_context',
@@ -2616,28 +2596,6 @@ async def get_app_config(request: Request):
                 'code': {
                     'engine': config.get('code_execution.engine'),
                     'interpreter_engine': config.get('code_interpreter.engine'),
-                },
-                'audio': {
-                    'realtime': {
-                        'enabled': config.get('audio.realtime.enabled'),
-                        'model': config.get('audio.realtime.model'),
-                        'voice': config.get('audio.realtime.voice'),
-                    },
-                    'tts': {
-                        'engine': config.get('audio.tts.engine'),
-                        'voice': config.get('audio.tts.voice'),
-                        'split_on': config.get('audio.tts.split_on'),
-                    },
-                    'call': {
-                        'enabled': config.get('audio.call.enabled'),
-                    },
-                    'voice_note': {
-                        'enabled': config.get('audio.voice_note.enabled', False),
-                    },
-                    'stt': {
-                        'enabled': config.get('audio.stt.enabled'),
-                        'engine': config.get('audio.stt.engine'),
-                    },
                 },
                 'file': {
                     'max_size': config.get('rag.file.max_size'),

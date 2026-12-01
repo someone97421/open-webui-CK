@@ -262,9 +262,6 @@ class ChatPermissions(BaseModel):
     share: bool = True
     export: bool = True
     import_: bool = Field(default=True, alias='import')
-    stt: bool = True
-    tts: bool = True
-    call: bool = True
     multiple_models: bool = True
     temporary: bool = True
     side_chat: bool = False

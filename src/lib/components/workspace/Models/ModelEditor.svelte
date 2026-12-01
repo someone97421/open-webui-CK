@@ -41,7 +41,6 @@
 		type ModelHistoryEntry,
 		type ModelSnapshot
 	} from '$lib/apis/models';
-	import { getVoices } from '$lib/apis/audio';
 	import { uploadFile, deleteFileById } from '$lib/apis/files';
 
 	import AdvancedParams from '$lib/components/chat/Settings/Advanced/AdvancedParams.svelte';
@@ -66,14 +65,7 @@
 	import MachineSelector from './MachineSelector.svelte';
 	import ImageModelSelector from './ImageModelSelector.svelte';
 	import VideoModelSelector from './VideoModelSelector.svelte';
-	import TTSVoiceInput from './TTSVoiceInput.svelte';
-	import VoiceAvatarSettings from './VoiceAvatarSettings.svelte';
 	import Photo from '$lib/components/icons/Photo.svelte';
-	import {
-		avatarAssetIds,
-		type AnimationFiles,
-		type VoiceAvatarConfig
-	} from '$lib/utils/voice-avatar';
 	import AccessControlModal from '../common/AccessControlModal.svelte';
 	import AccessButton from '$lib/components/common/AccessButton.svelte';
 	import { copyToClipboard, extractInputVariables } from '$lib/utils';
@@ -108,11 +100,7 @@
 	let showDiscard = false;
 	let afterDiscard: (() => void) | null = null;
 	$: configurationChanged =
-		!!savedDraft &&
-		(JSON.stringify(modelInfo) !== savedDraft ||
-			!!backgroundFile ||
-			!!avatarFile ||
-			Object.keys(animationFiles).length > 0);
+		!!savedDraft && (JSON.stringify(modelInfo) !== savedDraft || !!backgroundFile);
 	$: dirty = configurationChanged || (!!savedDraft && !!commitMessage);
 	const discardThen = (action: () => void) => {
 		if (!dirty) return action();
@@ -137,9 +125,6 @@
 			});
 	});
 
-	let voiceAvatar: VoiceAvatarConfig | null = null;
-	let avatarFile: File | null = null;
-	let animationFiles: AnimationFiles = {};
 	let backgroundFile: File | null = null;
 	let backgroundInput: HTMLInputElement;
 	let backgroundPreview: string | null = null;
@@ -219,8 +204,6 @@
 			// https://docs.openwebui.com/license.
 			profile_image_url: `${WEBUI_BASE_URL}/static/favicon.png`,
 			background_image_url: null as string | null,
-			voice: undefined as { voice?: string } | undefined,
-			voice_avatar: null as VoiceAvatarConfig | null,
 			subagents: undefined as { model_ids: string[] } | undefined,
 			description: '',
 			i18n: {} as Record<string, Record<string, any>>,
@@ -266,10 +249,7 @@
 	let imageModelId = '';
 	let videoModelId = '';
 	$: hasMachine = $config?.features?.enable_machines;
-	let tts = { voice: '' };
-	let voice = { voice: '' };
 	export let suggestionTags: { name: string }[] = [];
-	let voices: { id: string; name?: string }[] = [];
 
 	$: translatedLocales = Object.entries(info?.meta?.i18n ?? {})
 		.filter(([_, value]: [string, any]) => Object.keys(value ?? {}).length > 0)
@@ -395,11 +375,6 @@
 		suggestionTags = res.map((tag) => ({ name: tag }));
 	};
 
-	const loadVoices = async () => {
-		const res = await getVoices(localStorage.token).catch(() => null);
-		voices = res?.voices ?? [];
-	};
-
 	const toModelKnowledgeReference = (item: any) => {
 		if (!item || typeof item !== 'object') {
 			return item;
@@ -425,7 +400,6 @@
 		const modelInfo = structuredClone(info);
 
 		modelInfo.id = id;
-		modelInfo.meta.voice_avatar = voiceAvatar;
 		modelInfo.name = name;
 
 		modelInfo.params = { ...modelInfo.params, ...params };
@@ -540,21 +514,6 @@
 			delete modelInfo.meta.videoModelId;
 		}
 
-		if (voice.voice.trim()) modelInfo.meta.voice = { voice: voice.voice.trim() };
-		else delete modelInfo.meta.voice;
-
-		if (tts.voice !== '') {
-			if (!modelInfo.meta.tts) modelInfo.meta.tts = {};
-			modelInfo.meta.tts.voice = tts.voice;
-		} else {
-			if (modelInfo.meta.tts?.voice) {
-				delete modelInfo.meta.tts.voice;
-				if (Object.keys(modelInfo.meta.tts).length === 0) {
-					delete modelInfo.meta.tts;
-				}
-			}
-		}
-
 		modelInfo.params.system = system.trim() === '' ? null : system;
 		modelInfo.params.stop = params.stop
 			? (typeof params.stop === 'string' ? params.stop.split(',') : params.stop).filter((s) =>
@@ -622,8 +581,6 @@
 		let saveAttempted = false;
 		let uploadedId: string | null = null;
 		const previousBackground = info.meta.background_image_url;
-		const previousAvatar = structuredClone(info.meta.voice_avatar);
-		const uploadedAvatarIds: string[] = [];
 
 		try {
 			if (backgroundFile) {
@@ -632,32 +589,6 @@
 				uploadedId = uploaded.id;
 				info.meta.background_image_url = `/api/v1/files/${uploaded.id}/content`;
 			}
-			if (avatarFile && info.meta.voice_avatar) {
-				const uploaded = await uploadFile(localStorage.token, avatarFile, null, false, false);
-				if (!uploaded?.id) throw new Error($i18n.t('Failed to upload avatar.'));
-				uploadedAvatarIds.push(uploaded.id);
-				info.meta.voice_avatar = { ...info.meta.voice_avatar, file_id: uploaded.id };
-			}
-			if (info.meta.voice_avatar) {
-				const avatar = info.meta.voice_avatar;
-				const replacements = new Map<string, string>();
-				for (const id of new Set(avatarAssetIds(avatar))) {
-					if (!animationFiles[id]) continue;
-					const uploaded = await uploadFile(
-						localStorage.token,
-						animationFiles[id],
-						null,
-						false,
-						false
-					);
-					if (!uploaded?.id) throw new Error($i18n.t('Failed to upload animation.'));
-					uploadedAvatarIds.push(uploaded.id);
-					replacements.set(id, uploaded.id);
-				}
-				for (const asset of [...Object.values(avatar.states ?? {}), ...(avatar.gestures ?? [])]) {
-					asset.file_id = replacements.get(asset.file_id) ?? asset.file_id;
-				}
-			}
 			saveAttempted = true;
 			allowNavigation = true;
 			const saved = await onSubmit({ ...info, commit_message: commitMessage || undefined });
@@ -665,22 +596,16 @@
 			if (typeof saved === 'object') await loadModel(saved);
 			commitMessage = '';
 			backgroundFile = null;
-			avatarFile = null;
-			animationFiles = {};
-			voiceAvatar = info.meta.voice_avatar;
 			clearBackgroundPreview();
 			await tick();
 			savedDraft = JSON.stringify(modelInfo);
 			allowNavigation = false;
 		} catch (error: any) {
 			info.meta.background_image_url = previousBackground;
-			info.meta.voice_avatar = previousAvatar;
 			allowNavigation = false;
 			// A lost response can follow a committed version. Keep its uploads until the outcome is known.
-			if (!saveAttempted) {
-				for (const fileId of [...uploadedAvatarIds, ...(uploadedId ? [uploadedId] : [])]) {
-					await deleteFileById(localStorage.token, fileId).catch(() => {});
-				}
+			if (!saveAttempted && uploadedId) {
+				await deleteFileById(localStorage.token, uploadedId).catch(() => {});
 			}
 
 			toast.error(`${error?.detail ?? error?.message ?? error}`);
@@ -693,15 +618,12 @@
 	const loadModel = async (value: any) => {
 		model = value ? structuredClone(value) : null;
 		backgroundFile = null;
-		avatarFile = null;
-		animationFiles = {};
 		commitMessage = '';
 		editingLocale = '';
 		clearBackgroundPreview();
 		if (model) {
 			model.meta ??= {};
 			name = model.name;
-			voiceAvatar = model.meta?.voice_avatar ? structuredClone(model.meta.voice_avatar) : null;
 			await tick();
 
 			id = model.id;
@@ -773,9 +695,6 @@
 			terminalId = metaMachineIdOf(model?.meta) ?? metaMachineIdOf(defaultMeta) ?? '';
 			imageModelId = model?.meta?.imageModelId ?? defaultMeta.imageModelId ?? '';
 			videoModelId = model?.meta?.videoModelId ?? defaultMeta.videoModelId ?? '';
-			tts = { voice: model?.meta?.tts?.voice ?? '' };
-			voice = { voice: model?.meta?.voice?.voice ?? '' };
-
 			accessGrants = model?.access_grants ?? [];
 
 			info = structuredClone(model);
@@ -804,10 +723,6 @@
 		if (suggestionTags.length === 0) {
 			await loadSuggestionTags();
 		}
-		if (voices.length === 0) {
-			await loadVoices();
-		}
-
 		// Fetch admin-configured default model metadata so the editor
 		// reflects the actual defaults rather than hardcoded values
 		const modelsConfig = await getModelsDefaults(localStorage.token).catch(() => null);
@@ -1726,7 +1641,6 @@
 													disabled={readOnly}
 													placeholder={$i18n.t('Search Models')}
 													emptyLabel={$i18n.t('No models found')}
-													variant="dropdown"
 													on:select={(e) => {
 														subagents.model_ids = subagents.model_ids.includes(e.detail.id)
 															? subagents.model_ids.filter((id) => id !== e.detail.id)
@@ -1744,70 +1658,6 @@
 												/>
 											</ModelSettingsSection>
 										{/if}
-										<ModelSettingsSection
-											label={$i18n.t('Voice')}
-											description={$i18n.t(
-												'Configure the realtime voice, voice avatar, and text-to-speech voice for this model.'
-											)}
-											summary={[
-												$config?.audio?.realtime?.enabled
-													? voice.voice || $i18n.t('Admin default')
-													: null,
-												voiceAvatar
-													? $i18n.t('Custom avatar')
-													: $config?.audio?.realtime?.enabled
-														? $i18n.t('Default orb')
-														: null,
-												tts.voice
-											]
-												.filter(Boolean)
-												.join(' · ') || $i18n.t('Default')}
-										>
-											{#if $config?.audio?.realtime?.enabled}
-												<div
-													class="grid min-h-8 grid-cols-[7rem_minmax(0,1fr)] items-center gap-2 px-1 text-xs sm:grid-cols-[8rem_minmax(0,1fr)]"
-												>
-													<div class="flex min-w-0 items-center">
-														<label
-															for="realtime-voice-input"
-															class="self-center text-xs font-normal text-gray-600 dark:text-gray-400"
-														>
-															{$i18n.t('Realtime Voice')}
-														</label>
-													</div>
-													<TTSVoiceInput
-														className="w-full font-normal text-gray-900 dark:text-gray-100"
-														id="realtime-voice"
-														bind:value={voice.voice}
-														placeholder={$i18n.t('Admin default')}
-													/>
-												</div>
-											{/if}
-											<VoiceAvatarSettings
-												bind:value={voiceAvatar}
-												bind:file={avatarFile}
-												bind:animationFiles
-												disabled={loading || readOnly}
-											/>
-											<div
-												class="grid min-h-8 grid-cols-[7rem_minmax(0,1fr)] items-center gap-2 px-1 text-xs sm:grid-cols-[8rem_minmax(0,1fr)]"
-											>
-												<div class="flex min-w-0 items-center">
-													<label
-														for="tts-voice-input"
-														class="self-center text-xs font-normal text-gray-600 dark:text-gray-400"
-													>
-														{$i18n.t('TTS Voice')}
-													</label>
-												</div>
-												<TTSVoiceInput
-													className="w-full font-normal text-gray-900 dark:text-gray-100"
-													bind:value={tts.voice}
-													{voices}
-													placeholder={$i18n.t('e.g. alloy, echo, shimmer')}
-												/>
-											</div>
-										</ModelSettingsSection>
 										{#if capabilities.terminal && hasMachine}
 											<MachineSelector bind:machineId={terminalId} />
 										{/if}

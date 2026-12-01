@@ -65,6 +65,10 @@ async def get_permissions(
     for group in user_groups:
         permissions = combine_permissions(permissions, group.permissions or {})
 
+    chat_permissions = permissions.get('chat')
+    if isinstance(chat_permissions, dict):
+        for key in ('stt', 'tts', 'call'):
+            chat_permissions.pop(key, None)
     return permissions
 
 

@@ -103,6 +103,10 @@ def config_updates(data: dict, key_map: dict[str, str]) -> dict:
     return {key_map[field]: value for field, value in data.items() if field in key_map}
 
 
+def _active_config_values(values: dict) -> dict:
+    return {key: value for key, value in values.items() if not key.startswith(('audio.', 'task.voice.'))}
+
+
 # Import Config
 # Let what we prepare in quiet hold when the world grows loud,
 # and let those who depend on it find steadiness through change.
@@ -116,7 +120,7 @@ class ImportConfigForm(BaseModel):
 async def import_config(request: Request, form_data: ImportConfigForm, user=Depends(get_admin_user)):
     from open_webui.utils.mfa import update_mfa_config
 
-    updates = dict(form_data.config)
+    updates = _active_config_values(form_data.config)
     if LEGACY_TERMINAL_CONNECTIONS_KEY in updates:
         updates.setdefault(MACHINE_CONNECTIONS_KEY, updates.pop(LEGACY_TERMINAL_CONNECTIONS_KEY))
     await update_mfa_config(request, updates)
@@ -129,9 +133,9 @@ async def import_config(request: Request, form_data: ImportConfigForm, user=Depe
         EVENTS.CONFIG_IMPORTED,
         actor=user,
         subject_id='import',
-        data={'keys': list(form_data.config.keys())},
+        data={'keys': list(updates)},
     )
-    return await Config.get_all()
+    return _active_config_values(await Config.get_all())
 
 
 # Export Config
@@ -139,12 +143,12 @@ async def import_config(request: Request, form_data: ImportConfigForm, user=Depe
 
 @router.get('/export', response_model=dict)
 async def export_config(user=Depends(get_admin_user)):
-    return await Config.get_all()
+    return _active_config_values(await Config.get_all())
 
 
 @router.get('/namespace/{namespace}', response_model=dict)
 async def get_config_namespace(namespace: str, user=Depends(get_admin_user)):
-    return await Config.get_namespace(namespace)
+    return _active_config_values(await Config.get_namespace(namespace))
 
 
 class InterfaceVisibilityForm(BaseModel):

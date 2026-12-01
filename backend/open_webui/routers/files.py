@@ -47,12 +47,11 @@ from open_webui.models.knowledge import Knowledges
 from open_webui.models.users import Users
 from open_webui.retrieval.utils import is_full_text
 from open_webui.retrieval.vector.async_client import ASYNC_VECTOR_DB_CLIENT
-from open_webui.routers.audio import transcribe
 from open_webui.routers.knowledge import check_knowledge_upload_limits
 from open_webui.routers.retrieval import ProcessFileForm, index_file, process_file
 from open_webui.storage.provider import Storage
 from open_webui.utils.auth import get_admin_user, get_verified_user
-from open_webui.utils.misc import strict_match_mime_type
+from open_webui.utils.misc import get_audio_content_type, strict_match_mime_type
 from pydantic import BaseModel
 from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -156,35 +155,21 @@ async def process_uploaded_file(
                     db=db_session,
                 )
             await Files.update_file_data_by_id(file_item.id, {'status': 'processing'}, db=db_session)
-            content_type = file.content_type
+            content_type = (file_item.meta or {}).get('content_type')
+            is_audio = get_audio_content_type(content_type, file_item.filename) is not None
 
             # Detect mis-labeled text files (e.g. .ts → video/mp2t)
             if content_type and content_type.startswith(('image/', 'video/')):
                 if _is_text_file(file_path):
                     content_type = 'text/plain'
 
-            stt_supported = await Config.get('audio.stt.supported_content_types', [])
             content_extraction_engine = await Config.get('rag.content_extraction_engine')
             content_extraction_supported_media_mime_types = await Config.get(
                 'rag.content_extraction.supported_media_mime_types'
             )
 
-            if content_type and strict_match_mime_type(stt_supported, content_type):
-                # Audio / STT-supported files → transcribe then index
-                file_path_processed = await asyncio.to_thread(Storage.get_file, file_path)
-                result = await transcribe(
-                    request,
-                    file_path_processed,
-                    file_metadata,
-                    user,
-                )
-                await index_file(
-                    request,
-                    ProcessFileForm(file_id=file_item.id, content=result.get('text', '')),
-                    user=user,
-                    db=db_session,
-                )
-
+            if is_audio:
+                log.info('Audio file detected (%s), skipping text extraction', content_type)
             elif (
                 content_type
                 and content_type.startswith(('image/', 'video/'))
@@ -362,6 +347,7 @@ async def upload_file_handler(
     try:
         unsanitized_filename = file.filename
         filename = os.path.basename(unsanitized_filename)
+        audio_content_type = get_audio_content_type(file.content_type, filename)
 
         file_extension = os.path.splitext(filename)[1]
         # Remove the leading dot from the file extension and lowercase it
@@ -448,12 +434,14 @@ async def upload_file_handler(
                     'id': id,
                     'filename': name,
                     'path': file_path,
-                    'data': {
-                        **({'status': 'pending'} if process else {}),
-                    },
+                    'data': (
+                        {'status': 'completed'}
+                        if audio_content_type and not (process and knowledge_id)
+                        else {'status': 'pending'} if process else {}
+                    ),
                     'meta': {
                         'name': name,
-                        'content_type': (file.content_type if isinstance(file.content_type, str) else None),
+                        'content_type': audio_content_type or file.content_type,
                         'size': len(contents),
                         'file_hash': file_hash,
                         'data': file_metadata,
@@ -467,6 +455,10 @@ async def upload_file_handler(
             channel = await Channels.get_channel_by_id_and_user_id(file_metadata['channel_id'], user.id, db=db)
             if channel:
                 await Channels.add_file_to_channel_by_id(channel.id, file_item.id, user.id, db=db)
+
+        if audio_content_type and not (process and knowledge_id):
+            _cleanup_local_cache(file_path)
+            return {'status': True, **file_item.model_dump()} if process else file_item
 
         if process:
             if background_tasks and process_in_background:
@@ -769,6 +761,8 @@ async def update_file_data_content_by_id(
         )
 
     if file.user_id == user.id or user.role == 'admin' or await has_access_to_file(id, 'write', user, db=db):
+        if get_audio_content_type((file.meta or {}).get('content_type'), file.filename):
+            raise HTTPException(status_code=400, detail=ERROR_MESSAGES.FILE_NOT_SUPPORTED)
         if not form_data.content.strip():
             raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=ERROR_MESSAGES.EMPTY_CONTENT)
 
@@ -864,19 +858,19 @@ async def get_file_content_by_id(
 
             # Check if the file already exists in the cache
             if file_path.is_file():
-                # Handle Unicode filenames
-                filename = file.meta.get('name', file.filename)
-                encoded_filename = quote(filename)  # RFC5987 encoding
-
-                content_type = file.meta.get('content_type')
-                filename = file.meta.get('name', file.filename)
+                filename = (file.meta or {}).get('name', file.filename)
                 encoded_filename = quote(filename)
-                headers = {}
+                content_type = (file.meta or {}).get('content_type')
+                audio_content_type = get_audio_content_type(content_type, filename)
+                content_type = audio_content_type or content_type
+                headers = {'X-Content-Type-Options': 'nosniff'} if audio_content_type else {}
 
                 if attachment:
                     headers['Content-Disposition'] = f"attachment; filename*=UTF-8''{encoded_filename}"
                 else:
-                    if content_type == 'application/pdf' or filename.lower().endswith('.pdf'):
+                    if audio_content_type:
+                        headers['Content-Disposition'] = f"inline; filename*=UTF-8''{encoded_filename}"
+                    elif content_type == 'application/pdf' or filename.lower().endswith('.pdf'):
                         headers['Content-Disposition'] = f"inline; filename*=UTF-8''{encoded_filename}"
                         content_type = 'application/pdf'
                     elif content_type != 'text/plain':

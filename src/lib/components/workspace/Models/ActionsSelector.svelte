@@ -31,7 +31,6 @@
 	emptyLabel={$i18n.t('No actions found')}
 	emptyHint={$i18n.t('Add actions in the Functions workspace.')}
 	workspaceHref={$user?.role === 'admin' ? '/admin/functions' : ''}
-	variant="dropdown"
 	on:select={(e) => {
 		selectedActionIds = selectedActionIds.includes(e.detail.id)
 			? selectedActionIds.filter((id) => id !== e.detail.id)

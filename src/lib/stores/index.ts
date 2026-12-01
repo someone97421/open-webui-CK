@@ -11,7 +11,7 @@ import type { ModelConfig } from '$lib/apis';
 import type { Banner } from '$lib/types';
 import type { FolderDetails } from './folderStates';
 import type { Socket } from 'socket.io-client';
-import type { AudioQueue, NotificationSoundStyle } from '$lib/utils/audio';
+import type { NotificationSoundStyle } from '$lib/utils/audio';
 import type { I18nOverrides } from '$lib/utils/translationDictionary';
 
 import emojiShortCodes from '$lib/emoji-shortcodes.json';
@@ -71,7 +71,6 @@ export const shortCodesToEmojis = writable(
 	}, {})
 );
 
-export const TTSWorker = writable(null);
 
 export const chatId = writable('');
 export const chatTitle = writable('');
@@ -183,7 +182,6 @@ export const visibleControls = derived(
 		) as Record<ControlId, boolean>
 );
 
-export const audioQueue = writable<AudioQueue | null>(null);
 export type ChatQueuedMessage = {
 	id: string;
 	prompt: string;
@@ -236,12 +234,9 @@ export const showTabs = writable<
 	| boolean
 	| 'comments'
 	| 'chat'
-	| 'voice'
 	| (CommentTarget & { tab: 'comments'; comment_id?: string })
 >(false);
 export const showEmbeds = writable(false);
-/** A voice call is open in the main chat's voice tab. */
-export const voiceCall = writable(false);
 export const showFileNav = writable<{
 	machineId: string;
 	directory: string;
@@ -342,8 +337,6 @@ type Settings = {
 	detectArtifacts?: boolean;
 	showUpdateToast?: boolean;
 	showChangelog?: boolean;
-	showEmojiInCall?: boolean;
-	voiceInterruption?: boolean;
 	collapseCodeBlocks?: boolean;
 	codeBlockWrap?: boolean;
 	codeBlockLineNumbers?: boolean;
@@ -386,10 +379,6 @@ type Settings = {
 	chatBubble?: boolean;
 	copyFormatted?: boolean;
 	models?: string[];
-	conversationMode?: boolean;
-	speechAutoSend?: boolean;
-	responseAutoPlayback?: boolean;
-	audio?: AudioSettings;
 	showUsername?: boolean;
 	notificationEnabled?: boolean;
 	highContrastMode?: boolean;
@@ -427,16 +416,6 @@ type ModelOptions = {
 	stop?: boolean;
 };
 
-type AudioSettings = {
-	stt?: any;
-	tts?: any;
-	STTEngine?: string;
-	TTSEngine?: string;
-	speaker?: string;
-	model?: string;
-	nonLocalVoices?: boolean;
-};
-
 type TitleSettings = {
 	auto?: boolean;
 	model?: string;
@@ -463,13 +442,6 @@ type Config = {
 	metadata?: {
 		auth_logo_position?: 'center' | 'top-right';
 		login_footer?: string;
-	};
-	audio?: {
-		realtime?: { enabled: boolean; model: string; voice: string };
-		call?: { enabled: boolean };
-		voice_note?: { enabled: boolean };
-		stt: { enabled: boolean; engine: string };
-		tts: { engine: string; voice: string; split_on: string };
 	};
 	license_metadata: any;
 	status: boolean;

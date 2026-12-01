@@ -27,7 +27,6 @@ from open_webui.config import (
     CODE_INTERPRETER_PYODIDE_PROMPT,
     DEFAULT_CODE_INTERPRETER_PROMPT,
     DEFAULT_TOOLS_FUNCTION_CALLING_PROMPT_TEMPLATE,
-    DEFAULT_VOICE_MODE_PROMPT_TEMPLATE,
 )
 from open_webui.constants import TASKS
 from open_webui.env import (
@@ -2654,17 +2653,6 @@ async def process_chat_payload(request, form_data, user, metadata, model, *, bro
         metadata['code_interpreter_engine'] = 'pyodide'
     extra_params['__features__'] = features
     if features:
-        if 'voice' in features and features['voice']:
-            if await Config.get('task.voice.prompt.enable'):
-                template = await Config.get('task.voice.prompt_template')
-                if not template:
-                    template = DEFAULT_VOICE_MODE_PROMPT_TEMPLATE
-
-                form_data['messages'] = add_or_update_system_message(
-                    template,
-                    form_data['messages'],
-                )
-
         if not use_builtin_tools and await memory_context_enabled(user, features):
             form_data = await add_memory_context(request, form_data, user, model)
 

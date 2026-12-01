@@ -9,7 +9,7 @@
 		browserReferenceNodeName,
 		readBrowserReference
 	} from './RichTextInput/BrowserReference';
-	import { mobile, voiceCall, skills, machineSkills } from '$lib/stores';
+	import { mobile, skills, machineSkills } from '$lib/stores';
 
 	marked.use({
 		breaks: true,
@@ -443,8 +443,8 @@
 	export let insertPromptAsRichText = false;
 	export let floatingMenuPlacement = 'bottom-start';
 
-	// Avoid opening the mobile keyboard or stealing focus from the call overlay.
-	$: suppressAutoFocus = messageInput && ($mobile || $voiceCall);
+	// Avoid opening the mobile keyboard.
+	$: suppressAutoFocus = messageInput && $mobile;
 
 	let content = null;
 	let htmlValue = '';
@@ -1185,7 +1185,7 @@
 			],
 			content: provider ? undefined : content,
 			editable,
-			autofocus: autofocus && messageInput && !$mobile && !$voiceCall,
+			autofocus: autofocus && messageInput && !$mobile,
 			onTransaction: ({ transaction }) => {
 				if (!editor) return;
 

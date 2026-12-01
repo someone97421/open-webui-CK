@@ -881,11 +881,6 @@ if not isinstance(rapidocr_params, dict):
 
 RAPIDOCR_PARAMS = rapidocr_params
 
-# When enabled, skips pydub-based preprocessing (format conversion, compression,
-# and chunked splitting) before sending files to processing engines. Useful when
-# the upstream provider handles these steps or when ffmpeg is unavailable.
-BYPASS_PYDUB_PREPROCESSING = USE_SLIM or os.getenv('BYPASS_PYDUB_PREPROCESSING', 'False').lower() == 'true'
-
 # When disabled (default), the OpenAI catch-all proxy endpoint (/{path:path})
 # is blocked. Enable only if you need direct passthrough to upstream OpenAI-
 # compatible APIs for endpoints not natively handled by Open WebUI.

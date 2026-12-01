@@ -19,7 +19,6 @@ type ShortcutRegistry = {
 export enum Shortcut {
 	// Workspace tabs
 	QUICK_OPEN = 'quickOpen',
-	VOICE_NOTE = 'voiceNote',
 	OPEN_FILES = 'openFiles',
 	OPEN_DESKTOP = 'openDesktop',
 	NEW_CHAT_TAB = 'newChatTab',
@@ -37,7 +36,6 @@ export enum Shortcut {
 	NEW_TEMPORARY_CHAT = 'newTemporaryChat',
 	DELETE_CHAT = 'deleteChat',
 	OPEN_MODEL_SELECTOR = 'openModelSelector',
-	TOGGLE_DICTATION = 'toggleDictation',
 	NAVIGATE_CHAT_UP = 'navigateChatUp',
 	NAVIGATE_CHAT_DOWN = 'navigateChatDown',
 
@@ -66,15 +64,11 @@ export enum Shortcut {
 	DENY_TOOL_CALL = 'denyToolCall',
 	COPY_LAST_CODE_BLOCK = 'copyLastCodeBlock',
 	COPY_LAST_RESPONSE = 'copyLastResponse',
-	STOP_GENERATING = 'stopGenerating',
-
-	//Voice
-	TOGGLE_MUTE = 'toggleMute'
+	STOP_GENERATING = 'stopGenerating'
 }
 
 export const CONFIGURABLE_SHORTCUTS = [
 	Shortcut.QUICK_OPEN,
-	Shortcut.VOICE_NOTE,
 	Shortcut.OPEN_FILES,
 	Shortcut.OPEN_DESKTOP,
 	Shortcut.NEW_CHAT_TAB,
@@ -92,7 +86,6 @@ export const CONFIGURABLE_SHORTCUTS = [
 	Shortcut.NEW_TEMPORARY_CHAT,
 	Shortcut.DELETE_CHAT,
 	Shortcut.OPEN_MODEL_SELECTOR,
-	Shortcut.TOGGLE_DICTATION,
 	Shortcut.NAVIGATE_CHAT_UP,
 	Shortcut.NAVIGATE_CHAT_DOWN,
 	Shortcut.SEARCH,
@@ -116,7 +109,6 @@ export type KeybindingsMap = Record<ConfigurableShortcut, string>;
 
 export const DEFAULT_KEYBINDINGS: KeybindingsMap = {
 	[Shortcut.QUICK_OPEN]: 'Cmd+P',
-	[Shortcut.VOICE_NOTE]: 'Cmd+Alt+M',
 	[Shortcut.OPEN_FILES]: 'Cmd+Shift+E',
 	[Shortcut.OPEN_DESKTOP]: 'Cmd+Alt+D',
 	[Shortcut.NEW_CHAT_TAB]: 'Cmd+Alt+O',
@@ -134,7 +126,6 @@ export const DEFAULT_KEYBINDINGS: KeybindingsMap = {
 	[Shortcut.NEW_TEMPORARY_CHAT]: "Cmd+Shift+'",
 	[Shortcut.DELETE_CHAT]: 'Cmd+Shift+Backspace',
 	[Shortcut.OPEN_MODEL_SELECTOR]: 'Cmd+Shift+M',
-	[Shortcut.TOGGLE_DICTATION]: 'Cmd+Shift+L',
 	[Shortcut.NAVIGATE_CHAT_UP]: '',
 	[Shortcut.NAVIGATE_CHAT_DOWN]: '',
 	[Shortcut.SEARCH]: 'Cmd+K',
@@ -263,12 +254,6 @@ export function matchKeybinding(event: KeyboardEvent): ConfigurableShortcut | nu
 }
 
 export const shortcuts: ShortcutRegistry = {
-	[Shortcut.VOICE_NOTE]: {
-		name: (t) => t('settings.personal.shortcuts.voiceNote.label'),
-		keys: [],
-		category: 'Tabs',
-		configurable: true
-	},
 	[Shortcut.QUICK_OPEN]: {
 		name: (t) => t('settings.personal.shortcuts.quickOpen.label'),
 		keys: [],
@@ -365,12 +350,6 @@ export const shortcuts: ShortcutRegistry = {
 	[Shortcut.OPEN_MODEL_SELECTOR]: {
 		name: (t) => t('settings.personal.shortcuts.openModelSelector.label'),
 		keys: ['mod', 'shift', 'M'],
-		category: 'Chat',
-		configurable: true
-	},
-	[Shortcut.TOGGLE_DICTATION]: {
-		name: (t) => t('settings.personal.shortcuts.toggleDictation.label'),
-		keys: ['mod', 'shift', 'L'],
 		category: 'Chat',
 		configurable: true
 	},
@@ -519,13 +498,5 @@ export const shortcuts: ShortcutRegistry = {
 		keys: ['mod', 'shift', ';'],
 		category: 'Message',
 		configurable: true
-	},
-
-	//Voice
-	[Shortcut.TOGGLE_MUTE]: {
-		name: (t) => t('settings.personal.shortcuts.toggleMute.label'),
-		keys: ['M'],
-		category: 'Voice',
-		tooltip: 'Only active during Voice Mode.'
 	}
 };

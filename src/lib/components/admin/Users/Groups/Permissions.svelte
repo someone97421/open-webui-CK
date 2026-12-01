@@ -887,54 +887,6 @@
 		<div class="flex flex-col w-full">
 			<div class="flex w-full justify-between my-1">
 				<div class=" self-center text-xs font-normal">
-					{$i18n.t('Allow Speech to Text')}
-				</div>
-				<Switch bind:state={permissions.chat.stt} ariaLabel={$i18n.t('Allow Speech to Text')} />
-			</div>
-			{#if defaultPermissions?.chat?.stt && !permissions.chat.stt}
-				<div>
-					<div class="text-xs text-base-500">
-						{$i18n.t('This is a default user permission and will remain enabled.')}
-					</div>
-				</div>
-			{/if}
-		</div>
-
-		<div class="flex flex-col w-full">
-			<div class="flex w-full justify-between my-1">
-				<div class=" self-center text-xs font-normal">
-					{$i18n.t('Allow Text to Speech')}
-				</div>
-				<Switch bind:state={permissions.chat.tts} ariaLabel={$i18n.t('Allow Text to Speech')} />
-			</div>
-			{#if defaultPermissions?.chat?.tts && !permissions.chat.tts}
-				<div>
-					<div class="text-xs text-base-500">
-						{$i18n.t('This is a default user permission and will remain enabled.')}
-					</div>
-				</div>
-			{/if}
-		</div>
-
-		<div class="flex flex-col w-full">
-			<div class="flex w-full justify-between my-1">
-				<div class=" self-center text-xs font-normal">
-					{$i18n.t('Allow Call')}
-				</div>
-				<Switch bind:state={permissions.chat.call} ariaLabel={$i18n.t('Allow Call')} />
-			</div>
-			{#if defaultPermissions?.chat?.call && !permissions.chat.call}
-				<div>
-					<div class="text-xs text-base-500">
-						{$i18n.t('This is a default user permission and will remain enabled.')}
-					</div>
-				</div>
-			{/if}
-		</div>
-
-		<div class="flex flex-col w-full">
-			<div class="flex w-full justify-between my-1">
-				<div class=" self-center text-xs font-normal">
 					{$i18n.t('Allow Multiple Models in Chat')}
 				</div>
 				<Switch

@@ -14,7 +14,7 @@
 		shortcuts
 	} from '$lib/shortcuts';
 	import type { KeybindingsMap, ShortcutDefinition } from '$lib/shortcuts';
-	import { config, settings, user } from '$lib/stores';
+	import { settings, user } from '$lib/stores';
 	import { canManageChats, canUseTemporaryChats } from '$lib/utils/settings-access';
 	import Switch from '$lib/components/common/Switch.svelte';
 	import XMark from '$lib/components/icons/XMark.svelte';
@@ -55,12 +55,6 @@
 				return false;
 			}
 			if (id === Shortcut.DELETE_CHAT && !canManageChats({ user: $user, config: null }, 'delete')) {
-				return false;
-			}
-			if (id === Shortcut.TOGGLE_DICTATION && !($config?.audio?.stt?.enabled ?? true)) {
-				return false;
-			}
-			if (shortcut.category === 'Voice' && !($config?.audio?.call?.enabled ?? true)) {
 				return false;
 			}
 			if (!shortcut.setting) {
@@ -205,7 +199,6 @@
 					<!-- {$i18n.t('New Temporary Chat')} -->
 					<!-- {$i18n.t('Delete Chat')} -->
 					<!-- {$i18n.t('Open Model Selector')} -->
-					<!-- {$i18n.t('Toggle Dictation')} -->
 					<!-- {$i18n.t('Navigate to Previous Chat')} -->
 					<!-- {$i18n.t('Navigate to Next Chat')} -->
 					<!-- {$i18n.t('Search')} -->
@@ -235,9 +228,6 @@
 					<!-- {$i18n.t('Only active when the chat input is in focus and an LLM is generating a response.')} -->
 					<!-- {$i18n.t('Only can be triggered when the chat input is in focus.')} -->
 
-					<!-- {$i18n.t('Voice')} -->
-					<!-- {$i18n.t('Toggle Mute')} -->
-					<!-- {$i18n.t('Only active during Voice Mode.')} -->
 					<!-- {$i18n.t('Reset Defaults')} -->
 					<!-- {$i18n.t('Press keys...')} -->
 					<!-- {$i18n.t('Unassigned')} -->

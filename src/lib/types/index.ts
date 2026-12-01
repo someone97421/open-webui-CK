@@ -9,12 +9,6 @@ export type Banner = {
 	timestamp: number;
 };
 
-export enum TTS_RESPONSE_SPLIT {
-	PUNCTUATION = 'punctuation',
-	PARAGRAPHS = 'paragraphs',
-	NONE = 'none'
-}
-
 export type MachineContext = {
 	machineId: string | null;
 	currentDirectory: string;
@@ -36,7 +30,6 @@ export type ChatContext = {
 	chatId: typeof import('$lib/stores').chatId;
 	models: typeof import('$lib/stores').models;
 	temporary: typeof import('$lib/stores').temporaryChat;
-	audioQueue: typeof import('$lib/stores').audioQueue;
 	submitPrompt?: (prompt: string) => void;
 	/** The folder the chat's file panel shows on a machine, if it shows one there. */
 	getCurrentDirectory?: (machineId: string | null) => string | undefined;

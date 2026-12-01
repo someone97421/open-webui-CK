@@ -12,7 +12,6 @@ export type TabKind =
 	| 'desktop'
 	| 'artifacts'
 	| 'preview'
-	| 'voice'
 	| 'comments'
 	| 'overview';
 export type Tab = {

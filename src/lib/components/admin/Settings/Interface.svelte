@@ -47,8 +47,6 @@
 		ENABLE_RETRIEVAL_QUERY_GENERATION: true,
 		QUERY_GENERATION_PROMPT_TEMPLATE: '',
 		TOOLS_FUNCTION_CALLING_PROMPT_TEMPLATE: '',
-		ENABLE_VOICE_MODE_PROMPT: true,
-		VOICE_MODE_PROMPT_TEMPLATE: ''
 	};
 
 	let chatConfig = {
@@ -182,8 +180,6 @@
 		TITLE_GENERATION_PROMPT_TEMPLATE: $i18n.t(
 			'settings.admin.interface.titleGenerationPrompt.label'
 		),
-		ENABLE_VOICE_MODE_PROMPT: $i18n.t('settings.admin.interface.voiceModePrompt.label'),
-		VOICE_MODE_PROMPT_TEMPLATE: $i18n.t('settings.admin.interface.promptTemplate.label'),
 		ENABLE_FOLLOW_UP_GENERATION: $i18n.t('settings.admin.interface.followUpGeneration.label'),
 		FOLLOW_UP_GENERATION_PROMPT_TEMPLATE: $i18n.t(
 			'settings.admin.interface.followUpGenerationPrompt.label'
@@ -882,30 +878,6 @@
 						<Textarea
 							className={textareaClass}
 							bind:value={taskConfig.TITLE_GENERATION_PROMPT_TEMPLATE}
-							maxSize={300}
-							placeholder={$i18n.t(
-								'Leave empty to use the default prompt, or enter a custom prompt'
-							)}
-						/>
-					</AdminSettingField>
-				{/if}
-
-				<AdminSettingRow
-					label={$i18n.t('settings.admin.interface.voiceModePrompt.label')}
-					description={$i18n.t('settings.admin.interface.voiceModePrompt.description')}
-					let:labelId
-				>
-					<Switch bind:state={taskConfig.ENABLE_VOICE_MODE_PROMPT} ariaLabelledbyId={labelId} />
-				</AdminSettingRow>
-
-				{#if taskConfig.ENABLE_VOICE_MODE_PROMPT}
-					<AdminSettingField
-						label={$i18n.t('settings.admin.interface.promptTemplate.label')}
-						description={$i18n.t('settings.admin.interface.promptTemplate.description')}
-					>
-						<Textarea
-							className={textareaClass}
-							bind:value={taskConfig.VOICE_MODE_PROMPT_TEMPLATE}
 							maxSize={300}
 							placeholder={$i18n.t(
 								'Leave empty to use the default prompt, or enter a custom prompt'

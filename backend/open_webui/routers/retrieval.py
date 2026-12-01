@@ -128,6 +128,7 @@ from open_webui.utils.access_control.files import has_access_to_file
 from open_webui.utils.auth import get_admin_user, get_verified_user
 from open_webui.utils.misc import (
     calculate_sha256_string,
+    get_audio_content_type,
     sanitize_text_for_db,
 )
 from pydantic import BaseModel, Field
@@ -1691,6 +1692,18 @@ async def index_file(
         if not await has_access_to_file(file.id, 'write', user, db=db):
             file = None
 
+    if file and get_audio_content_type((file.meta or {}).get('content_type'), file.filename):
+        if form_data.collection_name is not None:
+            await _validate_collection_access([form_data.collection_name], user, access_type='write')
+        if form_data.content is not None:
+            raise HTTPException(status_code=400, detail=ERROR_MESSAGES.FILE_NOT_SUPPORTED)
+        return {
+            'status': True,
+            'collection_name': None,
+            'filename': file.filename,
+            'content': (file.data or {}).get('content') or '',
+        }
+
     if file:
         try:
             collection_name = form_data.collection_name
@@ -1703,14 +1716,9 @@ async def index_file(
             collection_names = [collection_name]
 
             if form_data.content:
-                # Update the content in the file
-                # Usage: /files/{file_id}/data/content/update, /files/ (audio file upload pipeline)
-
                 try:
-                    # /files/{file_id}/data/content/update
                     await ASYNC_VECTOR_DB_CLIENT.delete_collection(collection_name=file_collection_name)
                 except Exception:
-                    # Audio file upload pipeline
                     pass
 
                 docs = [
@@ -3109,6 +3117,7 @@ async def process_files_batch(
 
     file_results: list[BatchProcessFilesResult] = []
     file_errors: list[BatchProcessFilesResult] = []
+    media_results: list[BatchProcessFilesResult] = []
     file_updates: list[FileUpdateForm] = []
     seen_hashes: set[str] = set()
 
@@ -3136,6 +3145,10 @@ async def process_files_batch(
                         error='Permission denied: not file owner',
                     )
                 )
+                continue
+
+            if get_audio_content_type((db_file.meta or {}).get('content_type'), db_file.filename):
+                media_results.append(BatchProcessFilesResult(file_id=file.id, status='completed'))
                 continue
 
             text_content = file.data.get('content', '')
@@ -3203,6 +3216,8 @@ async def process_files_batch(
             for file_result in file_results:
                 file_result.status = 'failed'
                 file_errors.append(BatchProcessFilesResult(file_id=file_result.file_id, status='failed', error=str(e)))
+
+    file_results.extend(media_results)
 
     response = BatchProcessFilesResponse(results=file_results, errors=file_errors)
     await publish_event(

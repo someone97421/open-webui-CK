@@ -1818,7 +1818,6 @@ async def update_chat_params(
 # Update Chat Message By Id
 class MessageForm(BaseModel):
     content: str | None = None
-    voice: dict | None = None
 
 
 @router.post('/{id}/messages/{message_id}', response_model=ChatResponse | None)
@@ -1853,18 +1852,9 @@ async def update_chat_message_by_id(
             detail=ERROR_MESSAGES.ACCESS_PROHIBITED,
         )
 
-    updates = {}
-    if form_data.content is not None:
-        updates['content'] = form_data.content
-    if form_data.voice is not None:
-        if len(JSONCodec.dumps(form_data.voice)) > 100000:
-            raise HTTPException(400, 'Voice metadata is too large')
-        if not message:
-            raise HTTPException(404, ERROR_MESSAGES.NOT_FOUND)
-        updates['meta'] = {'voice': form_data.voice}
-    if not updates:
+    if form_data.content is None:
         raise HTTPException(400, 'No message changes supplied')
-    chat = await Chats.upsert_message_to_chat_by_id_and_message_id(id, message_id, updates)
+    chat = await Chats.upsert_message_to_chat_by_id_and_message_id(id, message_id, {'content': form_data.content})
 
     event_emitter = await get_event_emitter(
         {
@@ -1878,11 +1868,11 @@ async def update_chat_message_by_id(
     if event_emitter:
         await event_emitter(
             {
-                'type': 'chat:message' if form_data.content is not None else 'chat:message:voice',
+                'type': 'chat:message',
                 'data': {
                     'chat_id': id,
                     'message_id': message_id,
-                    **({'content': form_data.content} if form_data.content is not None else {'voice': form_data.voice}),
+                    'content': form_data.content,
                 },
             }
         )

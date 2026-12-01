@@ -1,7 +1,6 @@
 <script lang="ts">
 	import { getContext, onMount, tick } from 'svelte';
 	import NativeDesktop from './NativeDesktop.svelte';
-	import DesktopAudio from './DesktopAudio.svelte';
 	import { toast } from 'svelte-sonner';
 	import type RFB from '@novnc/novnc';
 	import Icon from '../FileNav/Icon.svelte';
@@ -21,7 +20,6 @@
 	let native: NativeDesktop;
 	let transport = 'vnc';
 	let clipboardAvailable = true;
-	let audioAvailable = false;
 	const send = (message: Record<string, unknown>) => {
 		if (socket?.readyState === WebSocket.OPEN) socket.send(JSON.stringify(message));
 	};
@@ -69,13 +67,11 @@
 		try {
 			const info = await machineRequest<{
 				transport?: string;
-				audio?: boolean;
 				clipboard?: boolean;
 			}>(target, '/desktop');
 			if (version !== generation) return;
 			transport = info.transport ?? 'vnc';
 			clipboardAvailable = info.clipboard !== false;
-			audioAvailable = info.audio === true;
 			await tick();
 			if (version !== generation) return;
 			if (transport === 'frames') {
@@ -212,9 +208,6 @@
 					on:click={connect}>{$i18n.t('Retry')}</button
 				>{/if}
 		</div>
-	{/if}
-	{#if audioAvailable && active && !status && !error}
-		<DesktopAudio {target} {fullscreenEnabled} />
 	{/if}
 	{#if fullscreenEnabled}
 		<button

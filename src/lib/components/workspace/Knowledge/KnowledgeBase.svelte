@@ -16,7 +16,7 @@
 
 	const i18n = getContext<Writable<i18nType>>('i18n');
 
-	import { config, user, settings } from '$lib/stores';
+	import { config, user } from '$lib/stores';
 
 	import { uploadFile } from '$lib/apis/files';
 	import {
@@ -314,16 +314,9 @@
 		fileItem: { itemId: string; directory_id: string | null }
 	) => {
 		try {
-			let metadata = {
+			const metadata = {
 				knowledge_id: knowledge.id,
-				directory_id: fileItem.directory_id,
-				// If the file is an audio file, provide the language for STT.
-				...((file.type.startsWith('audio/') || file.type.startsWith('video/')) &&
-				$settings?.audio?.stt?.language
-					? {
-							language: $settings?.audio?.stt?.language
-						}
-					: {})
+				directory_id: fileItem.directory_id
 			};
 
 			const uploadedFile = await uploadFile(

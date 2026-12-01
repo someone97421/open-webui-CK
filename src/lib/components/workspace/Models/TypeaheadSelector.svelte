@@ -5,7 +5,6 @@
 	import Dropdown from '$lib/components/common/Dropdown.svelte';
 	import Search from '$lib/components/icons/Search.svelte';
 	import ChevronRight from '$lib/components/icons/ChevronRight.svelte';
-	import TTSVoiceInput from './TTSVoiceInput.svelte';
 	import ModelSettingToggle from './ModelSettingToggle.svelte';
 
 	type Item = {
@@ -29,10 +28,8 @@
 	export let workspaceHref = '';
 	export let disabled = false;
 	export let id = 'typeahead-selector';
-	export let className = 'w-full';
 	export let selectedIds: string[] | null = null;
 	export let defaultIds: string[] | null = null;
-	export let variant: 'inline' | 'dropdown' = 'inline';
 
 	const i18n: any = getContext('i18n');
 
@@ -79,7 +76,7 @@
 		.slice(0, 3)
 		.map((item) => resolveLocalizedResource(item, $i18n.language))
 		.join(', ');
-	$: if (variant === 'dropdown' && show) {
+	$: if (show) {
 		tick().then(() => inputElement?.focus());
 	}
 
@@ -104,7 +101,6 @@
 	};
 </script>
 
-{#if variant === 'dropdown'}
 	<Dropdown
 		bind:this={dropdown}
 		anchorElement={valueElement}
@@ -277,20 +273,3 @@
 			</div>
 		</div>
 	</Dropdown>
-{:else}
-	<div class="mb-1 block">
-		<TTSVoiceInput
-			{id}
-			voices={items}
-			{placeholder}
-			{className}
-			{selectedIds}
-			bind:value
-			on:select={(e) => {
-				dispatch('select', e.detail);
-				if (selectedIds === null) value = '';
-			}}
-			on:enableall={(e) => dispatch('enableall', e.detail)}
-		/>
-	</div>
-{/if}

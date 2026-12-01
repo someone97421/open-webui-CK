@@ -107,44 +107,8 @@ class ModelParams(BaseModel):
     )
 
 
-class ModelVoice(BaseModel):
-    voice: str | None = Field(default=None, min_length=1, max_length=200, pattern=r'^\S+$')
-
-
 class ModelSubagents(BaseModel):
     model_ids: list[str] = Field(default_factory=list)
-
-
-class ModelAvatarAnimation(BaseModel):
-    model_config = ConfigDict(extra='forbid')
-    file_id: str = Field(pattern=r'^[a-fA-F0-9]{8}-[a-fA-F0-9]{4}-[a-fA-F0-9]{4}-[a-fA-F0-9]{4}-[a-fA-F0-9]{12}$')
-
-
-class ModelAvatarGesture(ModelAvatarAnimation):
-    name: str = Field(pattern=r'^[a-z][a-z0-9_]{0,47}$')
-    description: str = Field(min_length=1, max_length=500)
-
-
-class ModelVoiceAvatar(BaseModel):
-    model_config = ConfigDict(extra='forbid', allow_inf_nan=False)
-
-    file_id: str = Field(pattern=r'^[a-fA-F0-9]{8}-[a-fA-F0-9]{4}-[a-fA-F0-9]{4}-[a-fA-F0-9]{4}-[a-fA-F0-9]{12}$')
-    states: dict[Literal['idle', 'listening', 'speaking'], ModelAvatarAnimation] = Field(default_factory=dict)
-    gestures: list[ModelAvatarGesture] = Field(default_factory=list, max_length=16)
-
-    @model_validator(mode='before')
-    @classmethod
-    def discard_legacy_movement_settings(cls, value):
-        if isinstance(value, dict):
-            return {key: item for key, item in value.items() if key not in {'preset', 'movement', 'mouth', 'gaze'}}
-        return value
-
-    @model_validator(mode='after')
-    def unique_gestures(self):
-        names = [gesture.name for gesture in self.gestures]
-        if len(set(names)) != len(names) or any(not gesture.description.strip() for gesture in self.gestures):
-            raise ValueError('Gestures need unique names and a description.')
-        return self
 
 
 class ModelMeta(BaseModel):
@@ -157,8 +121,6 @@ class ModelMeta(BaseModel):
     capabilities: dict | None = None
     knowledge: list[Any] | None = None
     subagents: ModelSubagents | None = None
-    voice: ModelVoice | None = None
-    voice_avatar: ModelVoiceAvatar | None = None
 
     model_config = ConfigDict(extra='allow')
 
@@ -292,6 +254,10 @@ class ModelsTable:
         if is_nested_too_deep(data['meta']) or is_nested_too_deep(data['params']):
             raise HTTPException(400, 'Model meta and params are nested too deeply')
         data['meta'].pop('chat_variables_schema', None)
+        if current is not None:
+            for key in ('voice', 'voice_avatar'):
+                if key in (current.meta or {}):
+                    data['meta'].setdefault(key, current.meta[key])
         snapshot = model_snapshot(data)
         if current is None:
             entry = ModelHistories.new_entry(form.id, snapshot, user_id, commit_message=form.commit_message)
@@ -431,7 +397,7 @@ class ModelsTable:
     async def get_model_owner_ids_by_file_id(
         self, file_id: str, db: AsyncSession | None = None, include_background: bool = False
     ) -> dict[str, str]:
-        """Find file references; include_background adds read-only background/profile/avatar assets."""
+        """Find file references; include_background adds read-only background and profile assets."""
         async with get_async_db_context(db) as db:
             # File ids are server-generated uuids, so the text match can only over-match.
             result = await db.execute(
@@ -452,14 +418,6 @@ class ModelsTable:
                     and (
                         f'/api/v1/files/{file_id}/content'
                         in (meta.get('background_image_url'), meta.get('profile_image_url'))
-                        or (meta.get('voice_avatar') or {}).get('file_id') == file_id
-                        or any(
-                            asset.get('file_id') == file_id
-                            for asset in (
-                                list((meta.get('voice_avatar') or {}).get('states', {}).values())
-                                + (meta.get('voice_avatar') or {}).get('gestures', [])
-                            )
-                        )
                     )
                 )
             }
