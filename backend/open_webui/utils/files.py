@@ -506,6 +506,14 @@ async def inline_gemini_attachments(
             else:
                 part = skipped(name) if hinted else None
             if part:
+                if part.get('type') in ('audio_url', 'video_url', 'file'):
+                    cached_mime = cache[file_id][0] if file_id and file_id in cache else ''
+                    mime = cached_mime or _gemini_media_mime(file.get('content_type'), name)
+                    label = f'{name[:200]} ({mime})' if mime else name[:200]
+                    parts.append({
+                        'type': 'text',
+                        'text': f'[以下为附件 {label} 的原始媒体内容，可直接原生理解，无需调用 view_file 读取文本]',
+                    })
                 parts.append(part)
         if parts:
             message['content'] = parts

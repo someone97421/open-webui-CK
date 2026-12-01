@@ -8,6 +8,7 @@ IMPORTANT: DO NOT IMPORT THIS MODULE DIRECTLY IN OTHER PARTS OF THE CODEBASE.
 
 import asyncio
 import logging
+import mimetypes
 import ntpath
 import time
 from typing import Literal, Optional
@@ -3105,6 +3106,16 @@ async def view_file(
         if file.data:
             content = file.data.get('content', '')
 
+        content_type = (file.meta or {}).get('content_type') or ''
+        guessed_type = content_type or (mimetypes.guess_type(file.filename or '')[0] or '')
+        media_note = None
+        if not content and guessed_type.startswith(('audio/', 'video/', 'image/')):
+            media_note = (
+                'Binary media file with no extracted text in view_file. '
+                'If the media is attached natively in this conversation, inspect it directly; '
+                'otherwise use a dedicated audio/video/media tool if available.'
+            )
+
         total_chars = len(content)
 
         # Line-based addressing (overrides char-based offset/max_chars)
@@ -3124,6 +3135,10 @@ async def view_file(
                 'total_lines': total_lines,
                 'showing_lines': f'{start_index + 1}-{end_index}',
             }
+            if content_type:
+                result['content_type'] = content_type
+            if media_note:
+                result['note'] = media_note
             if is_truncated:
                 result['truncated'] = True
                 result['next_start_line'] = end_index + 1
@@ -3145,6 +3160,10 @@ async def view_file(
             'updated_at': file.updated_at,
             'created_at': file.created_at,
         }
+        if content_type:
+            result['content_type'] = content_type
+        if media_note:
+            result['note'] = media_note
 
         if is_truncated or offset > 0:
             result['truncated'] = is_truncated
