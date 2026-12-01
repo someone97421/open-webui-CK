@@ -8,6 +8,7 @@
 	import { getOpenAIConfig, updateOpenAIConfig, getOpenAIModels } from '$lib/apis/openai';
 	import { getModels as _getModels, getBackendConfig } from '$lib/apis';
 	import { getConnectionsConfig, setConnectionsConfig } from '$lib/apis/configs';
+	import type { ApiConnection, ApiConnectionConfig } from '$lib/types/connections';
 
 	import { config, models, settings, user } from '$lib/stores';
 
@@ -32,46 +33,56 @@
 
 	// External
 	let OLLAMA_BASE_URLS: string[] = [''];
-	let OLLAMA_API_CONFIGS: any = {};
+	let OLLAMA_API_CONFIGS: Record<number, ApiConnectionConfig> = {};
 
 	let OPENAI_API_KEYS: string[] = [''];
 	let OPENAI_API_BASE_URLS: string[] = [''];
-	let OPENAI_API_CONFIGS: any = {};
+	let OPENAI_API_CONFIGS: Record<number, ApiConnectionConfig> = {};
 
 	let ENABLE_OPENAI_API: null | boolean = null;
 	let ENABLE_OLLAMA_API: null | boolean = null;
 
 	let connectionsConfig: any = null;
 
-	let pipelineUrls: Record<string, boolean> = {};
+	let pipelineFlags: boolean[] = [];
 	let showAddOpenAIConnectionModal = false;
 	let showAddOllamaConnectionModal = false;
 	let modelListRefreshing = false;
 
+	const indexConnectionConfigs = (
+		urls: string[],
+		configs: Record<string, ApiConnectionConfig> = {}
+	): Record<number, ApiConnectionConfig> =>
+		Object.fromEntries(urls.map((url, idx) => [idx, { ...(configs[idx] ?? configs[url]) }]));
+
+	const refreshPipelineFlags = async () => {
+		const urls = OPENAI_API_BASE_URLS;
+		pipelineFlags = [];
+		if (!ENABLE_OPENAI_API) return;
+
+		const flags = await Promise.all(
+			urls.map(async (_, idx) => {
+				if (OPENAI_API_CONFIGS[idx]?.enable === false) return false;
+				const res = await getOpenAIModels(localStorage.token, idx).catch(() => null);
+				return Boolean(res?.pipelines);
+			})
+		);
+		if (urls === OPENAI_API_BASE_URLS && ENABLE_OPENAI_API) {
+			pipelineFlags = flags;
+		}
+	};
+
 	const updateOpenAIHandler = async () => {
 		if (ENABLE_OPENAI_API !== null) {
 			// Remove trailing slashes
-			OPENAI_API_BASE_URLS = OPENAI_API_BASE_URLS.map((url) => url.replace(/\/$/, ''));
+			const urls = OPENAI_API_BASE_URLS.map((url) => url.replace(/\/$/, ''));
+			OPENAI_API_BASE_URLS = urls;
 
-			// Check if API KEYS length is same than API URLS length
-			if (OPENAI_API_KEYS.length !== OPENAI_API_BASE_URLS.length) {
-				// if there are more keys than urls, remove the extra keys
-				if (OPENAI_API_KEYS.length > OPENAI_API_BASE_URLS.length) {
-					OPENAI_API_KEYS = OPENAI_API_KEYS.slice(0, OPENAI_API_BASE_URLS.length);
-				}
-
-				// if there are more urls than keys, add empty keys
-				if (OPENAI_API_KEYS.length < OPENAI_API_BASE_URLS.length) {
-					const diff = OPENAI_API_BASE_URLS.length - OPENAI_API_KEYS.length;
-					for (let i = 0; i < diff; i++) {
-						OPENAI_API_KEYS.push('');
-					}
-				}
-			}
+			pipelineFlags = [];
 
 			const res = await updateOpenAIConfig(localStorage.token, {
 				ENABLE_OPENAI_API: ENABLE_OPENAI_API,
-				OPENAI_API_BASE_URLS: OPENAI_API_BASE_URLS,
+				OPENAI_API_BASE_URLS: urls,
 				OPENAI_API_KEYS: OPENAI_API_KEYS,
 				OPENAI_API_CONFIGS: OPENAI_API_CONFIGS
 			}).catch((error) => {
@@ -79,6 +90,7 @@
 			});
 
 			if (res) {
+				if (urls === OPENAI_API_BASE_URLS) void refreshPipelineFlags();
 				toast.success($i18n.t('OpenAI API settings updated'));
 				await models.set(await getModels());
 			}
@@ -130,7 +142,7 @@
 		}
 	};
 
-	const addOpenAIConnectionHandler = async (connection: any) => {
+	const addOpenAIConnectionHandler = async (connection: ApiConnection) => {
 		OPENAI_API_BASE_URLS = [...OPENAI_API_BASE_URLS, connection.url];
 		OPENAI_API_KEYS = [...OPENAI_API_KEYS, connection.key];
 		OPENAI_API_CONFIGS[OPENAI_API_BASE_URLS.length - 1] = connection.config;
@@ -138,7 +150,7 @@
 		await updateOpenAIHandler();
 	};
 
-	const addOllamaConnectionHandler = async (connection: any) => {
+	const addOllamaConnectionHandler = async (connection: ApiConnection) => {
 		OLLAMA_BASE_URLS = [...OLLAMA_BASE_URLS, connection.url];
 		OLLAMA_API_CONFIGS[OLLAMA_BASE_URLS.length - 1] = {
 			...connection.config,
@@ -168,41 +180,16 @@
 			ENABLE_OPENAI_API = openaiConfig.ENABLE_OPENAI_API;
 			ENABLE_OLLAMA_API = ollamaConfig.ENABLE_OLLAMA_API;
 
-			OPENAI_API_BASE_URLS = openaiConfig.OPENAI_API_BASE_URLS;
-			OPENAI_API_KEYS = openaiConfig.OPENAI_API_KEYS;
-			OPENAI_API_CONFIGS = openaiConfig.OPENAI_API_CONFIGS;
+			OPENAI_API_BASE_URLS = openaiConfig.OPENAI_API_BASE_URLS ?? [];
+			OPENAI_API_KEYS = OPENAI_API_BASE_URLS.map((_, idx) => openaiConfig.OPENAI_API_KEYS?.[idx] ?? '');
+			OPENAI_API_CONFIGS = indexConnectionConfigs(
+				OPENAI_API_BASE_URLS,
+				openaiConfig.OPENAI_API_CONFIGS
+			);
 
-			OLLAMA_BASE_URLS = ollamaConfig.OLLAMA_BASE_URLS;
-			OLLAMA_API_CONFIGS = ollamaConfig.OLLAMA_API_CONFIGS;
-
-			if (ENABLE_OPENAI_API) {
-				// get url and idx
-				for (const [idx, url] of OPENAI_API_BASE_URLS.entries()) {
-					if (!OPENAI_API_CONFIGS[idx]) {
-						// Legacy support, url as key
-						OPENAI_API_CONFIGS[idx] = OPENAI_API_CONFIGS[url] || {};
-					}
-				}
-
-				OPENAI_API_BASE_URLS.forEach(async (url, idx) => {
-					OPENAI_API_CONFIGS[idx] = OPENAI_API_CONFIGS[idx] || {};
-					if (!(OPENAI_API_CONFIGS[idx]?.enable ?? true)) {
-						return;
-					}
-					const res = await getOpenAIModels(localStorage.token, idx);
-					if (res.pipelines) {
-						pipelineUrls[url] = true;
-					}
-				});
-			}
-
-			if (ENABLE_OLLAMA_API) {
-				for (const [idx, url] of OLLAMA_BASE_URLS.entries()) {
-					if (!OLLAMA_API_CONFIGS[idx]) {
-						OLLAMA_API_CONFIGS[idx] = OLLAMA_API_CONFIGS[url] || {};
-					}
-				}
-			}
+			OLLAMA_BASE_URLS = ollamaConfig.OLLAMA_BASE_URLS ?? [];
+			OLLAMA_API_CONFIGS = indexConnectionConfigs(OLLAMA_BASE_URLS, ollamaConfig.OLLAMA_API_CONFIGS);
+			void refreshPipelineFlags();
 		}
 	});
 
@@ -267,12 +254,12 @@
 						</div>
 
 						<div class="flex flex-col gap-1.5">
-							{#each OPENAI_API_BASE_URLS as url, idx}
+						{#each OPENAI_API_BASE_URLS as _, idx}
 								<OpenAIConnection
 									bind:url={OPENAI_API_BASE_URLS[idx]}
 									bind:key={OPENAI_API_KEYS[idx]}
 									bind:config={OPENAI_API_CONFIGS[idx]}
-									pipeline={pipelineUrls[url] ? true : false}
+									pipeline={pipelineFlags[idx] ?? false}
 									onSubmit={() => {
 										updateOpenAIHandler();
 									}}
@@ -282,7 +269,7 @@
 										);
 										OPENAI_API_KEYS = OPENAI_API_KEYS.filter((key, keyIdx) => idx !== keyIdx);
 
-										let newConfig: any = {};
+										const newConfig: Record<number, ApiConnectionConfig> = {};
 										OPENAI_API_BASE_URLS.forEach((url, newIdx) => {
 											newConfig[newIdx] = OPENAI_API_CONFIGS[newIdx < idx ? newIdx : newIdx + 1];
 										});
@@ -327,7 +314,7 @@
 						</div>
 
 						<div class="flex flex-col gap-1.5">
-							{#each OLLAMA_BASE_URLS as url, idx}
+						{#each OLLAMA_BASE_URLS as _, idx}
 								<OllamaConnection
 									bind:url={OLLAMA_BASE_URLS[idx]}
 									bind:config={OLLAMA_API_CONFIGS[idx]}
@@ -338,7 +325,7 @@
 									onDelete={() => {
 										OLLAMA_BASE_URLS = OLLAMA_BASE_URLS.filter((url, urlIdx) => idx !== urlIdx);
 
-										let newConfig: any = {};
+										const newConfig: Record<number, ApiConnectionConfig> = {};
 										OLLAMA_BASE_URLS.forEach((url, newIdx) => {
 											newConfig[newIdx] = OLLAMA_API_CONFIGS[newIdx < idx ? newIdx : newIdx + 1];
 										});

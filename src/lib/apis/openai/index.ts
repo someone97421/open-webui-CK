@@ -1,4 +1,5 @@
 import { OPENAI_API_BASE_URL, WEBUI_API_BASE_URL, WEBUI_BASE_URL } from '$lib/constants';
+import type { ApiConnection, ApiConnectionConfig } from '$lib/types/connections';
 
 export const getErrorMessage = (err: any, fallback = 'Server connection failed') => {
 	if (Array.isArray(err)) return fallback;
@@ -51,7 +52,7 @@ type OpenAIConfig = {
 	ENABLE_OPENAI_API: boolean;
 	OPENAI_API_BASE_URLS: string[];
 	OPENAI_API_KEYS: string[];
-	OPENAI_API_CONFIGS: object;
+	OPENAI_API_CONFIGS: Record<string, ApiConnectionConfig>;
 };
 
 export const updateOpenAIConfig = async (token: string = '', config: OpenAIConfig) => {
@@ -303,10 +304,7 @@ export const deleteProviderModel = async (token: string, urlIdx: number, model: 
 	return res;
 };
 
-export const verifyOpenAIConnection = async (
-	token: string = '',
-	connection: Record<string, any> = {}
-) => {
+export const verifyOpenAIConnection = async (token: string, connection: ApiConnection) => {
 	const { url, key, config } = connection;
 	if (!url) {
 		throw 'OpenAI: URL is required';
@@ -333,7 +331,7 @@ export const verifyOpenAIConnection = async (
 			return res.json();
 		})
 		.catch((err) => {
-			error = `OpenAI: ${err?.error?.message ?? 'Network Problem'}`;
+			error = `OpenAI: ${getErrorMessage(err, 'Network Problem')}`;
 			return [];
 		});
 

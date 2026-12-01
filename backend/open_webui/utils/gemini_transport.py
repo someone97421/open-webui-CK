@@ -1,0 +1,110 @@
+"""Gemini 原生连接的端点、模型发现和媒体请求体预算。"""
+
+from urllib.parse import urlsplit
+
+from fastapi import HTTPException
+from open_webui.env import AIOHTTP_CLIENT_SESSION_SSL
+from open_webui.utils.json_codec import JSONCodec, dumps_bytes
+
+MAX_REQUEST_BYTES = 18 * 1024 * 1024
+_MAX_MODEL_PAGES = 50
+
+
+def models_url(base_url):
+    base_url = base_url.rstrip('/')
+    if not urlsplit(base_url).path:
+        base_url += '/v1beta'
+    return base_url if base_url.endswith('/models') else base_url + '/models'
+
+
+def gemini_headers(headers, base_url, key, config):
+    custom = {k.lower() for k in (config.get('headers') or {})}
+    if key and config.get('auth_type', 'bearer') in ('bearer', None):
+        official = urlsplit(base_url).hostname == 'generativelanguage.googleapis.com'
+        # 中转默认保留 Bearer，同时可识别原生 API key；显式配置的认证头优先。
+        if not custom.intersection({'authorization', 'x-goog-api-key'}):
+            headers = {**headers, 'x-goog-api-key': key.strip()}
+        if (official or 'x-goog-api-key' in custom) and 'authorization' not in custom:
+            headers = {k: v for k, v in headers.items() if k.lower() != 'authorization'}
+    return headers
+
+
+async def list_models(session, url, headers, cookies):
+    result = []
+    params = {}
+    seen = set()
+    for _ in range(_MAX_MODEL_PAGES):
+        async with session.get(models_url(url), params=params, headers=headers, cookies=cookies,
+                               ssl=AIOHTTP_CLIENT_SESSION_SSL) as response:
+            if response.status >= 400:
+                raise HTTPException(response.status, (await response.text())[:1000])
+            page = await response.json(loads=JSONCodec.loads, content_type=None)
+        # 部分中转提供 OpenAI 格式的模型发现，但推理使用原生协议。
+        models = page if isinstance(page, list) else page.get('models', page.get('data'))
+        if not isinstance(models, list):
+            raise HTTPException(502, 'Gemini 模型列表缺少 models 或 data')
+        for model in models:
+            if not isinstance(model, dict):
+                continue
+            methods = model.get('supportedGenerationMethods')
+            if methods is not None and 'generateContent' not in methods:
+                continue
+            model_id = (model.get('id') or model.get('name') or '').removeprefix('models/')
+            if model_id:
+                result.append({'id': model_id, 'name': model.get('displayName') or model_id})
+        token = page.get('nextPageToken') if isinstance(page, dict) else None
+        if not token or token in seen:
+            break
+        seen.add(token)
+        params = {'pageToken': token}
+    return {'object': 'list', 'data': result}
+
+
+def media_parts(payload, *, include_images: bool = False):
+    for content in payload.get('contents', []):
+        if content.get('role') != 'user':
+            continue
+        for part in content.get('parts', []):
+            inline = part.get('inlineData') or {}
+            mime = inline.get('mimeType', '')
+            if mime == 'application/pdf' or mime.startswith(('audio/', 'video/')) or (
+                include_images and mime.startswith('image/')
+            ):
+                yield part
+
+
+def omit_media(part, reason):
+    mime = part['inlineData']['mimeType']
+    part.clear()
+    part['text'] = f'[{mime} 附件未发送：{reason}]'
+
+
+def encode_request(payload):
+    body = dumps_bytes(payload)
+    if len(body) > MAX_REQUEST_BYTES:
+        # 优先保留最近的媒体，先裁剪音视频与 PDF，仍超限时再裁剪旧图片。
+        estimated = len(body)
+        for include_images in (False, True):
+            for part in media_parts(payload, include_images=include_images):
+                estimated -= len(part['inlineData'].get('data', ''))
+                omit_media(part, '请求体超出 18 MiB')
+                if estimated <= MAX_REQUEST_BYTES:
+                    body = dumps_bytes(payload)
+                    estimated = len(body)
+                    if estimated <= MAX_REQUEST_BYTES:
+                        return body
+        body = dumps_bytes(payload)
+        if len(body) > MAX_REQUEST_BYTES:
+            raise HTTPException(413, 'Gemini 请求体超过 18 MiB，请缩短上下文或减少附件')
+    return body
+
+
+def is_media_rejection(status, message):
+    if status in (413, 415):
+        return True
+    lower = message.lower()
+    return status in (400, 422) and any(word in lower for word in (
+        'inlinedata', 'inline_data', 'inline data', 'mime', 'unsupported media', 'media type',
+        'audio/', 'video/', 'application/pdf', 'payload size', 'too large', 'exceeds the maximum',
+        'unable to process input image', 'cannot process audio', 'cannot process video',
+    ))

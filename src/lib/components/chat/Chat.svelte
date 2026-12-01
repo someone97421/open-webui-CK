@@ -5044,9 +5044,6 @@
 
 			messages = messages
 				.map((message) => {
-					const imageFiles = (message?.files ?? []).filter(
-						(file) => file.type === 'image' || isRasterImageContentType(file?.content_type)
-					);
 
 					if (message.output && message.role === 'assistant') {
 						return {
@@ -5057,31 +5054,12 @@
 						};
 					}
 
-					if (message.role === 'user' && imageFiles.length > 0) {
-						return {
-							id: message.id,
-							role: message.role,
-							contextSummary: message?.contextSummary,
-							files: imageFiles,
-							content: [
-								{
-									type: 'text',
-									text: message?.merged?.content ?? message.content
-								},
-								...imageFiles.map((file) => ({
-									type: 'image_url',
-									image_url: {
-										url: file.url
-									}
-								}))
-							]
-						};
-					}
 
 					return {
 						id: message.id,
 						role: message.role,
 						contextSummary: message?.contextSummary,
+						...(message.role === 'user' && message.files?.length ? { files: message.files } : {}),
 						content: message?.merged?.content ?? message.content,
 						model: message.model,
 						meta: message.meta

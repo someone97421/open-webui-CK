@@ -1,23 +1,22 @@
 <script lang="ts">
-	import { getContext, tick } from 'svelte';
-	const i18n = getContext('i18n');
+	import { getContext } from 'svelte';
+	const i18n = getContext<any>('i18n');
 
 	import Tooltip from '$lib/components/common/Tooltip.svelte';
 	import Switch from '$lib/components/common/Switch.svelte';
-	import SensitiveInput from '$lib/components/common/SensitiveInput.svelte';
 	import AddConnectionModal from '$lib/components/AddConnectionModal.svelte';
 
 	import Cog6 from '$lib/components/icons/Cog6.svelte';
-	import Wrench from '$lib/components/icons/Wrench.svelte';
 	import ManageOllamaModal from './ManageOllamaModal.svelte';
 	import Download from '$lib/components/icons/Download.svelte';
+	import type { ApiConnectionConfig } from '$lib/types/connections';
 
 	export let onDelete = () => {};
 	export let onSubmit = () => {};
 
 	export let url = '';
 	export let idx = 0;
-	export let config = {};
+	export let config: ApiConnectionConfig = {};
 
 	let showManageModal = false;
 	let showConfigModal = false;
@@ -39,7 +38,7 @@
 	onSubmit={(connection) => {
 		url = connection.url;
 		config = { ...connection.config, key: connection.key };
-		onSubmit(connection);
+		onSubmit();
 	}}
 />
 
@@ -59,7 +58,7 @@
 			class:opacity-50={!(config?.enable ?? true)}
 			on:click={() => (showConfigModal = true)}
 		>
-			{url || $i18n.t('Enter URL (e.g. http://localhost:11434)')}
+			{config.name?.trim() || url || $i18n.t('Enter URL (e.g. http://localhost:11434)')}
 		</button>
 	</Tooltip>
 
@@ -92,11 +91,11 @@
 
 		<Tooltip content={(config?.enable ?? true) ? $i18n.t('Enabled') : $i18n.t('Disabled')}>
 			<Switch
-				bind:state={config.enable}
+				state={config.enable ?? true}
 				ariaLabel={$i18n.t('Enabled')}
-				on:change={() => {
-					config.enable = config.enable ?? false;
-					onSubmit({ url, key: config?.key ?? '', config });
+				on:change={(event) => {
+					config = { ...config, enable: event.detail };
+					onSubmit();
 				}}
 			/>
 		</Tooltip>

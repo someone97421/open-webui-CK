@@ -96,6 +96,9 @@ from open_webui.utils.files import (
     get_file_url_from_base64,
     get_image_base64_from_url,
     get_image_url_from_base64,
+    inline_gemini_attachments,
+    is_gemini_media_attachment,
+    merge_gemini_request_attachments,
 )
 from open_webui.utils.filter import (
     FilterContext,
@@ -1953,10 +1956,12 @@ async def chat_completion_files_handler(
     return body, {'sources': sources}
 
 
-async def convert_url_images_to_base64(form_data, user=None):
+async def convert_url_images_to_base64(form_data, user=None, *, skip_user=False):
     messages = form_data.get('messages', [])
 
     for message in messages:
+        if skip_user and message.get('role') == 'user':
+            continue
         content = message.get('content')
         if not isinstance(content, list):
             continue
@@ -2101,6 +2106,7 @@ def process_messages_with_output(
     messages: list[dict],
     reasoning_format: str | None = None,
     include_file_context: bool = False,
+    attachment_refs: dict[int, list] | None = None,
 ) -> list[dict]:
     """
     Process messages with OR-aligned output items for LLM consumption.
@@ -2162,7 +2168,9 @@ def process_messages_with_output(
     if include_file_context:
         add_file_context(processed)
     for message in processed:
-        message.pop('files', None)
+        files = message.pop('files', None)
+        if attachment_refs is not None and files and message.get('role') == 'user':
+            attachment_refs[id(message)] = files
 
     return processed
 
@@ -2241,6 +2249,15 @@ async def apply_project_continuation(request, form_data, user, metadata, extra_p
     return True
 
 
+def uses_gemini_attachments(request, model: dict) -> bool:
+    base_model_id = (model.get('info') or {}).get('base_model_id') or model['id']
+    connection_model = (
+        (getattr(request.app.state, 'OPENAI_MODELS', None) or {}).get(base_model_id)
+        or (getattr(request.app.state, 'MODELS', None) or {}).get(base_model_id, model)
+    )
+    return not model.get('pipe') and connection_model.get('api_type') == 'gemini'
+
+
 async def process_chat_payload(request, form_data, user, metadata, model, *, browser_tools=None):
     # Ensure chat_id is always a string — external API clients may omit it.
     if not isinstance(metadata.get('chat_id'), str):
@@ -2271,6 +2288,8 @@ async def process_chat_payload(request, form_data, user, metadata, model, *, bro
         form_data['model'] = selected_model_id
         metadata['selected_model_id'] = selected_model_id
         metadata['strategy'] = strategy
+
+    gemini_media = uses_gemini_attachments(request, model)
 
     payload_tools = form_data.get('tools', None)  # snapshot before filters
     form_data = apply_params_to_form_data(form_data, model)
@@ -2334,27 +2353,22 @@ async def process_chat_payload(request, form_data, user, metadata, model, *, bro
             system_message = get_system_message(form_data.get('messages', []))
             form_data['messages'] = [system_message, *db_messages] if system_message else db_messages
 
-            # Inject image files into content as image_url parts (mirrors frontend logic)
-            for message in form_data['messages']:
-                image_files = [
-                    f
-                    for f in message.get('files', [])
-                    if f.get('type') == 'image' or is_raster_image_content_type(f.get('content_type'))
+    if gemini_media:
+        merge_gemini_request_attachments(form_data.get('messages', []), form_data.get('files') or [])
+    else:
+        for message in form_data.get('messages', []):
+            if message.get('role') != 'user' or not isinstance(message.get('content'), str):
+                continue
+            image_urls = [
+                file['url']
+                for file in message.get('files') or []
+                if file.get('url') and (file.get('type') == 'image' or is_raster_image_content_type(file.get('content_type')))
+            ]
+            if image_urls:
+                message['content'] = [
+                    {'type': 'text', 'text': message['content']},
+                    *[{'type': 'image_url', 'image_url': {'url': url}} for url in image_urls],
                 ]
-                if message.get('role') == 'user' and image_files:
-                    text_content = message.get('content', '')
-                    if isinstance(text_content, str):
-                        message['content'] = [
-                            {'type': 'text', 'text': text_content},
-                            *[
-                                {
-                                    'type': 'image_url',
-                                    'image_url': {'url': f['url']},
-                                }
-                                for f in image_files
-                                if f.get('url')
-                            ],
-                        ]
 
     attachment_messages = [
         {'role': 'user', 'files': message['files']}
@@ -2434,6 +2448,8 @@ async def process_chat_payload(request, form_data, user, metadata, model, *, bro
             message for message in form_data['messages'] if message.get('id') != pending_assistant_message.get('id')
         ]
 
+    gemini_attachment_refs = {} if gemini_media else None
+
     # Process messages with OR-aligned output items for clean LLM messages
     for message in form_data.get('messages', []):
         output = message.get('output')
@@ -2448,6 +2464,7 @@ async def process_chat_payload(request, form_data, user, metadata, model, *, bro
         form_data.get('messages', []),
         reasoning_format=get_reasoning_format(model),
         include_file_context=metadata['include_file_context'],
+        attachment_refs=gemini_attachment_refs,
     )
     form_data['messages'] = sanitize_tool_pairs(form_data['messages'])
     history_messages = [message for message in form_data['messages'] if message.get('role') != 'system']
@@ -2461,7 +2478,10 @@ async def process_chat_payload(request, form_data, user, metadata, model, *, bro
         except Exception:
             pass
 
-    form_data = await convert_url_images_to_base64(form_data, user=user)
+    form_data = await convert_url_images_to_base64(form_data, user=user, skip_user=gemini_media)
+    if gemini_attachment_refs is not None and compaction_messages is None:
+        await inline_gemini_attachments(form_data['messages'], user, gemini_attachment_refs)
+        gemini_attachment_refs = None
 
     event_caller = await get_event_call(metadata)
 
@@ -3268,7 +3288,17 @@ async def process_chat_payload(request, form_data, user, metadata, model, *, bro
 
     if file_context_enabled:
         try:
-            form_data, flags = await chat_completion_files_handler(request, form_data, extra_params, user)
+            if gemini_media:
+                rag_files = [
+                    item
+                    for item in (metadata.get('files') or [])
+                    if not (isinstance(item, dict) and is_gemini_media_attachment(item))
+                ]
+                _, flags = await chat_completion_files_handler(
+                    request, {**form_data, 'metadata': {**metadata, 'files': rag_files}}, extra_params, user
+                )
+            else:
+                form_data, flags = await chat_completion_files_handler(request, form_data, extra_params, user)
             sources.extend(flags.get('sources', []))
         except Exception as e:
             log.exception(e)
@@ -3322,7 +3352,7 @@ async def process_chat_payload(request, form_data, user, metadata, model, *, bro
         form_data['messages'].extend(
             process_messages_with_output([assistant_message], reasoning_format=get_reasoning_format(model))
         )
-        await convert_url_images_to_base64(form_data, user=user)
+        await convert_url_images_to_base64(form_data, user=user, skip_user=gemini_media)
 
     if ENABLE_FUNCTIONS:
         try:
@@ -3393,6 +3423,9 @@ async def process_chat_payload(request, form_data, user, metadata, model, *, bro
             convert_output_to_messages(initial_output, raw=True, reasoning_format=get_reasoning_format(model))
         )
     metadata['initial_output'] = initial_output
+
+    if gemini_attachment_refs is not None:
+        await inline_gemini_attachments(form_data['messages'], user, gemini_attachment_refs)
 
     return form_data, metadata, events, False
 
@@ -6316,6 +6349,16 @@ async def streaming_chat_response_handler(response, ctx):
                         log.exception('Failed to read task inputs')
                         return []
 
+                task_model = request.app.state.MODELS.get(form_data['model'], model)
+                gemini_task_input = uses_gemini_attachments(request, task_model)
+
+                async def prepare_task_request(payload, attachment_refs):
+                    await convert_url_images_to_base64(payload, user=user, skip_user=bool(attachment_refs))
+                    if attachment_refs:
+                        await inline_gemini_attachments(
+                            payload['messages'], user, attachment_refs, continuation_payload=payload
+                        )
+
                 async def prepare_task_inputs(items):
                     input_context = {}
                     accepted = []
@@ -6333,6 +6376,7 @@ async def streaming_chat_response_handler(response, ctx):
                                 file for file in attached
                                 if file.get('type') not in ('image', 'filesystem')
                                 and not is_raster_image_content_type(file.get('content_type'))
+                                and not (gemini_task_input and is_gemini_media_attachment(file))
                             ]
                             if documents and is_file_context_enabled(model, metadata):
                                 file_request = {
@@ -6668,6 +6712,7 @@ async def streaming_chat_response_handler(response, ctx):
                             'stream': True,
                             'metadata': metadata,
                         }
+                        task_attachment_refs = {} if gemini_task_input else None
 
                         if ENABLE_RESPONSES_API_STATEFUL and last_response_id:
                             system_message = get_system_message(form_data['messages'])
@@ -6681,7 +6726,8 @@ async def streaming_chat_response_handler(response, ctx):
                                 ([system_message] if system_message else [])
                                 + ([{'role': 'assistant', 'output': tool_outputs}] if tool_outputs else [])
                                 + process_messages_with_output(
-                                    input_messages, include_file_context=bool(metadata.get('include_file_context'))
+                                    input_messages, include_file_context=bool(metadata.get('include_file_context')),
+                                    attachment_refs=task_attachment_refs,
                                 )
                             )
                             new_form_data['previous_response_id'] = last_response_id
@@ -6702,8 +6748,11 @@ async def streaming_chat_response_handler(response, ctx):
 
                             # Use the existing checkpoint format internally and strip it from the provider payload.
                             def get_request_messages(messages: list[dict]) -> list[dict]:
+                                if task_attachment_refs is not None:
+                                    task_attachment_refs.clear()
                                 request_messages = process_messages_with_output(
-                                    messages, include_file_context=bool(metadata.get('include_file_context'))
+                                    messages, include_file_context=bool(metadata.get('include_file_context')),
+                                    attachment_refs=task_attachment_refs,
                                 )
                                 context_summary = next(
                                     (
@@ -6731,7 +6780,7 @@ async def streaming_chat_response_handler(response, ctx):
                                     and message.get('content') == user_prompt.get('content')
                                 ]
                                 summary_form_data = None
-                                if not filter_functions:
+                                if not filter_functions and not task_attachment_refs:
                                     summary_form_data = normalize_messages_for_model(
                                         await convert_url_images_to_base64({**new_form_data}, user=user)
                                     )
@@ -6793,7 +6842,7 @@ async def streaming_chat_response_handler(response, ctx):
                                     await emit_output()
                                 log.exception('Tool loop context compaction failed; keeping the current context')
 
-                        new_form_data = await convert_url_images_to_base64(new_form_data, user=user)
+                        await prepare_task_request(new_form_data, task_attachment_refs)
 
                         if filter_functions:
                             new_form_data, _ = await process_filter_functions(
@@ -7037,9 +7086,14 @@ async def streaming_chat_response_handler(response, ctx):
                             )
                             add_input_context(ci_messages, pending_inputs, input_context)
                             ci_request_messages = [*messages, *ci_messages]
-                            if pending_inputs:
+                            task_attachment_refs = {} if gemini_task_input else None
+                            if pending_inputs or (
+                                gemini_task_input and any(message.get('files') for message in ci_request_messages)
+                            ):
                                 ci_request_messages = process_messages_with_output(
-                                    ci_request_messages, include_file_context=bool(metadata.get('include_file_context'))
+                                    ci_request_messages,
+                                    include_file_context=bool(metadata.get('include_file_context')),
+                                    attachment_refs=task_attachment_refs,
                                 )
                             new_form_data = {
                                 **form_data,
@@ -7047,8 +7101,8 @@ async def streaming_chat_response_handler(response, ctx):
                                 'metadata': metadata,
                                 'messages': ci_request_messages,
                             }
-                            if pending_inputs:
-                                new_form_data = await convert_url_images_to_base64(new_form_data, user=user)
+                            if pending_inputs or task_attachment_refs:
+                                await prepare_task_request(new_form_data, task_attachment_refs)
 
                             if filter_functions:
                                 new_form_data, _ = await process_filter_functions(

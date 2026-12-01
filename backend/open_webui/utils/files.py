@@ -5,6 +5,8 @@ import mimetypes
 import re
 from pathlib import Path
 from typing import Optional
+from urllib.parse import urlsplit
+from uuid import UUID
 
 import aiofiles
 from fastapi import (
@@ -30,6 +32,9 @@ from open_webui.routers.images import (
     upload_image,
 )
 from open_webui.storage.provider import Storage
+from open_webui.utils.gemini_transport import MAX_REQUEST_BYTES
+from open_webui.utils.json_codec import dumps_bytes
+from open_webui.utils.misc import get_audio_content_type
 
 BASE64_IMAGE_URL_PREFIX = re.compile(r'data:image/\w+;base64,', re.IGNORECASE)
 MARKDOWN_IMAGE_URL_PATTERN = re.compile(r'!\[(.*?)\]\((.+?)\)', re.IGNORECASE)
@@ -53,18 +58,18 @@ _IMAGE_MIME_FALLBACK = {
 }
 
 
-async def get_image_base64_from_url(url: str, user=None) -> Optional[str]:
+async def get_image_base64_from_url(url: str, user=None, *, max_bytes: int | None = None) -> Optional[str]:
     try:
         if url.startswith('http'):
             from open_webui.models.config import Config
 
-            max_bytes = None
             try:
                 max_size_mb = int(await Config.get('rag.file.max_size') or 0)
             except (TypeError, ValueError):
                 max_size_mb = 0
             if max_size_mb > 0:
-                max_bytes = max_size_mb * 1024 * 1024
+                configured_max = max_size_mb * 1024 * 1024
+                max_bytes = min(max_bytes, configured_max) if max_bytes is not None else configured_max
 
             # Validate URL to prevent SSRF attacks against local/private networks.
             # allow_redirects=False prevents redirect-based SSRF: validate_url() is
@@ -86,6 +91,8 @@ async def get_image_base64_from_url(url: str, user=None) -> Optional[str]:
                     encodings = response.headers.getall('Content-Encoding', ())
                     if any(encoding.lower() not in ('', 'identity') for encoding in encodings):
                         return None
+                    if max_bytes is not None and response.content_length is not None and response.content_length > max_bytes:
+                        return None
                     image_data = bytearray()
                     total = 0
                     async for chunk in response.content.iter_chunked(64 * 1024):
@@ -94,7 +101,7 @@ async def get_image_base64_from_url(url: str, user=None) -> Optional[str]:
                             return None
                         image_data.extend(chunk)
                     encoded_string = base64.b64encode(image_data).decode('utf-8')
-                    content_type = response.headers.get('Content-Type', 'image/png')
+                    content_type = response.headers.get('Content-Type', 'image/png').split(';', 1)[0].strip() or 'image/png'
                     return f'data:{content_type};base64,{encoded_string}'
         else:
             # Non-URL string — treat as file_id. Delegate to the canonical
@@ -255,3 +262,252 @@ async def get_image_base64_from_file_id(id: str, user=None) -> Optional[str]:
             return None
     except Exception:
         return None
+
+
+GEMINI_MEDIA_FILE_LIMIT = 12 * 1024 * 1024
+# 预留至少 1 MiB 给文本、工具和 JSON 包装，最终按完整请求的实际字节数检查。
+GEMINI_MEDIA_REQUEST_BUDGET = MAX_REQUEST_BYTES - 1024 * 1024
+_GEMINI_MEDIA_TYPES = {
+    'image/jpeg', 'image/png', 'image/webp', 'image/heic', 'image/heif',
+    'audio/wav', 'audio/mpeg', 'audio/aiff', 'audio/aac', 'audio/ogg', 'audio/flac', 'audio/mp4',
+    'video/mp4', 'video/mpeg', 'video/quicktime', 'video/x-msvideo', 'video/x-flv', 'video/webm',
+    'video/x-ms-wmv', 'video/3gpp', 'application/pdf',
+}
+_GEMINI_MEDIA_ALIASES = {
+    'audio/x-wav': 'audio/wav', 'audio/wave': 'audio/wav', 'audio/mp3': 'audio/mpeg',
+    'audio/x-aiff': 'audio/aiff', 'audio/x-flac': 'audio/flac', 'audio/x-m4a': 'audio/mp4',
+    'video/avi': 'video/x-msvideo', 'video/mov': 'video/quicktime',
+}
+_GEMINI_DATA_URL = re.compile(r'^data:([\w.+-]+/[\w.+-]+)(?:;[^,;]*)*;base64,', re.IGNORECASE)
+
+
+def _uploaded_file_id(value) -> str | None:
+    if not isinstance(value, str) or value.startswith('data:'):
+        return None
+    try:
+        path = urlsplit(value).path
+        prefix = '/api/v1/files/'
+        if path.startswith(prefix):
+            file_id, _, suffix = path[len(prefix):].partition('/')
+            if suffix == 'content' or suffix.startswith('content/'):
+                return str(UUID(file_id))
+        return str(UUID(value))
+    except ValueError:
+        return None
+
+
+def _gemini_media_mime(content_type, filename: str = '') -> str:
+    content_type = content_type if isinstance(content_type, str) else ''
+    mime = (get_audio_content_type(content_type, filename) or content_type).split(';', 1)[0].strip().lower()
+    if mime in {'', 'application/octet-stream'}:
+        mime = mimetypes.guess_type(filename)[0] or ''
+    return _GEMINI_MEDIA_ALIASES.get(mime, mime)
+
+
+def _is_gemini_media(mime: str) -> bool:
+    return mime == 'application/pdf' or (mime != 'image/svg+xml' and mime.startswith(('audio/', 'video/', 'image/')))
+
+
+def is_gemini_media_attachment(file: dict) -> bool:
+    if file.get('type', 'file') not in ('file', 'doc', 'image'):
+        return False
+    name = file.get('name')
+    return file.get('type') == 'image' or _is_gemini_media(
+        _gemini_media_mime(file.get('content_type'), name if isinstance(name, str) else '')
+    )
+
+
+def _gemini_media_url(part: dict):
+    kind = part.get('type')
+    payload = part.get('image_url' if kind == 'input_image' else kind, part)
+    if isinstance(payload, dict):
+        return payload.get('url') or payload.get('file_data') or payload.get('file_id')
+    return payload
+
+
+def _read_inline_media(path: str, mime: str, limit: int) -> str | None:
+    with open(Storage.get_file(path), 'rb') as stream:
+        raw = stream.read(limit + 1)
+    if not raw or len(raw) > limit:
+        return None
+    return f'data:{mime};base64,{base64.b64encode(raw).decode("ascii")}'
+
+
+def _gemini_attachment_refs(files: list) -> list[dict]:
+    return [file for file in files if isinstance(file, dict) and file.get('type', 'file') in ('file', 'doc', 'image')]
+
+
+def _gemini_attachment_id(file: dict) -> str | None:
+    return _uploaded_file_id(file.get('id')) or _uploaded_file_id(file.get('url'))
+
+
+def merge_gemini_request_attachments(messages: list, files: list) -> None:
+    users = [message for message in messages if message.get('role') == 'user']
+    if not users or not files:
+        return
+    existing_ids = {
+        _gemini_attachment_id(file) for message in users for file in _gemini_attachment_refs(message.get('files') or [])
+    }
+    attachments = list(users[-1].get('files') or [])
+    for file in _gemini_attachment_refs(files):
+        file_id = _gemini_attachment_id(file)
+        if file_id and file_id not in existing_ids:
+            attachments.append(file)
+            existing_ids.add(file_id)
+    if attachments:
+        users[-1]['files'] = attachments
+
+
+async def inline_gemini_attachments(
+    messages: list, user, attachment_refs: dict[int, list], *, continuation_payload: dict | None = None
+) -> None:
+    remaining = GEMINI_MEDIA_REQUEST_BUDGET
+    if continuation_payload is not None:
+        existing_media = 0
+        for message in messages:
+            content = message.get('content')
+            if isinstance(content, list):
+                for part in content:
+                    url = _gemini_media_url(part) if isinstance(part, dict) else None
+                    if isinstance(url, str) and url.startswith('data:'):
+                        existing_media += len(url) + 128
+        body = {key: value for key, value in continuation_payload.items() if key != 'metadata'}
+        body_size = len(await asyncio.to_thread(dumps_bytes, body))
+        # The router measures the converted body. Reserve room for conversion and any late additions.
+        remaining = max(0, min(remaining - existing_media, MAX_REQUEST_BYTES - 1024 * 1024 - body_size))
+    cache = {}
+
+    def raw_limit():
+        return min(GEMINI_MEDIA_FILE_LIMIT, max(0, remaining - 192) // 4 * 3)
+
+    def media_part(url, *, charge: bool = True):
+        nonlocal remaining
+        match = _GEMINI_DATA_URL.match(url)
+        if not match or match.end() == len(url):
+            return None
+        mime = _gemini_media_mime(match[1])
+        encoded_length = len(url) - match.end()
+        padding = 2 if url.endswith('==') else 1 if url.endswith('=') else 0
+        if mime not in _GEMINI_MEDIA_TYPES or encoded_length % 4 or encoded_length // 4 * 3 - padding > GEMINI_MEDIA_FILE_LIMIT:
+            return None
+        prefix = f'data:{mime};base64,'
+        if charge:
+            cost = len(prefix) + encoded_length + 128
+            if cost > remaining:
+                return None
+            remaining -= cost
+        if not url.startswith(prefix):
+            url = prefix + url[match.end():]
+        if mime == 'application/pdf':
+            return {'type': 'file', 'file': {'file_data': url}}
+        key = mime.split('/', 1)[0] + '_url'
+        return {'type': key, key: {'url': url}}
+
+    async def uploaded_part(file_id, hinted, name):
+        if file_id not in cache:
+            mime, text, url = '', '', None
+            try:
+                file = await Files.get_file_by_id(file_id)
+                if file and user and (
+                    file.user_id == user.id or user.role == 'admin' or await has_access_to_file(file.id, 'read', user)
+                ):
+                    meta = file.meta or {}
+                    mime = _gemini_media_mime(meta.get('content_type'), file.filename)
+                    if _is_gemini_media(mime):
+                        data = file.data or {}
+                        text = next(
+                            (data[key].strip()[:2000] for key in ('transcript', 'transcription', 'content')
+                             if isinstance(data.get(key), str) and data[key].strip()),
+                            '',
+                        )
+                    size = meta.get('size')
+                    limit = raw_limit()
+                    if mime in _GEMINI_MEDIA_TYPES and file.path and limit and (
+                        0 < size <= limit if isinstance(size, int) else '://' not in file.path
+                    ):
+                        url = await asyncio.to_thread(_read_inline_media, file.path, mime, limit)
+            except Exception:
+                pass
+            cache[file_id] = mime, text, url
+        mime, text, url = cache[file_id]
+        if not hinted and not _is_gemini_media(mime):
+            return None
+        part = media_part(url) if url else None
+        return part or skipped(name, text)
+
+    def skipped(name, text=''):
+        notice = f'[附件 {name[:200]} 的原件未随本次请求发送。原件不可读取、格式不支持或超出媒体大小限额。]'
+        if text:
+            notice += '\n已有文本（可能截断）：\n' + text
+        return {'type': 'text', 'text': notice}
+
+    # Prefer the latest user turn over earlier mentions of the same media.
+    media_part_types = ('image_url', 'input_image', 'audio_url', 'video_url', 'file', 'input_file')
+    for message in reversed(messages):
+        if message.get('role') != 'user':
+            continue
+        refs = _gemini_attachment_refs(attachment_refs.get(id(message), []))
+        content = message.get('content')
+        has_uninline_media = isinstance(content, list) and any(
+            isinstance(part, dict)
+            and part.get('type') in media_part_types
+            and not (isinstance(_gemini_media_url(part), str) and _gemini_media_url(part).startswith('data:'))
+            for part in content
+        )
+        if continuation_payload is not None and not refs and not has_uninline_media:
+            continue
+        if not refs and not isinstance(content, list):
+            continue
+        parts = list(content) if isinstance(content, list) else [{'type': 'text', 'text': content}] if content else []
+        ref_names = {
+            key: file['name']
+            for file in refs
+            if isinstance(file.get('name'), str) and file['name']
+            for key in (_gemini_attachment_id(file), file.get('url'))
+            if isinstance(key, str) and key
+        }
+        seen = set()
+        for index, part in enumerate(parts):
+            if not isinstance(part, dict):
+                continue
+            kind = part.get('type')
+            if kind not in media_part_types:
+                continue
+            url = _gemini_media_url(part)
+            if not isinstance(url, str) or not url:
+                parts[index] = skipped('媒体')
+                continue
+            file_id = _uploaded_file_id(url)
+            name = ref_names.get(file_id) or ref_names.get(url) or '媒体'
+            seen.add(file_id or url)
+            if file_id:
+                parts[index] = await uploaded_part(file_id, True, name)
+            else:
+                already_inlined = continuation_payload is not None and url.startswith('data:')
+                data_url = url
+                if kind in ('image_url', 'input_image') and url.startswith(('http://', 'https://')):
+                    limit = raw_limit()
+                    data_url = await get_image_base64_from_url(url, user=user, max_bytes=limit) if limit else None
+                parts[index] = (
+                    media_part(data_url, charge=not already_inlined) if data_url else None
+                ) or skipped(name)
+        for file in refs:
+            file_id = _gemini_attachment_id(file)
+            url = file.get('url')
+            key = file_id or (url if isinstance(url, str) else None)
+            if key and key in seen:
+                continue
+            seen.add(key)
+            name = file.get('name')
+            name = name if isinstance(name, str) and name else '媒体'
+            hinted = is_gemini_media_attachment(file)
+            if file_id:
+                part = await uploaded_part(file_id, hinted, name)
+            elif hinted and isinstance(url, str) and url.startswith('data:'):
+                part = media_part(url) or skipped(name)
+            else:
+                part = skipped(name) if hinted else None
+            if part:
+                parts.append(part)
+        if parts:
+            message['content'] = parts

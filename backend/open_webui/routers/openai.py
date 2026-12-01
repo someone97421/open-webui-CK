@@ -47,6 +47,12 @@ from open_webui.utils.anthropic_native import (
 from open_webui.utils.audit import set_audit_model
 from open_webui.utils.auth import get_admin_user, get_verified_user
 from open_webui.utils.aws import sign_aws_request
+from open_webui.utils import gemini_transport
+from open_webui.utils.gemini import (
+    convert_chat_completions_to_gemini,
+    convert_gemini_stream_to_chat_completions,
+    convert_gemini_to_chat_completion,
+)
 from open_webui.utils.headers import bearer_auth_header, get_headers_and_cookies, include_user_info_headers
 from open_webui.utils.json_codec import JSONCodec
 from open_webui.utils.misc import (
@@ -95,9 +101,9 @@ def _clean_proxy_headers(raw_headers) -> dict:
     return {k: v for k, v in raw_headers.items() if k.lower() not in _STRIP_PROXY_HEADERS}
 
 
-async def _anthropic_stream_wrapper(response):
+async def _native_stream_wrapper(response, converter, *args):
     try:
-        async for chunk in convert_anthropic_stream_to_chat_completions(stream_wrapper(response)):
+        async for chunk in converter(stream_wrapper(response), *args):
             yield chunk
     finally:
         await cleanup_response(response)
@@ -125,6 +131,10 @@ async def send_get_request(
                 if ENABLE_FORWARD_USER_INFO_HEADERS and user:
                     headers = include_user_info_headers(headers, user, request=request)
 
+            if (config or {}).get('api_type') == 'gemini':
+                headers = gemini_transport.gemini_headers(headers, url, key, config)
+                return await gemini_transport.list_models(session, url, headers, cookies)
+
             headers = prepare_anthropic_headers(headers, url, key, config)
 
             async with session.get(
@@ -149,6 +159,8 @@ async def get_models_request(
 ):
     if uses_anthropic_messages(url, config):
         return await get_anthropic_models(url, key, user=user, request=request, config=config)
+    if (config or {}).get('api_type') == 'gemini':
+        return await send_get_request(request, url, key, user=user, config=config)
     return await send_get_request(request, f'{url}/models', key, user=user, config=config)
 
 
@@ -642,6 +654,8 @@ async def get_all_models_responses(request: Request, user: UserModel) -> list:
                 model_list = []
 
             for model in model_list:
+                if api_config.get('api_type') == 'gemini':
+                    model['api_type'] = 'gemini'
                 # Remove name key if its value is None #16689
                 if 'name' in model and model['name'] is None:
                     del model['name']
@@ -798,6 +812,9 @@ async def get_models(request: Request, url_idx: int | None = None, user=Depends(
                         'data': api_config.get('model_ids', []) or [],
                         'object': 'list',
                     }
+                elif api_config.get('api_type') == 'gemini':
+                    headers = gemini_transport.gemini_headers(headers, url, key, api_config)
+                    models = await gemini_transport.list_models(session, url, headers, cookies)
                 elif uses_anthropic_messages(url, api_config):
                     models = await get_anthropic_models(url, key, user=user, request=request, config=api_config)
                     if models is None:
@@ -829,6 +846,8 @@ async def get_models(request: Request, url_idx: int | None = None, user=Depends(
                             ]
 
                         models = response_data
+            except HTTPException:
+                raise
             except aiohttp.ClientError as e:
                 # ClientError covers all aiohttp requests issues
                 log.exception(f'Client error: {str(e)}')
@@ -1023,6 +1042,9 @@ async def verify_connection(
                             return PlainTextResponse(status_code=r.status, content=response_data)
 
                     return response_data
+            elif api_config.get('api_type') == 'gemini':
+                headers = gemini_transport.gemini_headers(headers, url, key, api_config)
+                return await gemini_transport.list_models(session, url, headers, cookies)
             elif uses_anthropic_messages(url, api_config):
                 result = await get_anthropic_models(url, key, user=user, request=request, config=api_config)
                 if result is None:
@@ -1050,6 +1072,8 @@ async def verify_connection(
 
                     return response_data
 
+        except HTTPException:
+            raise
         except aiohttp.ClientError as e:
             # ClientError covers all aiohttp requests issues
             log.exception(f'Client error: {str(e)}')
@@ -1548,7 +1572,8 @@ async def generate_chat_completion_with_lookup(request, form_data, user, get_mod
         }
 
     # Check if model is a reasoning model that needs special handling
-    if not uses_anthropic_messages(url, api_config) and is_openai_new_model(payload['model']):
+    is_gemini = api_config.get('api_type') == 'gemini'
+    if not is_gemini and not uses_anthropic_messages(url, api_config) and is_openai_new_model(payload['model']):
         payload = openai_reasoning_model_handler(payload)
     elif 'api.openai.com' not in url:
         # Remove "max_completion_tokens" from the payload for backward compatibility
@@ -1570,10 +1595,15 @@ async def generate_chat_completion_with_lookup(request, form_data, user, get_mod
 
     is_responses = api_config.get('api_type') == 'responses'
     is_messages = uses_anthropic_messages(url, api_config)
-    if is_messages and (api_config.get('azure') or api_config.get('provider') == 'azure'):
-        raise HTTPException(status_code=400, detail='Anthropic Messages is not supported on Azure OpenAI connections')
+    if (is_messages or is_gemini) and (api_config.get('azure') or api_config.get('provider') == 'azure'):
+        raise HTTPException(status_code=400, detail='This native protocol is not supported on Azure OpenAI connections')
 
+    excluded_formats = set()
     if not is_responses:
+        excluded_formats.add('open-webui-responses-v1')
+    if not is_gemini:
+        excluded_formats.add('open-webui-gemini-v1')
+    if 'messages' in payload:
         payload['messages'] = [dict(message) for message in payload.get('messages', [])]
         for message in payload['messages']:
             fields_to_clean = [message]
@@ -1583,10 +1613,10 @@ async def generate_chat_completion_with_lookup(request, form_data, user, get_mod
             for fields in fields_to_clean:
                 details = fields.get('reasoning_details')
                 items = details if isinstance(details, list) else [details]
-                if any(isinstance(item, dict) and item.get('format') == 'open-webui-responses-v1' for item in items):
+                if any(isinstance(item, dict) and item.get('format') in excluded_formats for item in items):
                     remaining = [
                         item for item in items
-                        if not isinstance(item, dict) or item.get('format') != 'open-webui-responses-v1'
+                        if not isinstance(item, dict) or item.get('format') not in excluded_formats
                     ]
                     if remaining:
                         fields['reasoning_details'] = remaining
@@ -1599,6 +1629,7 @@ async def generate_chat_completion_with_lookup(request, form_data, user, get_mod
         # These flags apply to Chat Completions, not the Responses API.
         and not is_responses
         and not is_messages
+        and not is_gemini
         # The frontend sends this ID when the user clicks Continue.
         and (metadata or {}).get('assistant_message_id')
         # Tool follow-ups retain the metadata but must start a new assistant turn.
@@ -1610,6 +1641,8 @@ async def generate_chat_completion_with_lookup(request, form_data, user, get_mod
 
     omit_reasoning = omit_reasoning_params(payload)
 
+    requested_model = payload.get('model')
+    is_streaming_request = bool(payload.get('stream', False))
     if api_config.get('azure') or api_config.get('provider') == 'azure':
         # Only set api-key header if not using Azure Entra ID authentication
         auth_type = api_config.get('auth_type', 'bearer')
@@ -1639,24 +1672,35 @@ async def generate_chat_completion_with_lookup(request, form_data, user, get_mod
                 payload = azure_payload
                 request_url = f'{request_url}/chat/completions?api-version={api_version}'
     else:
+        if is_messages or is_gemini:
+            context_tools = {
+                item['call_id']: item.get('name', '')
+                for item in (metadata or {}).get('initial_output', [])
+                if item.get('type') == 'function_call' and item.get('hidden') and item.get('call_id')
+            }
         if is_messages:
             try:
-                context_tools = {
-                    item['call_id']: item.get('name', '')
-                    for item in (metadata or {}).get('initial_output', [])
-                    if item.get('type') == 'function_call' and item.get('hidden') and item.get('call_id')
-                }
                 payload = convert_chat_completions_to_anthropic(payload, context_tools=context_tools)
             except (ValueError, KeyError, TypeError) as exc:
                 raise HTTPException(status_code=400, detail=str(exc)) from exc
             headers = prepare_anthropic_headers(headers, url, key, api_config)
             request_url = f'{url.rstrip("/")}/messages'
+        elif is_gemini:
+            model_name = requested_model.removeprefix('models/')
+            method = 'streamGenerateContent?alt=sse' if is_streaming_request else 'generateContent'
+            request_url = f'{gemini_transport.models_url(url)}/{quote(model_name, safe="")}:{method}'
+            headers = gemini_transport.gemini_headers(headers, url, key, api_config)
+            try:
+                payload = convert_chat_completions_to_gemini(
+                    payload, omit_reasoning=omit_reasoning, context_tools=context_tools,
+                )
+            except (ValueError, KeyError, TypeError) as exc:
+                raise HTTPException(status_code=400, detail=str(exc)) from exc
         elif is_responses:
             payload = convert_to_responses_payload(payload, omit_reasoning=omit_reasoning)
             request_url = f'{url}/responses'
         else:
             request_url = f'{url}/chat/completions'
-    requested_model = payload.get('model')
     # For Chat Completions, strip image parts from multimodal tool messages
     # (Chat Completions doesn't support images in tool content).
     if not is_responses and not is_messages and 'messages' in payload:
@@ -1674,11 +1718,10 @@ async def generate_chat_completion_with_lookup(request, form_data, user, get_mod
                     [{'type': 'text', 'text': text, 'cache_control': cache_control}] if cache_control and text else text
                 )
 
-    is_streaming_request = bool(payload.get('stream', False))
     if not is_streaming_request:
         payload.pop('stream_options', None)
 
-    payload = JSONCodec.dumps(payload)
+    body = gemini_transport.encode_request(payload) if is_gemini else JSONCodec.dumps(payload)
 
     r = None
     streaming = False
@@ -1687,15 +1730,23 @@ async def generate_chat_completion_with_lookup(request, form_data, user, get_mod
     try:
         session = session or await get_session()
 
-        r = await session.request(
-            method='POST',
-            url=request_url,
-            data=payload,
-            headers=headers,
-            cookies=cookies,
-            ssl=AIOHTTP_CLIENT_SESSION_SSL,
-            timeout=get_client_timeout(stream=is_streaming_request),
-        )
+        async def post(data):
+            return await session.request(
+                method='POST', url=request_url, data=data, headers=headers, cookies=cookies,
+                ssl=AIOHTTP_CLIENT_SESSION_SSL, timeout=get_client_timeout(stream=is_streaming_request),
+            )
+
+        r = await post(body)
+        if is_gemini and r.status in (400, 413, 415, 422):
+            retry_parts = list(gemini_transport.media_parts(payload)) or list(
+                gemini_transport.media_parts(payload, include_images=True)
+            )
+            if retry_parts and gemini_transport.is_media_rejection(r.status, await r.text(errors='replace')):
+                r.release()
+                r = None
+                for part in retry_parts:
+                    gemini_transport.omit_media(part, '上游拒绝此请求中的媒体')
+                r = await post(gemini_transport.encode_request(payload))
 
         # Check if response is SSE
         if 'text/event-stream' in r.headers.get('Content-Type', ''):
@@ -1740,9 +1791,15 @@ async def generate_chat_completion_with_lookup(request, form_data, user, get_mod
                         headers=retry_headers,
                     )
 
+            if is_gemini:
+                iterator = _native_stream_wrapper(r, convert_gemini_stream_to_chat_completions, requested_model)
+            elif is_messages:
+                iterator = _native_stream_wrapper(r, convert_anthropic_stream_to_chat_completions)
+            else:
+                iterator = stream_wrapper(r, relay)
             streaming = True
             return StreamingResponse(
-                _anthropic_stream_wrapper(r) if is_messages else stream_wrapper(r, relay),
+                iterator,
                 status_code=r.status,
                 headers=_clean_proxy_headers(r.headers),
             )
@@ -1775,12 +1832,18 @@ async def generate_chat_completion_with_lookup(request, form_data, user, get_mod
                 response = convert_responses_result(response)
             elif is_messages and isinstance(response, dict):
                 response = convert_anthropic_to_chat_completion(response)
+            elif is_gemini:
+                if not isinstance(response, dict):
+                    raise HTTPException(status_code=502, detail='Gemini 上游返回了无效响应')
+                response = convert_gemini_to_chat_completion(response, requested_model)
 
             return response
+    except HTTPException:
+        raise
     except Exception as e:
         log.exception(e)
         error_status = r.status if r is not None else 500
-        if is_messages and error_status < 400:
+        if (is_messages or is_gemini) and error_status < 400:
             error_status = 502
 
         raise HTTPException(

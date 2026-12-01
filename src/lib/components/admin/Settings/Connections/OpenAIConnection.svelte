@@ -1,14 +1,13 @@
 <script lang="ts">
-	import { getContext, tick } from 'svelte';
-	const i18n = getContext('i18n');
+	import { getContext } from 'svelte';
+	const i18n = getContext<any>('i18n');
 
 	import Tooltip from '$lib/components/common/Tooltip.svelte';
 	import Switch from '$lib/components/common/Switch.svelte';
-	import SensitiveInput from '$lib/components/common/SensitiveInput.svelte';
 	import Cog6 from '$lib/components/icons/Cog6.svelte';
 	import AddConnectionModal from '$lib/components/AddConnectionModal.svelte';
 
-	import { connect } from 'socket.io-client';
+	import type { ApiConnectionConfig } from '$lib/types/connections';
 
 	export let onDelete = () => {};
 	export let onSubmit = () => {};
@@ -17,7 +16,7 @@
 
 	export let url = '';
 	export let key = '';
-	export let config = {};
+	export let config: ApiConnectionConfig = {};
 
 	let showConfigModal = false;
 </script>
@@ -38,16 +37,14 @@
 		url = connection.url;
 		key = connection.key;
 		config = connection.config;
-		onSubmit(connection);
+		onSubmit();
 	}}
 />
 
 <div class="group/setting-row flex w-full gap-2 items-center">
 	<Tooltip
 		className="w-full"
-		content={$i18n.t(`WebUI will make requests to "{{url}}/chat/completions"`, {
-			url
-		})}
+		content={url}
 		placement="top-start"
 	>
 		<div class="flex w-full gap-2" class:opacity-50={!(config?.enable ?? true)}>
@@ -59,7 +56,7 @@
 						: ''}"
 					on:click={() => (showConfigModal = true)}
 				>
-					{url || $i18n.t('API Base URL')}
+					{config.name?.trim() || url || $i18n.t('API Base URL')}
 				</button>
 
 				{#if pipeline}
@@ -104,11 +101,11 @@
 
 		<Tooltip content={(config?.enable ?? true) ? $i18n.t('Enabled') : $i18n.t('Disabled')}>
 			<Switch
-				bind:state={config.enable}
+				state={config.enable ?? true}
 				ariaLabel={$i18n.t('Enabled')}
-				on:change={() => {
-					config.enable = config.enable ?? false;
-					onSubmit({ url, key, config });
+				on:change={(event) => {
+					config = { ...config, enable: event.detail };
+					onSubmit();
 				}}
 			/>
 		</Tooltip>

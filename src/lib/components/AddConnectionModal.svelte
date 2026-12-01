@@ -19,8 +19,9 @@
 	import XMark from '$lib/components/icons/XMark.svelte';
 	import Textarea from './common/Textarea.svelte';
 	import { normalizeTags } from '$lib/utils/tags';
+	import type { ApiConnection, OpenAIApiType } from '$lib/types/connections';
 
-	export let onSubmit: Function = () => {};
+	export let onSubmit: (connection: ApiConnection) => void | Promise<void> = () => {};
 	export let onDelete: Function = () => {};
 
 	export let show = false;
@@ -28,9 +29,10 @@
 
 	export let ollama = false;
 
-	export let connection: any = null;
+	export let connection: ApiConnection | null = null;
 
 	let url = '';
+	let name = '';
 	let key = '';
 	let auth_type = 'bearer';
 	let forwardCookies = false;
@@ -40,15 +42,15 @@
 	let prefixId = '';
 	let enable = true;
 	let apiVersion = '';
-	let apiType = '';
+	let apiType: OpenAIApiType | '' = '';
 
 	let headers = '';
 	let passthroughParams = '';
 
-	let tags = [];
+	let tags: ReturnType<typeof normalizeTags> = [];
 
 	let modelId = '';
-	let modelIds = [];
+	let modelIds: string[] = [];
 	let availableModelIds: string[] = [];
 
 	let loading = false;
@@ -228,10 +230,12 @@
 		// remove trailing slash from url
 		url = url.replace(/\/$/, '');
 
-		const connection = {
+		const updatedConnection: ApiConnection = {
 			url,
 			key,
 			config: {
+				...connection?.config,
+				name: name.trim() || undefined,
 				enable: enable,
 				tags: tags,
 				prefix_id: prefixId,
@@ -241,19 +245,20 @@
 				...(!ollama ? { forward_cookies: forwardCookies } : {}),
 				headers: headers ? JSON.parse(headers) : undefined,
 				passthrough_params: parsePassthroughParams(passthroughParams),
-				...(provider ? { provider } : {}),
-				...(!ollama && azure ? { azure: true } : {}),
-				...(azure ? { api_version: apiVersion } : {}),
-				...(apiType ? { api_type: apiType } : {})
+				provider: !ollama && provider ? provider : undefined,
+				azure: !ollama && azure ? true : undefined,
+				api_version: !ollama && azure ? apiVersion : undefined,
+				api_type: !ollama && apiType ? apiType : undefined
 			}
 		};
 
-		await onSubmit(connection);
+		await onSubmit(updatedConnection);
 
 		loading = false;
 		show = false;
 
 		url = '';
+		name = '';
 		key = '';
 		auth_type = 'bearer';
 		forwardCookies = false;
@@ -272,12 +277,13 @@
 
 	const init = () => {
 		availableModelIds = [];
+		name = connection?.config?.name ?? '';
 		forwardCookies = connection?.config?.forward_cookies ?? false;
 		if (connection) {
 			url = connection.url;
 			key = connection.key;
 
-			auth_type = connection.config.auth_type ?? 'bearer';
+			auth_type = connection.config?.auth_type ?? 'bearer';
 			headers = connection.config?.headers
 				? JSON.stringify(connection.config.headers, null, 2)
 				: '';
@@ -306,8 +312,15 @@
 	}
 
 	const handleUrlInput = () => {
-		if (!ollama && url.includes('api.openai.com')) {
-			apiType = 'responses';
+		if (!ollama && !apiType) {
+			if (url.includes('api.openai.com')) {
+				apiType = 'responses';
+			} else if (
+				/^https?:\/\/generativelanguage\.googleapis\.com(?::\d+)?(?:\/|$)/i.test(url) &&
+				!/\/openai(?:\/|$)/i.test(url)
+			) {
+				apiType = 'gemini';
+			}
 		}
 	};
 
@@ -316,7 +329,7 @@
 		((url.includes('azure.') || url.includes('cognitive.microsoft.com')) &&
 			provider === '' &&
 			!/\/openai\/v1(\/|$)/.test(url));
-	$: if (azure && apiType === 'messages') {
+	$: if (azure && (apiType === 'messages' || apiType === 'gemini')) {
 		apiType = '';
 	} else if (!ollama && !azure && !apiType && /^https?:\/\/api\.anthropic\.com(?::\d+)?(?:\/|$)/i.test(url)) {
 		apiType = 'messages';
@@ -384,6 +397,17 @@
 							</div>
 						</div>
 
+						<label class="mt-1.5 flex flex-col">
+							<span class="mb-0.5 text-xs text-base-500">{$i18n.t('Connection Display Name')}</span>
+							<input
+								class={`w-full text-sm ${inputClass}`}
+								type="text"
+								bind:value={name}
+								placeholder={$i18n.t('Optional')}
+								autocomplete="off"
+							/>
+						</label>
+
 						<div class="flex gap-2 mt-1.5">
 							<div class="flex flex-col w-full">
 								<label
@@ -409,6 +433,7 @@
 										<datalist id="suggestions">
 											<option value="https://api.openai.com/v1" />
 											<option value="https://api.anthropic.com/v1" />
+											<option value="https://generativelanguage.googleapis.com/v1beta" />
 											<option value="https://generativelanguage.googleapis.com/v1beta/openai" />
 											<option value="https://api.mistral.ai/v1" />
 											<option value="https://api.groq.com/openai/v1" />
@@ -530,6 +555,7 @@
 										<option value="responses">{$i18n.t('Responses')}</option>
 										{#if !azure}
 											<option value="messages">Anthropic Messages</option>
+											<option value="gemini">{$i18n.t('Gemini API')}</option>
 										{/if}
 									</select>
 								</div>
