@@ -30,7 +30,9 @@ _MEDIA_FIELDS = {
     'image_url': 'image_url',
     'input_image': 'image_url',
     'audio_url': 'audio_url',
+    'input_audio': 'audio_url',
     'video_url': 'video_url',
+    'input_video': 'video_url',
     'file': 'file',
     'input_file': 'file_data',
 }

@@ -3179,6 +3179,111 @@ async def view_file(
         return JSONCodec.dumps({'error': str(e)})
 
 
+async def fetch_terminal_file(
+    path: str,
+    filename: Optional[str] = None,
+    __request__: Request = None,
+    __user__: dict = None,
+    __metadata__: dict = None,
+    __files__: list = None,
+) -> str:
+    """
+    Fetch any file (any format, e.g. audio, video, archive, document, binary) from the connected Terminal workspace
+    into Open WebUI's file storage and attach it to the current chat's file context so other tools can read or process it.
+
+    :param path: File path relative to the terminal working directory, absolute path, or bare filename inside the workspace.
+    :param filename: Optional display filename override.
+    :return: JSON object containing file_id, filename, content_type, size, local storage path, url, and resolved terminal_path.
+    """
+    try:
+        import io
+        import os
+        from fastapi import UploadFile
+        from open_webui.routers.files import upload_file_handler
+        from open_webui.utils.machines import get_terminal_file_with_meta
+
+        if not __request__ or not __user__:
+            return JSONCodec.dumps({'error': 'Missing request or user context.'}, ensure_ascii=False)
+        metadata = __metadata__ if isinstance(__metadata__, dict) else {}
+        if not machine_id_of(metadata):
+            return JSONCodec.dumps({'error': 'No Terminal workspace is connected to this chat.'}, ensure_ascii=False)
+
+        user_obj = UserModel(**__user__) if isinstance(__user__, dict) else __user__
+        raw_bytes, resolved_path, content_type = await get_terminal_file_with_meta(
+            __request__,
+            user_obj,
+            metadata,
+            path,
+            max_bytes=100 * 1024 * 1024,
+        )
+        target_name = (
+            os.path.basename(filename.strip())
+            if isinstance(filename, str) and filename.strip()
+            else os.path.basename(resolved_path) or os.path.basename(path) or 'terminal_file'
+        )
+        upload = UploadFile(
+            file=io.BytesIO(raw_bytes),
+            filename=target_name,
+            headers={'content-type': content_type},
+        )
+        file_item = await upload_file_handler(
+            __request__,
+            file=upload,
+            metadata={
+                'chat_id': metadata.get('chat_id'),
+                'message_id': metadata.get('message_id'),
+                'source': 'open_terminal',
+                'terminal_path': resolved_path,
+            },
+            process=False,
+            user=user_obj,
+        )
+        file_url = __request__.app.url_path_for('get_file_content_by_id', id=file_item.id)
+        file_entry = {
+            'type': 'file',
+            'id': file_item.id,
+            'url': file_url,
+            'name': file_item.filename,
+            'filename': file_item.filename,
+            'content_type': content_type,
+            'size': len(raw_bytes),
+            'path': file_item.path,
+            'status': 'uploaded',
+            'file': {
+                'id': file_item.id,
+                'filename': file_item.filename,
+                'path': file_item.path,
+                'meta': {
+                    'name': file_item.filename,
+                    'content_type': content_type,
+                    'size': len(raw_bytes),
+                },
+            },
+        }
+        meta_files = metadata.get('files')
+        if isinstance(meta_files, list):
+            meta_files.append(file_entry)
+        else:
+            metadata['files'] = [file_entry]
+        if isinstance(__files__, list) and __files__ is not metadata['files']:
+            __files__.append(file_entry)
+
+        return JSONCodec.dumps(
+            {
+                'file_id': file_item.id,
+                'filename': file_item.filename,
+                'content_type': content_type,
+                'size': len(raw_bytes),
+                'path': file_item.path,
+                'url': file_url,
+                'terminal_path': resolved_path,
+            },
+            ensure_ascii=False,
+        )
+    except Exception as e:
+        log.exception(f'fetch_terminal_file error: {e}')
+        return JSONCodec.dumps({'error': str(e)}, ensure_ascii=False)
+
 async def view_knowledge_file(
     file_id: str,
     offset: int = 0,

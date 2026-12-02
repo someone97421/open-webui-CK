@@ -1,6 +1,8 @@
 // Stable control IDs describe user actions or preferences, not component locations.
 export const CONTROL_LABELS = {
 	'model_editor.capabilities.vision': 'settings.admin.models.capabilities.vision.label',
+	'model_editor.capabilities.native_audio': 'settings.admin.models.capabilities.nativeAudio.label',
+	'model_editor.capabilities.native_video': 'settings.admin.models.capabilities.nativeVideo.label',
 	'model_editor.capabilities.file_upload': 'settings.admin.models.capabilities.fileUpload.label',
 	'model_editor.capabilities.file_context': 'settings.admin.models.capabilities.fileContext.label',
 	'model_editor.capabilities.web_search': 'settings.admin.models.capabilities.webSearch.label',

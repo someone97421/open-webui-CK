@@ -544,13 +544,18 @@ def convert_output_to_messages(
     def flush_tool_images():
         nonlocal pending_tool_image_parts, pending_tool_image_results
         if pending_tool_image_parts:
+            has_av = any(
+                isinstance(part, dict) and part.get('type') in ('audio_url', 'video_url')
+                for part in pending_tool_image_parts
+            )
+            prefix = '工具结果媒体对应关系：' if has_av else '工具结果图片对应关系：'
             messages.append(
                 {
                     'role': 'user',
                     'content': [
                         {
                             'type': 'text',
-                            'text': '工具结果图片对应关系：' + JSONCodec.dumps(pending_tool_image_results, ensure_ascii=False),
+                            'text': prefix + JSONCodec.dumps(pending_tool_image_results, ensure_ascii=False),
                         },
                         *pending_tool_image_parts,
                     ],
@@ -576,14 +581,24 @@ def convert_output_to_messages(
             output_parts = output_item.get('output', [])
             content = ''
             image_urls = []
+            media_parts = []
             for part in output_parts:
-                if part.get('type') == 'input_text':
+                part_type = part.get('type')
+                if part_type == 'input_text':
                     output_text = part.get('text', '')
                     content += str(output_text) if not isinstance(output_text, str) else output_text
-                elif part.get('type') == 'input_image':
+                elif part_type == 'input_image':
                     url = part.get('image_url', '')
                     if url:
                         image_urls.append(url)
+                elif part_type == 'input_audio':
+                    url = part.get('audio_url', '')
+                    if url:
+                        media_parts.append(('audio', url, part.get('name') or '', part.get('mime_type') or ''))
+                elif part_type == 'input_video':
+                    url = part.get('video_url', '')
+                    if url:
+                        media_parts.append(('video', url, part.get('name') or '', part.get('mime_type') or ''))
 
             if flatten_tool_images:
                 messages.append(
@@ -600,7 +615,14 @@ def convert_output_to_messages(
                     'name': output_call.get('name') or provider_function.get('name', ''),
                     'arguments': output_call.get('arguments', provider_function.get('arguments', '{}')),
                 }
-                source = {'call_id': call_id, 'tool': function.get('name', ''), 'status': output_item.get('status', 'completed'), 'image_count': len(image_urls)}
+                source = {
+                    'call_id': call_id,
+                    'tool': function.get('name', ''),
+                    'status': output_item.get('status', 'completed'),
+                    'image_count': len(image_urls),
+                }
+                if media_parts:
+                    source['media_count'] = len(media_parts)
                 try:
                     arguments = JSONCodec.loads(function.get('arguments', '{}'))
                 except (JSONCodec.JSONDecodeError, TypeError):
@@ -613,15 +635,30 @@ def convert_output_to_messages(
                         {'type': 'text', 'text': JSONCodec.dumps({**source, 'image_index': index}, ensure_ascii=False)},
                         {'type': 'image_url', 'image_url': {'url': url}},
                     ])
-            elif image_urls:
+                for index, (kind, url, media_name, media_mime) in enumerate(media_parts, 1):
+                    label_name = media_name or source.get('path') or kind
+                    label = f'{label_name} ({media_mime})' if media_mime else label_name
+                    part_key = f'{kind}_url'
+                    pending_tool_image_parts.extend([
+                        {
+                            'type': 'text',
+                            'text': (
+                                f'[以下为工具 {source["tool"] or "read_file"} 读取的原始'
+                                f'{"音频" if kind == "audio" else "视频"}内容 {label}，可直接原生理解]'
+                            ),
+                        },
+                        {'type': part_key, part_key: {'url': url}},
+                    ])
+            elif image_urls or media_parts:
+                parts_list = [{'type': 'input_text', 'text': content}]
+                parts_list.extend({'type': 'input_image', 'image_url': url} for url in image_urls)
+                for kind, url, _, _ in media_parts:
+                    parts_list.append({'type': f'input_{kind}', f'{kind}_url': url})
                 messages.append(
                     {
                         'role': 'tool',
                         'tool_call_id': output_item.get('call_id', ''),
-                        'content': [
-                            {'type': 'input_text', 'text': content},
-                            *[{'type': 'input_image', 'image_url': url} for url in image_urls],
-                        ],
+                        'content': parts_list,
                     }
                 )
             else:
@@ -632,7 +669,6 @@ def convert_output_to_messages(
                         'content': content,
                     }
                 )
-
         pending_tool_outputs = []
 
     for output_index, item in enumerate(output):

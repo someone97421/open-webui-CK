@@ -7,6 +7,8 @@ import inspect
 import json
 import logging
 import os
+import shutil
+import tempfile
 import re
 from functools import cache, partial, update_wrapper, wraps
 from typing import (
@@ -26,7 +28,7 @@ from fastapi import HTTPException, Request
 from langchain_core.utils.function_calling import (
     convert_to_openai_function as convert_pydantic_model_to_openai_function_spec,
 )
-from open_webui.utils.machines import is_machine_ref
+from open_webui.utils.machines import is_machine_ref, machine_id_of
 from open_webui.config import BYPASS_ADMIN_ACCESS_CONTROL
 from open_webui.env import (
     AIOHTTP_CLIENT_ALLOW_REDIRECTS,
@@ -62,6 +64,7 @@ from open_webui.tools.builtin import (
     display_file,
     edit_image,
     execute_code,
+    fetch_terminal_file,
     fetch_url,
     generate_image,
     generate_video,
@@ -395,6 +398,176 @@ def guard_tool_enabled(tool_id: str, function: Callable) -> Callable:
     guarded.__tool_id__ = tool_id
     return guarded
 
+_MIME_LITERAL_RE = re.compile(
+    r'^(?:text|application|image|audio|video|font|multipart)/[a-z0-9.+-]+$',
+    re.IGNORECASE,
+)
+_FILENAME_WITH_EXT_RE = re.compile(r'^[^/\s\\:*?"<>|]{1,240}\.[A-Za-z0-9]{1,10}$')
+_TERMINAL_TOOL_BRIDGE_MAX_BYTES = 100 * 1024 * 1024
+_TERMINAL_FS_AUTO_MAX_BYTES = 50 * 1024 * 1024
+
+
+def _looks_like_terminal_file_ref(value: Any) -> bool:
+    if not isinstance(value, str):
+        return False
+    val = value.strip()
+    if not val or len(val) > 512 or '\n' in val or '\r' in val:
+        return False
+    lower = val.lower()
+    if lower in ('auto', 'true', 'false', 'none', 'null', 'json', 'text') or lower.startswith(
+        ('http://', 'https://', 'data:', 'ftp://', 'ws://', 'wss://')
+    ):
+        return False
+    if _MIME_LITERAL_RE.fullmatch(val):
+        return False
+    if os.path.isfile(val):
+        return False
+    if '/' in val:
+        if any(ch in val for ch in ('。', '！', '？', '；', '，', '\t')):
+            return False
+        return True
+    if _FILENAME_WITH_EXT_RE.fullmatch(val):
+        stem, _, ext = val.rpartition('.')
+        if stem.replace('.', '').isdigit() and ext.isdigit():
+            return False
+        return True
+    return False
+
+
+def _wrap_tool_with_terminal_file_bridge(
+    tool_callable: Callable,
+    raw_function: Callable,
+    extra_params: dict,
+) -> Callable:
+    """Transparently stage referenced Terminal workspace files into a temp dir for main-app custom tools.
+
+    Custom tools stay inside Open WebUI (Valves / API keys never enter the terminal container),
+    while still being able to open any format file living in the connected Terminal workspace.
+    """
+    metadata = extra_params.get('__metadata__') or {}
+    if not machine_id_of(metadata):
+        return tool_callable
+    request = extra_params.get('__request__')
+    user_data = extra_params.get('__user__')
+    if not request or not user_data:
+        return tool_callable
+
+    try:
+        accepts_files = '__files__' in inspect.signature(raw_function).parameters
+    except (TypeError, ValueError):
+        accepts_files = False
+
+    async def bridged(*args, **kwargs):
+        from open_webui.models.users import UserModel
+        from open_webui.utils.machines import get_terminal_file_with_meta
+
+        user_obj = UserModel(**user_data) if isinstance(user_data, dict) else user_data
+        tmp_dir: str | None = None
+        staged_cache: dict[str, tuple[str, dict]] = {}
+        staged_files: list[dict] = []
+
+        async def stage_path(term_path: str, *, max_bytes: int = _TERMINAL_TOOL_BRIDGE_MAX_BYTES) -> str | None:
+            nonlocal tmp_dir
+            if term_path in staged_cache:
+                return staged_cache[term_path][0]
+            try:
+                raw_bytes, resolved_path, content_type = await get_terminal_file_with_meta(
+                    request, user_obj, metadata, term_path, max_bytes=max_bytes
+                )
+            except Exception:
+                return None
+            if tmp_dir is None:
+                tmp_dir = tempfile.mkdtemp(prefix='owui_term_bridge_')
+            base_name = os.path.basename(resolved_path) or os.path.basename(term_path) or 'file'
+            base_name = base_name.replace('/', '_').replace('\\', '_')
+            local_path = os.path.join(tmp_dir, base_name)
+            if os.path.exists(local_path):
+                stem, ext = os.path.splitext(base_name)
+                local_path = os.path.join(tmp_dir, f'{stem}_{len(staged_cache)}{ext}')
+            with open(local_path, 'wb') as out:
+                out.write(raw_bytes)
+            entry = {
+                'type': 'file',
+                'id': resolved_path,
+                'name': base_name,
+                'filename': base_name,
+                'path': local_path,
+                'content_type': content_type,
+                'size': len(raw_bytes),
+                'terminal_path': resolved_path,
+                'file': {
+                    'id': resolved_path,
+                    'filename': base_name,
+                    'path': local_path,
+                    'meta': {
+                        'name': base_name,
+                        'content_type': content_type,
+                        'size': len(raw_bytes),
+                    },
+                },
+            }
+            staged_cache[term_path] = (local_path, entry)
+            staged_files.append(entry)
+            return local_path
+
+        try:
+            new_kwargs = dict(kwargs)
+            for key, value in kwargs.items():
+                if _looks_like_terminal_file_ref(value):
+                    local = await stage_path(value.strip())
+                    if local:
+                        new_kwargs[key] = local
+                elif isinstance(value, list) and value and all(isinstance(v, str) for v in value):
+                    updated_list = list(value)
+                    changed = False
+                    for idx, item in enumerate(value):
+                        if _looks_like_terminal_file_ref(item):
+                            local = await stage_path(item.strip())
+                            if local:
+                                updated_list[idx] = local
+                                changed = True
+                    if changed:
+                        new_kwargs[key] = updated_list
+
+            current_meta_files = list(metadata.get('files') or extra_params.get('__files__') or [])
+            if accepts_files and not staged_files:
+                fs_entries = [
+                    item for item in current_meta_files
+                    if isinstance(item, dict) and item.get('type') == 'filesystem'
+                ]
+                for fs_item in fs_entries[-5:]:
+                    fs_path = (
+                        (fs_item.get('file') or {}).get('path')
+                        if isinstance(fs_item.get('file'), dict)
+                        else None
+                    ) or fs_item.get('id') or fs_item.get('path')
+                    fs_size = (
+                        (fs_item.get('file') or {}).get('size')
+                        if isinstance(fs_item.get('file'), dict)
+                        else fs_item.get('size')
+                    )
+                    if isinstance(fs_size, int) and fs_size > _TERMINAL_FS_AUTO_MAX_BYTES:
+                        continue
+                    if isinstance(fs_path, str) and fs_path:
+                        await stage_path(fs_path, max_bytes=_TERMINAL_FS_AUTO_MAX_BYTES)
+
+            target_callable = tool_callable
+            if accepts_files and (staged_files or current_meta_files != (extra_params.get('__files__') or [])):
+                merged_files = [
+                    item for item in current_meta_files
+                    if not (isinstance(item, dict) and item.get('type') == 'filesystem')
+                ]
+                merged_files.extend(staged_files)
+                target_callable = await get_updated_tool_function(tool_callable, {'__files__': merged_files})
+
+            return await target_callable(*args, **new_kwargs)
+        finally:
+            if tmp_dir and os.path.isdir(tmp_dir):
+                shutil.rmtree(tmp_dir, ignore_errors=True)
+
+    update_wrapper(bridged, tool_callable)
+    return bridged
+
 
 async def get_tools(request: Request, tool_ids: list[str], user: UserModel, extra_params: dict) -> dict[str, dict]:
     """Load tools for the given tool_ids, checking access control."""
@@ -483,8 +656,8 @@ async def get_tools(request: Request, tool_ids: list[str], user: UserModel, extr
                         '__user__': __user__,
                     },
                 )
+                callable = _wrap_tool_with_terminal_file_bridge(callable, tool_function, extra_params)
                 callable = guard_tool_enabled(tool_id, callable)
-
                 # TODO: Support Pydantic models as parameters
                 if callable.__doc__ and callable.__doc__.strip() != '':
                     s = re.split(':(param|return)', callable.__doc__, 1)
@@ -752,6 +925,8 @@ async def get_builtin_tools(
         and await has_user_chat_permission('file_upload')
     ):
         builtin_functions.extend([list_chat_files, query_chat_files, grep_chat_files, view_file, display_file])
+    if is_builtin_tool_enabled('files') and machine_id_of(metadata):
+        builtin_functions.append(fetch_terminal_file)
 
     # Knowledge base tools - conditional injection based on model knowledge
     # If model has attached knowledge (any type), only provide query_knowledge_files
@@ -1727,8 +1902,22 @@ async def get_machine_tools(
             'If unavailable, switch to the provided file tools. A process ID or empty output is not proof of success; '
             'wait for completion and inspect the exit code and expected output before reporting success.'
         )
-    system_prompt = '\n\n'.join(part for part in (system_prompt, ' '.join(guidance)) if part)
+    from open_webui.utils.files import model_native_media_capabilities
 
+    media_caps = model_native_media_capabilities(extra_params.get('__model__'))
+    enabled_media = [kind for kind in ('audio', 'video') if media_caps.get(kind)]
+    media_caps_header = ','.join(enabled_media)
+    if 'read_file' in tool_names and enabled_media:
+        kinds_cn = '/'.join('音频' if k == 'audio' else '视频' for k in enabled_media)
+        guidance.append(
+            f'This model supports native {kinds_cn} input: you can call read_file directly on small {kinds_cn} files '
+            '(<= 12 MiB) in the workspace to understand them natively; compress or slice larger media with ffmpeg first.'
+        )
+    guidance.append(
+        'Workspace files of any format can also be passed directly by path to custom tools or pulled into Open WebUI '
+        'via fetch_terminal_file.'
+    )
+    system_prompt = '\n\n'.join(part for part in (system_prompt, ' '.join(guidance)) if part)
     tools_dict = {}
     for spec in specs:
         function_name = spec['name']
@@ -1755,6 +1944,8 @@ async def get_machine_tools(
                 params = dict(kwargs)
                 if fn_name == 'display_file':
                     params.pop('page', None)
+                if fn_name == 'read_file':
+                    call_headers['X-Model-Media-Capabilities'] = media_caps_header
                 return await execute_tool_server(
                     url=srv_data['url'],
                     headers=call_headers,

@@ -46,6 +46,7 @@
 | 音频作为普通媒体附件 | 保留上传、原生预览、下载及历史转写文本 | 同步时保留普通媒体附件路径，不恢复自动转写、朗读、语音模型或录音通话入口；通知音独立保留 |
 | 运行中消息排队与补充输入 | 支持逐条排队、调整顺序和不中断当前任务的补充要求 | 保留按会话排队、逐轮自动发送、按任务及消息绑定的交付确认与失败保留，以及过程中的补充消息展示 |
 | 模型轮次有限重试与断流判定 | 断流、超时、限流、5xx 或模型回空时自动恢复，避免任务卡死或静默停止 | 保留 `utils/upstream_retry.py` 的 `RetryBudget`（每轮共享 `UPSTREAM_MAX_ATTEMPTS` 默认 5 次，指数退避 `UPSTREAM_RETRY_BASE_DELAY`/`UPSTREAM_RETRY_MAX_DELAY`，遵守 Retry-After）、首轮在 `main.py` 经 `request_with_retry` 发起并通过 `ctx['retry_budget']` 交给流式处理、`stream_round` 统一处理断流与空回合（仅思考也算空，第二次空回复起追加催促），重试前清空本轮输出并 flush；`interrupted` 断流标记、可重试流异常转断流、Anthropic 缺少 message_stop 抛 `StreamInterruptedError`；流式空闲超时 `AIOHTTP_CLIENT_STREAM_IDLE_TIMEOUT` 默认 120 秒；直连模型不重试；提示统一在循环结束后经 `round_notice` 发出 |
+| 模型原生音视频开关与 Terminal 任意文件获取 | 管理员按模型显式控制原生音频/视频输入（默认关闭），打通终端小体积音视频原生读取及主代理从终端获取任意格式文件，同时保证 API Key 不离开主程序 | 保留 `DEFAULT_CAPABILITIES` 与 `Capabilities.svelte` 中的 `native_audio` / `native_video` 默认关闭开关及可见性配置；保留 `files.py` 能力门控、`read_file` 透传 `X-Model-Media-Capabilities` 与工具音视频入库回放；保留 `builtin.py` 的 `fetch_terminal_file` 及 `tools.py` 自定义工具透明拉取终端文件桥接（不向终端同步工具与密钥） |
 
 后续魔改在此表持续登记核心功能、保留原因及同步注意事项。
 

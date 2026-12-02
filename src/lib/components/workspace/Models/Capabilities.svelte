@@ -15,6 +15,14 @@
 			label: $i18n.t('settings.admin.models.capabilities.vision.label'),
 			description: $i18n.t('settings.admin.models.capabilities.vision.description')
 		},
+		native_audio: {
+			label: $i18n.t('settings.admin.models.capabilities.nativeAudio.label'),
+			description: $i18n.t('settings.admin.models.capabilities.nativeAudio.description')
+		},
+		native_video: {
+			label: $i18n.t('settings.admin.models.capabilities.nativeVideo.label'),
+			description: $i18n.t('settings.admin.models.capabilities.nativeVideo.description')
+		},
 		file_upload: {
 			label: $i18n.t('settings.admin.models.capabilities.fileUpload.label'),
 			description: $i18n.t('settings.admin.models.capabilities.fileUpload.description')
@@ -76,6 +84,8 @@
 	export let functionCalling: string | null = null;
 	$: effectiveCapabilities = {
 		...capabilities,
+		native_audio: capabilities.native_audio ?? false,
+		native_video: capabilities.native_video ?? false,
 		file_context: capabilities.file_context ?? true
 	};
 

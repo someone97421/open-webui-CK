@@ -96,9 +96,12 @@ from open_webui.utils.files import (
     get_file_url_from_base64,
     get_image_base64_from_url,
     get_image_url_from_base64,
+    get_media_base64_from_url,
     inline_gemini_attachments,
     is_gemini_media_attachment,
     merge_gemini_request_attachments,
+    model_native_media_capabilities,
+    store_media_from_base64,
 )
 from open_webui.utils.filter import (
     FilterContext,
@@ -778,28 +781,30 @@ def extract_base64_images(value: Any, files: list) -> Any:
     return value
 
 
-async def store_tool_result_image(request, image_url, metadata, user):
-    """Keep saved tool images out of chat JSON, falling back to inline data if storage fails."""
+async def store_tool_result_media(request, media_url, metadata, user, *, filename=None):
+    """Keep saved tool media (image/audio/video) out of chat JSON, falling back to inline data if storage fails."""
     metadata = metadata or {}
     if (
-        not isinstance(image_url, str)
-        or not image_url.startswith('data:image/')
+        not isinstance(media_url, str)
+        or not media_url.lower().startswith(('data:image/', 'data:audio/', 'data:video/'))
         or not is_saved_chat_id(metadata.get('chat_id'))
     ):
-        return image_url
+        return media_url
 
     try:
-        stored_url = await get_file_url_from_base64(
-            request,
-            image_url,
-            {key: metadata.get(key) for key in ('chat_id', 'message_id', 'session_id')},
-            user,
-        )
-        return stored_url or image_url
+        meta = {key: metadata.get(key) for key in ('chat_id', 'message_id', 'session_id')}
+        if media_url.lower().startswith('data:image/'):
+            stored_url = await get_file_url_from_base64(request, media_url, meta, user)
+        else:
+            stored_url = await store_media_from_base64(request, media_url, meta, user, filename=filename)
+        return stored_url or media_url
     except Exception:
-        log.warning('Could not store tool image; retaining inline image')
-        return image_url
+        log.warning('Could not store tool media; retaining inline media')
+        return media_url
 
+
+async def store_tool_result_image(request, image_url, metadata, user):
+    return await store_tool_result_media(request, image_url, metadata, user)
 
 async def process_tool_result(
     request,
@@ -927,7 +932,12 @@ async def process_tool_result(
     if isinstance(tool_result, str) and tool_result.startswith('data:image/'):
         tool_result_files.append({'type': 'image', 'url': tool_result})
         tool_result = f'{tool_function_name}: 图片已读取。'
-
+    elif isinstance(tool_result, str) and tool_result.lower().startswith(('data:audio/', 'data:video/')):
+        media_kind = 'audio' if tool_result.lower().startswith('data:audio/') else 'video'
+        mime_type = tool_result[5:].split(';', 1)[0].strip().lower()
+        tool_result_files.append({'type': media_kind, 'url': tool_result, 'mime_type': mime_type})
+        kind_label = '音频' if media_kind == 'audio' else '视频'
+        tool_result = f'{tool_function_name}: {kind_label}已读取并加载到模型原生上下文，可直接理解其内容。'
     if isinstance(tool_result, list):
         if tool_type in ('mcp', 'browse'):
             tool_response = []
@@ -1009,7 +1019,8 @@ async def process_tool_result(
 
     # Preserve source identity when binary or MCP images are separated from tool text.
     image_files = [item for item in tool_result_files if item.get('type') == 'image']
-    if image_files:
+    av_files = [item for item in tool_result_files if item.get('type') in ('audio', 'video')]
+    if image_files or av_files:
         response_headers = {str(key).lower(): value for key, value in tool_response_headers.items()}
         source_path = unquote(response_headers.get('x-file-path', '')) or (tool_params or {}).get('path')
         image_sources = []
@@ -1027,8 +1038,25 @@ async def process_tool_result(
                 if isinstance(value, str) and value.isdecimal():
                     source[field] = int(value)
             image_sources.append(source)
-        tool_result = {'result': tool_result, 'images': image_sources}
-
+        media_sources = []
+        for index, item in enumerate(av_files, 1):
+            source = {'tool': tool_function_name, 'type': item.get('type'), 'media_index': index}
+            if item.get('mime_type'):
+                source['mime_type'] = item['mime_type']
+            if isinstance(source_path, str) and source_path:
+                source['path'] = source_path
+                item.setdefault('path', source_path)
+                item.setdefault('name', os.path.basename(source_path))
+            size_val = response_headers.get('x-file-size', '')
+            if isinstance(size_val, str) and size_val.isdecimal():
+                source['size_bytes'] = int(size_val)
+            media_sources.append(source)
+        result_payload = {'result': tool_result}
+        if image_sources:
+            result_payload['images'] = image_sources
+        if media_sources:
+            result_payload['media'] = media_sources
+        tool_result = result_payload
     if isinstance(tool_result, list):
         tool_result = {'results': tool_result}
 
@@ -1280,11 +1308,14 @@ async def chat_completion_tools_handler(
 
                     if tool_result_files:
                         for file_item in tool_result_files:
-                            if file_item.get('type') == 'image':
-                                file_item['url'] = await store_tool_result_image(
-                                    request, file_item.get('url'), metadata, user
+                            if file_item.get('type') in ('image', 'audio', 'video'):
+                                file_item['url'] = await store_tool_result_media(
+                                    request,
+                                    file_item.get('url'),
+                                    metadata,
+                                    user,
+                                    filename=file_item.get('name'),
                                 )
-
                         await event_emitter(
                             {
                                 'type': 'files',
@@ -1969,7 +2000,34 @@ async def convert_url_images_to_base64(form_data, user=None, *, skip_user=False)
         new_content = []
 
         for item in content:
-            if not isinstance(item, dict) or item.get('type') not in ('image_url', 'input_image'):
+            if not isinstance(item, dict):
+                new_content.append(item)
+                continue
+            item_type = item.get('type')
+            if item_type in ('audio_url', 'input_audio', 'video_url', 'input_video'):
+                field = 'audio_url' if item_type in ('audio_url', 'input_audio') else 'video_url'
+                raw_val = item.get(field, {})
+                media_url = raw_val.get('url') if isinstance(raw_val, dict) else raw_val if isinstance(raw_val, str) else ''
+                if media_url.startswith('data:'):
+                    new_content.append(item)
+                    continue
+                try:
+                    base64_data = await get_media_base64_from_url(media_url, user=user)
+                    if base64_data and isinstance(raw_val, str):
+                        new_content.append({**item, field: base64_data})
+                    elif base64_data:
+                        new_content.append({'type': item_type, field: {'url': base64_data}})
+                    elif media_url.startswith(('http://', 'https://')):
+                        new_content.append(item)
+                    else:
+                        text_type = 'input_text' if item_type.startswith('input_') else 'text'
+                        label = '音频' if field == 'audio_url' else '视频'
+                        new_content.append({'type': text_type, 'text': f'[{label}附件无法读取]'})
+                except Exception as e:
+                    log.debug('Error converting media URL to base64: %s', e)
+                    new_content.append(item)
+                continue
+            if item_type not in ('image_url', 'input_image'):
                 new_content.append(item)
                 continue
 
@@ -2087,20 +2145,27 @@ def strip_reasoning_details(output: list) -> list:
 
 
 def strip_tool_images(output: list, model: dict) -> list:
-    """Replace tool result images with a text note when the model has Vision turned off."""
-    if (model.get('info', {}).get('meta', {}).get('capabilities') or {}).get('vision', True):
+    """Replace tool result media with text notes when the model has the matching capability turned off."""
+    caps = model_native_media_capabilities(model)
+    if caps['image'] and caps['audio'] and caps['video']:
         return output
     stripped_output = []
     for item in output:
         if isinstance(item, dict) and item.get('type') == 'function_call_output':
-            parts = [
-                {'type': 'input_text', 'text': '\n[image]'} if part.get('type') == 'input_image' else part
-                for part in item.get('output', [])
-            ]
+            parts = []
+            for part in item.get('output', []):
+                part_type = part.get('type') if isinstance(part, dict) else None
+                if part_type == 'input_image' and not caps['image']:
+                    parts.append({'type': 'input_text', 'text': '\n[image]'})
+                elif part_type == 'input_audio' and not caps['audio']:
+                    parts.append({'type': 'input_text', 'text': '\n[audio]'})
+                elif part_type == 'input_video' and not caps['video']:
+                    parts.append({'type': 'input_text', 'text': '\n[video]'})
+                else:
+                    parts.append(part)
             item = {**item, 'output': parts}
         stripped_output.append(item)
     return stripped_output
-
 
 def process_messages_with_output(
     messages: list[dict],
@@ -2480,7 +2545,7 @@ async def process_chat_payload(request, form_data, user, metadata, model, *, bro
 
     form_data = await convert_url_images_to_base64(form_data, user=user, skip_user=gemini_media)
     if gemini_attachment_refs is not None and compaction_messages is None:
-        await inline_gemini_attachments(form_data['messages'], user, gemini_attachment_refs)
+        await inline_gemini_attachments(form_data['messages'], user, gemini_attachment_refs, model=model)
         gemini_attachment_refs = None
 
     event_caller = await get_event_call(metadata)
@@ -3292,7 +3357,7 @@ async def process_chat_payload(request, form_data, user, metadata, model, *, bro
                 rag_files = [
                     item
                     for item in (metadata.get('files') or [])
-                    if not (isinstance(item, dict) and is_gemini_media_attachment(item))
+                    if not (isinstance(item, dict) and is_gemini_media_attachment(item, model=model))
                 ]
                 _, flags = await chat_completion_files_handler(
                     request, {**form_data, 'metadata': {**metadata, 'files': rag_files}}, extra_params, user
@@ -3425,7 +3490,7 @@ async def process_chat_payload(request, form_data, user, metadata, model, *, bro
     metadata['initial_output'] = initial_output
 
     if gemini_attachment_refs is not None:
-        await inline_gemini_attachments(form_data['messages'], user, gemini_attachment_refs)
+        await inline_gemini_attachments(form_data['messages'], user, gemini_attachment_refs, model=model)
 
     return form_data, metadata, events, False
 
@@ -3751,14 +3816,32 @@ async def resume_tool_calls(request, form_data, user, model, metadata, message) 
             item['status'] = 'failed' if _is_tool_result_error(content) else 'completed'
             display_files = []
             for file_item in files:
-                if file_item.get('type') == 'image' and file_item.get('url', '').startswith('data:'):
-                    image_url = await store_tool_result_image(request, file_item['url'], metadata, user)
+                item_type = file_item.get('type')
+                item_url = file_item.get('url', '')
+                if item_type == 'image' and item_url.startswith('data:'):
+                    image_url = await store_tool_result_media(request, item_url, metadata, user)
                     output_parts.append({'type': 'input_image', 'image_url': image_url})
+                elif item_type in ('audio', 'video') and item_url.startswith('data:'):
+                    stored_url = await store_tool_result_media(
+                        request, item_url, metadata, user, filename=file_item.get('name')
+                    )
+                    output_parts.append({
+                        'type': f'input_{item_type}',
+                        f'{item_type}_url': stored_url,
+                        **({'name': file_item['name']} if file_item.get('name') else {}),
+                        **({'mime_type': file_item['mime_type']} if file_item.get('mime_type') else {}),
+                    })
                 else:
                     display_files.append(file_item)
-                    if file_item.get('type') == 'image' and file_item.get('url'):
-                        output_parts.append({'type': 'input_image', 'image_url': file_item['url']})
-
+                    if item_type == 'image' and item_url:
+                        output_parts.append({'type': 'input_image', 'image_url': item_url})
+                    elif item_type in ('audio', 'video') and item_url:
+                        output_parts.append({
+                            'type': f'input_{item_type}',
+                            f'{item_type}_url': item_url,
+                            **({'name': file_item['name']} if file_item.get('name') else {}),
+                            **({'mime_type': file_item['mime_type']} if file_item.get('mime_type') else {}),
+                        })
             result_item = {
                 'type': 'function_call_output',
                 'id': output_id('fco'),
@@ -6353,12 +6436,15 @@ async def streaming_chat_response_handler(response, ctx):
                 gemini_task_input = uses_gemini_attachments(request, task_model)
 
                 async def prepare_task_request(payload, attachment_refs):
-                    await convert_url_images_to_base64(payload, user=user, skip_user=bool(attachment_refs))
-                    if attachment_refs:
+                    await convert_url_images_to_base64(payload, user=user, skip_user=attachment_refs is not None)
+                    if attachment_refs is not None:
                         await inline_gemini_attachments(
-                            payload['messages'], user, attachment_refs, continuation_payload=payload
+                            payload['messages'],
+                            user,
+                            attachment_refs,
+                            continuation_payload=payload,
+                            model=task_model,
                         )
-
                 async def prepare_task_inputs(items):
                     input_context = {}
                     accepted = []
@@ -6376,7 +6462,7 @@ async def streaming_chat_response_handler(response, ctx):
                                 file for file in attached
                                 if file.get('type') not in ('image', 'filesystem')
                                 and not is_raster_image_content_type(file.get('content_type'))
-                                and not (gemini_task_input and is_gemini_media_attachment(file))
+                                and not (gemini_task_input and is_gemini_media_attachment(file, model=task_model))
                             ]
                             if documents and is_file_context_enabled(model, metadata):
                                 file_request = {
@@ -6653,15 +6739,34 @@ async def streaming_chat_response_handler(response, ctx):
                         # Data-URI images: LLM only. File-URL images: LLM and frontend. Other files: frontend.
                         display_files = []
                         for file_item in result.get('files', []):
-                            if file_item.get('type') == 'image' and file_item.get('url', '').startswith('data:'):
+                            item_type = file_item.get('type')
+                            item_url = file_item.get('url', '')
+                            if item_type == 'image' and item_url.startswith('data:'):
                                 # LLM-only: add as input_image part, not frontend display output.
-                                image_url = await store_tool_result_image(request, file_item['url'], metadata, user)
+                                image_url = await store_tool_result_media(request, item_url, metadata, user)
                                 output_parts.append({'type': 'input_image', 'image_url': image_url})
+                            elif item_type in ('audio', 'video') and item_url.startswith('data:'):
+                                # LLM-only: add as input_audio / input_video part, not frontend display output.
+                                stored_url = await store_tool_result_media(
+                                    request, item_url, metadata, user, filename=file_item.get('name')
+                                )
+                                output_parts.append({
+                                    'type': f'input_{item_type}',
+                                    f'{item_type}_url': stored_url,
+                                    **({'name': file_item['name']} if file_item.get('name') else {}),
+                                    **({'mime_type': file_item['mime_type']} if file_item.get('mime_type') else {}),
+                                })
                             else:
                                 display_files.append(file_item)
-                                if file_item.get('type') == 'image' and file_item.get('url'):
-                                    output_parts.append({'type': 'input_image', 'image_url': file_item['url']})
-
+                                if item_type == 'image' and item_url:
+                                    output_parts.append({'type': 'input_image', 'image_url': item_url})
+                                elif item_type in ('audio', 'video') and item_url:
+                                    output_parts.append({
+                                        'type': f'input_{item_type}',
+                                        f'{item_type}_url': item_url,
+                                        **({'name': file_item['name']} if file_item.get('name') else {}),
+                                        **({'mime_type': file_item['mime_type']} if file_item.get('mime_type') else {}),
+                                    })
                         output.append(
                             {
                                 'type': 'function_call_output',
@@ -7101,7 +7206,7 @@ async def streaming_chat_response_handler(response, ctx):
                                 'metadata': metadata,
                                 'messages': ci_request_messages,
                             }
-                            if pending_inputs or task_attachment_refs:
+                            if pending_inputs or task_attachment_refs is not None:
                                 await prepare_task_request(new_form_data, task_attachment_refs)
 
                             if filter_functions:

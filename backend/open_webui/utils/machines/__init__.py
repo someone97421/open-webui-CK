@@ -2,6 +2,7 @@
 
 import asyncio
 import logging
+import mimetypes
 import ntpath
 import posixpath
 from pathlib import Path
@@ -607,9 +608,19 @@ async def upload_files_to_terminal(request, user, files: list[dict], metadata: d
             )
 
 
-async def get_terminal_file(request, user, metadata: dict, path: str, *, max_bytes: int) -> bytes:
-    """Read a bounded file through the authorized terminal connection."""
-    import aiohttp
+async def get_terminal_file_with_meta(
+    request,
+    user,
+    metadata: dict,
+    path: str,
+    *,
+    max_bytes: int,
+    search_by_name: bool = True,
+) -> tuple[bytes, str, str]:
+    """Read a bounded file (any format) through the authorized terminal connection.
+
+    Returns (raw_bytes, resolved_terminal_path, content_type).
+    """
     from open_webui.env import AIOHTTP_CLIENT_SESSION_TOOL_SERVER_SSL
     from open_webui.utils.terminal_client import get_terminal_client
 
@@ -618,28 +629,76 @@ async def get_terminal_file(request, user, metadata: dict, path: str, *, max_byt
         raise ValueError('Reading files requires a terminal connection reachable by Open WebUI.')
     connection, headers, cookies = resolved
     base_url = get_terminal_server_url(connection)
-    async with get_terminal_client(
-        base_url,
-        connection.get('instance_user_id') or (user.id if hasattr(user, 'id') else user['id']),
-        service=connection.get('service', 'open_terminal'),
-        timeout=aiohttp.ClientTimeout(total=AIOHTTP_CLIENT_TIMEOUT_MACHINE),
-        trust_env=True,
-    ) as session:
+    user_id = connection.get('instance_user_id') or (user.id if hasattr(user, 'id') else user['id'])
+
+    async def _fetch(session, target_path: str):
         async with session.get(
-            f'{base_url}/files/view?path={quote(path, safe="")}',
+            f'{base_url}/files/view?path={quote(target_path, safe="")}',
             headers=headers,
             cookies=cookies,
             ssl=AIOHTTP_CLIENT_SESSION_TOOL_SERVER_SSL,
             allow_redirects=False,
         ) as response:
+            if response.status == 404:
+                return None
             if response.status != 200:
-                raise ValueError(f'Could not read {path} from the terminal.')
+                raise ValueError(f'Could not read {target_path} from the terminal (HTTP {response.status}).')
             data = bytearray()
             async for chunk in response.content.iter_chunked(64 * 1024):
                 if len(data) + len(chunk) > max_bytes:
                     raise ValueError(f'File exceeds the {max_bytes}-byte limit.')
                 data.extend(chunk)
-    return bytes(data)
+            resolved_path = unquote(response.headers.get('X-File-Path', '') or '') or target_path
+            content_type = (response.headers.get('Content-Type') or '').split(';', 1)[0].strip()
+            if not content_type or content_type == 'application/octet-stream':
+                content_type = mimetypes.guess_type(resolved_path)[0] or content_type or 'application/octet-stream'
+            return bytes(data), resolved_path, content_type
+
+    async with get_terminal_client(
+        base_url,
+        user_id,
+        service=connection.get('service', 'open_terminal'),
+        timeout=aiohttp.ClientTimeout(total=AIOHTTP_CLIENT_TIMEOUT_MACHINE),
+        trust_env=True,
+    ) as session:
+        fetched = await _fetch(session, path)
+        if fetched is not None:
+            return fetched
+
+        # Bare filename fallback: locate it inside the workspace via /files/glob.
+        if (
+            search_by_name
+            and isinstance(path, str)
+            and path
+            and '/' not in path
+            and '\\' not in path
+            and not any(ch in path for ch in ('*', '?', '['))
+        ):
+            async with session.get(
+                f'{base_url}/files/glob?pattern={quote(path, safe="")}&type=file&max_results=5',
+                headers=headers,
+                cookies=cookies,
+                ssl=AIOHTTP_CLIENT_SESSION_TOOL_SERVER_SSL,
+                allow_redirects=False,
+            ) as glob_resp:
+                if glob_resp.status == 200:
+                    payload = await glob_resp.json()
+                    matches = payload.get('matches') if isinstance(payload, dict) else None
+                    if isinstance(matches, list):
+                        for match in matches:
+                            cand = match.get('path') if isinstance(match, dict) else None
+                            if isinstance(cand, str) and cand:
+                                fetched = await _fetch(session, cand)
+                                if fetched is not None:
+                                    return fetched
+
+    raise ValueError(f'Could not read {path} from the terminal.')
+
+
+async def get_terminal_file(request, user, metadata: dict, path: str, *, max_bytes: int) -> bytes:
+    """Read a bounded file through the authorized terminal connection."""
+    data, _, _ = await get_terminal_file_with_meta(request, user, metadata, path, max_bytes=max_bytes)
+    return data
 
 
 async def get_terminal_agents_md(request, user, metadata: dict, extra_params: dict | None = None) -> str | None:
