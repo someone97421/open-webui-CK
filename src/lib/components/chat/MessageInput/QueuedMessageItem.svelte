@@ -8,11 +8,14 @@
 	import ArrowForward from '$lib/components/icons/ArrowForward.svelte';
 	import { WEBUI_API_BASE_URL } from '$lib/constants';
 	import { isRasterImageContentType } from '$lib/utils';
+	import ChipContent from '../Messages/ChipContent.svelte';
+	import type { InlineChipRange } from '$lib/utils/inlineChips';
 
 	const i18n = getContext<any>('i18n');
 
 	export let id: string;
 	export let content: string;
+	export let chips: InlineChipRange[] | undefined = undefined;
 	export let files: any[] = [];
 	export let onSendNow: (id: string) => void;
 	export let onEdit: ((id: string, content?: string | null) => void) | undefined = undefined;
@@ -59,7 +62,9 @@
 		{#if editing}
 			<textarea class="min-w-0 flex-1 resize-y rounded-lg bg-transparent text-sm outline-none" rows="2" bind:value={editedContent} aria-label={$i18n.t('Edit')} />
 		{:else if content}
-			<p class="truncate text-sm text-gray-600 dark:text-gray-300">{content}</p>
+			<div class="truncate text-sm text-gray-600 dark:text-gray-300">
+				<ChipContent {content} {chips} renderMarkdown={false} />
+			</div>
 		{:else if files.length === 0}
 			<p class="truncate text-sm italic text-gray-400 dark:text-gray-500">{$i18n.t('Empty message')}</p>
 		{/if}

@@ -69,6 +69,7 @@ export type OutputDisplayItem =
 			id: string;
 			text: string;
 			files: any[];
+			chips: unknown;
 	  }
 	| {
 			type: 'image';
@@ -507,6 +508,7 @@ export function buildOutputDisplayItems(output: OutputItem[] = []): OutputDispla
 				type: 'user_input',
 				id: item.id ?? `user-input-${index}`,
 				text: typeof item.text === 'string' ? item.text : '',
+				chips: item.chips,
 				files: Array.isArray(item.files) ? item.files : []
 			});
 			return;

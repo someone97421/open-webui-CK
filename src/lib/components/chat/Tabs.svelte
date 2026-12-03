@@ -120,6 +120,7 @@
 	let stopMachineChoice: ((stop: boolean) => void) | null = null;
 	import SplitPanel from '../icons/SplitPanel.svelte';
 	import { folderSessionId, isFolderSessionId, isSavedChatId, isTemporaryChatId } from '$lib/utils/chatId';
+	import type { InlineChipRange } from '$lib/utils/inlineChips';
 	import { getChatView } from '$lib/apis/chats/view';
 	import { toast } from 'svelte-sonner';
 
@@ -192,7 +193,8 @@
 	$: panelChatId = mainTabFolder && $user ? folderSessionId(mainTabFolder.id, $user.id) : chatId;
 	export let getEmbeddedDraft: (
 		text?: string,
-		files?: any[]
+		files?: any[],
+		chips?: InlineChipRange[]
 	) => NonNullable<ComponentProps<Chat>['embeddedDraft']>;
 	$: if (
 		viewReady &&
@@ -944,7 +946,8 @@
 		kind: 'artifacts' | 'preview' | 'comments' | 'chat',
 		inSplit = false,
 		text?: string,
-		files?: any[]
+		files?: any[],
+		chips?: InlineChipRange[]
 	) => {
 		if (!availableViews.some((view) => view.kind === kind && view.available)) return;
 		if (kind === 'artifacts') return openArtifacts(undefined, mainChatTabId, inSplit);
@@ -954,13 +957,18 @@
 			if (!viewReady || !viewEntry) return false;
 			const id = uuidv4();
 			if (mainTabFolder?.canEdit) {
-				viewEntry.transient[`chat:${id}`] = { embeddedDraft: getEmbeddedDraft(text, files) };
+				viewEntry.transient[`chat:${id}`] = { embeddedDraft: getEmbeddedDraft(text, files, chips) };
 			}
 			let chatNumber = 1;
 			while (tabs.tabs.some((tab) => tab.kind === 'chat' && tab.chatNumber === chatNumber))
 				chatNumber++;
 			const pending = $chatTabRequest && 'parentChatId' in $chatTabRequest ? $chatTabRequest : null;
 			const initialPrompt = pending?.parentChatId === chatId ? pending.prompt : '';
+			if (pending?.parentChatId === chatId && pending?.chips?.length) {
+				viewEntry.transient[`chat:${id}`] = {
+					...viewEntry.transient[`chat:${id}`], initialChips: pending.chips
+				};
+			}
 			if (pending?.parentChatId === chatId) chatTabRequest.set(null);
 			openPanel(
 				{

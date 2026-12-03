@@ -4,11 +4,10 @@
 	import { toast } from 'svelte-sonner';
 	import { copyToClipboard } from '$lib/utils';
 	import { equalEditorJSON } from '$lib/utils/editorJson';
-	import type { BrowserReference } from '$lib/utils/browserSidebar';
-	import BrowserReferenceNode, {
-		browserReferenceNodeName,
-		readBrowserReference
-	} from './RichTextInput/BrowserReference';
+	import { rebaseInlineChips, readInlineChips, type InlineChip, type InlineChipRange } from '$lib/utils/inlineChips';
+	import InlineChipNode, {
+		inlineChipNodeName, inlineChipAttribute, readInlineChipElement, restoreInlineChipDocument
+	} from './RichTextInput/InlineChip';
 	import { mobile, skills, machineSkills } from '$lib/stores';
 
 	marked.use({
@@ -130,12 +129,12 @@
 		}
 	});
 
-	let serializeBrowserReference = (text: string) => text;
-	turndownService.addRule('browserReferences', {
-		filter: (node) => node.nodeName === 'SPAN' && node.hasAttribute('data-browser-reference'),
+	let serializeInlineChip = (chip: InlineChip) => chip.text;
+	turndownService.addRule('inlineChips', {
+		filter: (node) => node.nodeName === 'SPAN' && node.hasAttribute(inlineChipAttribute),
 		replacement: (content, node: HTMLElement) => {
-			const reference = readBrowserReference(node);
-			return reference ? serializeBrowserReference(reference.text) : content;
+			const chip = readInlineChipElement(node);
+			return chip ? serializeInlineChip(chip) : content;
 		}
 	});
 
@@ -400,7 +399,7 @@
 				if (!firstBlock) nodes.push(schema.nodes.hardBreak.create());
 				firstBlock = false;
 			}
-			if (node.type.name === 'mention' || node.type.name === browserReferenceNodeName) {
+			if (node.type.name === 'mention' || node.type.name === inlineChipNodeName) {
 				hasInlineEntity = true;
 				nodes.push(node.mark([]));
 				return false;
@@ -450,6 +449,7 @@
 	let htmlValue = '';
 	let jsonValue = '';
 	let mdValue = '';
+	let chipRanges: InlineChipRange[] = [];
 
 	const serializeContent = (richText: boolean) => {
 		if (!editor) return;
@@ -462,25 +462,32 @@
 			.replace(/ {2,}/g, (spaces) => spaces.replace(/ /g, '\u00a0'));
 		if (!richText) htmlForMarkdown = htmlForMarkdown.replace(/\t/g, '\u00a0'.repeat(4));
 
-		// Expand the literal payload after Markdown conversion so whitespace and source HTML survive.
-		const references: string[] = [];
-		let marker = '\uE000browserReference';
+		const chips: InlineChip[] = [];
+		let marker = '\uE000inlineChip';
 		while (htmlForMarkdown.includes(marker)) marker += '_';
-		serializeBrowserReference = (text) => `${marker}${references.push(text) - 1}\uE001`;
+		serializeInlineChip = (chip) => `${marker}${chips.push(chip) - 1}\uE001`;
+		chipRanges = [];
 		try {
 			mdValue = turndownService.turndown(htmlForMarkdown).replace(/\u00a0/g, ' ');
-			if (references.length) {
-				mdValue = mdValue.replace(
-					new RegExp(`${marker}(\\d+)\uE001`, 'g'),
-					(match, index, offset, source) => {
-						const before = offset > 0 && source[offset - 1] !== '\n' ? '\n\n' : '';
-						const after = offset + match.length < source.length ? '\n\n' : '';
-						return `${before}${references[Number(index)]}${after}`;
-					}
-				);
-			}
+			let delta = 0;
+			let lastEnd = -1;
+			mdValue = mdValue.replace(
+				new RegExp(`${marker}(\\d+)\uE001`, 'g'),
+				(match, index, offset, source) => {
+					const { text, ...chip } = chips[Number(index)];
+					const before = offset > 0 && offset !== lastEnd && source[offset - 1] !== '\n' ? '\n\n' : '';
+					const end = offset + match.length;
+					const after = end < source.length && source[end] !== '\n' ? '\n\n' : '';
+					const start = offset + delta + before.length;
+					chipRanges.push({ start, end: start + text.length, chip });
+					const replacement = `${before}${text}${after}`;
+					delta += replacement.length - match.length;
+					lastEnd = end;
+					return replacement;
+				}
+			);
 		} finally {
-			serializeBrowserReference = (text) => text;
+			serializeInlineChip = (chip) => chip.text;
 		}
 	};
 
@@ -653,8 +660,18 @@
 		// selectNextTemplate(state, dispatch);
 	};
 
-	export const setText = (text: string) => {
+	export const setText = (text: string, ranges: InlineChipRange[] = []) => {
 		if (!editor || !editor.view) return;
+		const chips = messageInput ? readInlineChips(text, ranges) : [];
+		let marker = '\uE000inlineChip';
+		while (text.includes(marker)) marker += '_';
+		const spans = chips.map(({ start, end, chip }) => {
+			const encoded = encodeURIComponent(JSON.stringify({ ...chip, text: text.slice(start, end) }));
+			return `<span ${inlineChipAttribute}="${encoded}"></span>`;
+		});
+		for (let i = chips.length - 1; i >= 0; i--) {
+			text = text.slice(0, chips[i].start) + `${marker}${i}\uE001` + text.slice(chips[i].end);
+		}
 
 		if (text === '') {
 			editor.commands.clearContent();
@@ -694,7 +711,8 @@
 					);
 					return `<p>${withMentions}</p>`;
 				})
-				.join('');
+				.join('')
+				.replace(new RegExp(`${marker}(\\d+)\uE001`, 'g'), (_match, index) => spans[Number(index)]);
 
 			editor.commands.setContent(htmlContent);
 		}
@@ -742,12 +760,12 @@
 	};
 
 
-	export const insertBrowserReference = (reference: BrowserReference) => {
+	export const insertInlineChip = (chip: InlineChip) => {
 		if (!editor?.view || editor.isDestroyed || !editor.isEditable) return false;
 		const { state, view } = editor;
-		const nodeType = state.schema.nodes[browserReferenceNodeName];
+		const nodeType = state.schema.nodes[inlineChipNodeName];
 		if (!nodeType) return false;
-		const node = nodeType.create({ reference });
+		const node = nodeType.create({ chip });
 		const transaction = state.tr.replaceSelectionWith(node, false);
 		if (!transaction.docChanged) return false;
 		view.dispatch(transaction.scrollIntoView());
@@ -878,11 +896,17 @@
 		return false;
 	}
 
+	export const getInlineChips = (text: string): InlineChipRange[] => {
+		if (!editor || editor.isDestroyed) return [];
+		serializeContent(richText);
+		return rebaseInlineChips(mdValue, text, chipRanges);
+	};
+
 	export const getBrowserReferenceDraft = (text: string) => {
 		if (!editor || editor.isDestroyed || text !== mdValue) return undefined;
 		let hasReference = false;
 		editor.state.doc.descendants((node) => {
-			if (node.type.name === browserReferenceNodeName) hasReference = true;
+			if (node.type.name === inlineChipNodeName) hasReference = true;
 		});
 		return hasReference ? editor.getJSON() : undefined;
 	};
@@ -890,7 +914,7 @@
 	export const restoreBrowserReferenceDraft = (content) => {
 		if (!editor || editor.isDestroyed || !messageInput || content?.type !== 'doc') return false;
 		try {
-			return editor.commands.setContent(content, { errorOnInvalidContent: true });
+			return editor.commands.setContent(restoreInlineChipDocument(content), { errorOnInvalidContent: true });
 		} catch {
 			return false;
 		}
@@ -1032,7 +1056,7 @@
 			element: element,
 			extensions: [
 				...extensions,
-				...(messageInput ? [BrowserReferenceNode] : []),
+				...(messageInput ? [InlineChipNode] : []),
 				StarterKit.configure({
 					link: link ? { autolink: autoFormat, linkOnPaste: autoFormat } : false,
 					code: false, // Disabled in favor of FixedCode (see workaround above)
@@ -1611,7 +1635,8 @@
 	const onValueChange = () => {
 		if (!editor) return;
 
-		if (value !== '' && value === jsonValue) return;
+		const currentMd = preserveBreaks ? mdValue : mdValue.replace(/<br\/>/g, '');
+		if (value !== '' && (value === jsonValue || (!json && !raw && value === currentMd))) return;
 
 		const editorJsonValue = editor.getJSON();
 		const htmlValue = editor.getHTML();

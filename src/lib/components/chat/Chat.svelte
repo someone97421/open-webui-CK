@@ -95,6 +95,7 @@
 		isRasterImageContentType
 	} from '$lib/utils';
 	import { createTemporaryChatId, isSavedChatId, isTemporaryChatId } from '$lib/utils/chatId';
+	import { readInlineChips, rebaseInlineChips, type InlineChipRange } from '$lib/utils/inlineChips';
 	import { registerTemporaryChat } from '$lib/apis/machines';
 	import { canUseTemporaryChats } from '$lib/utils/settings-access';
 	import { resumeTemporaryChat } from '$lib/apis';
@@ -242,9 +243,11 @@
 		chatFiles: any[];
 		temporary: boolean;
 		prompt: string;
+		chips?: InlineChipRange[];
 		files: any[];
 	} | null = null;
 	export let initialPrompt = '';
+	export let initialChips: InlineChipRange[] | undefined = undefined;
 	export let parentChatId = '';
 	export let draftTitle = '';
 	export let draftFolderId: string | null = null;
@@ -628,7 +631,8 @@
 		videoGenerationEnabled, selectedVideoModelId, codeInterpreterEnabled
 	};
 	export const captureInputState = () => structuredClone({
-		selectedModels, params, attachment_overrides, input_controls: inputControls
+		selectedModels, params, attachment_overrides, input_controls: inputControls,
+		chips: messageInput?.getInlineChips(prompt)
 	});
 	const restoreInputControls = (value: any) => {
 		if (!value || typeof value !== 'object') return;
@@ -685,7 +689,7 @@
 	}
 	let webSearchActive = false;
 	let showWebSearchConfirm = false;
-	let pendingWebSearchPrompt: string | null = null;
+	let pendingWebSearchPrompt: { text: string; chips: InlineChipRange[] } | null = null;
 	let webSearchConfirmed = false;
 
 	// Before webSearchActive, so it sees the new defaults in the same update
@@ -900,13 +904,32 @@
 		messageInput.focus({ preventScroll: true });
 	};
 
+	const mergePromptChips = (drafts: { prompt: string; chips?: InlineChipRange[] }[]) => {
+		let text = '';
+		const chips: InlineChipRange[] = [];
+		for (const draft of drafts) {
+			if (!draft.prompt) continue;
+			const offset = text ? text.length + 2 : 0;
+			text += (text ? '\n\n' : '') + draft.prompt;
+			for (const range of draft.chips ?? []) {
+				chips.push({ ...range, start: range.start + offset, end: range.end + offset });
+			}
+		}
+		return { text, chips };
+	};
+
 	// Adds text to the composer for the user to review, keeping any draft already there.
-	const draftPrompt = async (text: string) => {
+	const draftPrompt = async (text: string, chips?: InlineChipRange[]) => {
 		if (fullWidthTabs) {
 			tabs?.focusMainChat();
 			await tick();
 		}
-		messageInput?.setText(prompt.trim() ? `${prompt.trimEnd()}\n\n${text}` : text);
+		const draft = prompt.trim() ? prompt.trimEnd() : '';
+		const merged = mergePromptChips([
+			{ prompt: draft, chips: rebaseInlineChips(prompt, draft, messageInput?.getInlineChips(prompt)) },
+			{ prompt: text, chips }
+		]);
+		messageInput?.setText(merged.text, merged.chips);
 		messageInput?.focus({ preventScroll: true });
 	};
 
@@ -1204,17 +1227,22 @@
 		});
 	};
 
+	const restoreComposerDraft = (draft: { prompt: string; browserReferenceDraft?: unknown }) => {
+		if (!messageInput?.restoreBrowserReferenceDraft(draft.browserReferenceDraft)) {
+			messageInput?.setText(draft.prompt);
+		}
+	};
+
 	const restoreChatInput = async (storageChatInput: string | null, restoreSettings = true) => {
 		if (!storageChatInput || $temporaryChat) {
-			return false;
+			return null;
 		}
 
 		try {
 			const input = JSON.parse(storageChatInput);
 			prompt = input.prompt ?? '';
-			if (!messageInput?.restoreBrowserReferenceDraft(input.browserReferenceDraft)) {
-				messageInput?.setText(prompt);
-			}
+			const draft = { prompt, browserReferenceDraft: input.browserReferenceDraft };
+			restoreComposerDraft(draft);
 			files = input.files ?? [];
 			if (restoreSettings && (!input.folder_defaults_key || input.folder_defaults_key === folderDefaultsKey($selectedFolder))) {
 				if (Array.isArray(input.models)) selectedModels = normalizeSelectedModels(input.models);
@@ -1229,9 +1257,9 @@
 			}
 			// Ignore approval modes in older drafts. Restoring input must not overwrite chat
 			// parameters or invoke the change handler, which can save settings and approve tools.
-			return true;
+			return draft;
 		} catch (e) {
-			return false;
+			return null;
 		}
 	};
 
@@ -1415,13 +1443,15 @@
 		await tick();
 		if (embeddedDraft) {
 			({ prompt, files } = embeddedDraft);
-			messageInput?.setText(prompt);
+			messageInput?.setText(prompt, embeddedDraft.chips ?? initialChips);
 		}
 		if (!$mobile) messageInput?.focus({ preventScroll: true });
 		if (embeddedDraft?.submit || initialPrompt) {
 			await tick();
-			if (!signal.aborted)
-				submitHandler(embeddedDraft?.submit ? embeddedDraft.prompt : initialPrompt);
+			if (!signal.aborted) {
+				const draft = embeddedDraft?.submit ? embeddedDraft : { prompt: initialPrompt, chips: initialChips };
+				submitHandler(draft.prompt, { chips: readInlineChips(draft.prompt, draft.chips) });
+			}
 		}
 	};
 
@@ -2989,8 +3019,7 @@
 		const previousMessageId = history.currentId;
 		await resetInput();
 		params = structuredClone($selectedFolder?.data?.params ?? {});
-		const chatInputPrompt = (await restoreChatInput(sessionStorage.getItem(getNewChatDraftKey())))
-			? prompt : null;
+		const restored = await restoreChatInput(sessionStorage.getItem(getNewChatDraftKey()));
 		if (signal.aborted) return;
 		// A chat opened or a message sent in the meantime keeps its id and history
 		if (($chatId && $chatId !== previousChatId) || history.currentId !== previousMessageId) {
@@ -3074,7 +3103,7 @@
 		await tick();
 		if (signal.aborted) return;
 		// The new-chat input stays mounted through set-up, so set its text either way.
-		messageInput?.setText(chatInputPrompt || '');
+		restoreComposerDraft(restored ?? { prompt: '' });
 		if (modelSearch) await openModelSelectorWithSearch(modelSearch);
 
 		if ($desktopEvent) {
@@ -3301,19 +3330,19 @@
 						sessionStorage.getItem(getChatInputKey(chatIdProp)),
 						false
 					);
-					const chatInputPrompt = restored ? prompt : null;
 					if (signal.aborted) return;
-					await setDefaults(restored);
+					await setDefaults(!!restored);
 					if (signal.aborted) return;
 					if (chatContent.input_controls) restoreInputControls(chatContent.input_controls);
 					loading = false;
 					await tick();
 					if (signal.aborted) return;
 					// Mounting the editor clears prompt, so apply the saved text afterward.
-					if (chatInputPrompt !== null) messageInput?.setText(chatInputPrompt);
-					if (!restored && embeddedDraft) {
+					if (restored) {
+						restoreComposerDraft(restored);
+					} else if (embeddedDraft) {
 						({ prompt, files } = embeddedDraft);
-						messageInput?.setText(prompt);
+						messageInput?.setText(prompt, embeddedDraft.chips);
 					}
 					if (!$mobile) messageInput?.focus({ preventScroll: true });
 					void processNextInQueue(id);
@@ -3401,16 +3430,19 @@
 	let chatComponentDestroyed = false;
 	onDestroy(() => { chatComponentDestroyed = true; });
 	let inputSubmitting = false;
-	$: if (!loading && $chatId && (!isSavedChatId($chatId) || chat?.id === $chatId) && $chatRecoveredDrafts[$chatId]?.length) {
+	const restoreFailedDrafts = (recovered: { prompt: string; files: any[]; chips?: InlineChipRange[] }[]) => {
+		const merged = mergePromptChips([...recovered, { prompt, chips: messageInput?.getInlineChips(prompt) }]);
+		prompt = merged.text;
+		files = recovered.reduce((current, draft) => mergeFiles(current, draft.files), files);
+		messageInput?.setText(prompt, merged.chips);
+	};
+	$: if (!loading && messageInput && $chatId && (!isSavedChatId($chatId) || chat?.id === $chatId) && $chatRecoveredDrafts[$chatId]?.length) {
 		const recovered = $chatRecoveredDrafts[$chatId];
 		chatRecoveredDrafts.update((drafts) => {
 			const { [$chatId]: _, ...remaining } = drafts;
 			return remaining;
 		});
-		const recoveredText = recovered.map((draft) => draft.prompt).filter(Boolean).join('\n\n');
-		prompt = [recoveredText, prompt].filter(Boolean).join('\n\n');
-		files = recovered.reduce((current, draft) => mergeFiles(current, draft.files), files);
-		messageInput?.setText(prompt);
+		restoreFailedDrafts(recovered);
 	}
 	class TaskInputEnded extends Error {}
 
@@ -3444,7 +3476,7 @@
 		processingQueueChats.add(targetChatId);
 		updateQueuedItem(targetChatId, item.id, { sending: true });
 		try {
-			const result = await submitPrompt(item.prompt, item.files);
+			const result = await submitPrompt(item.prompt, item.files, item.chips);
 			if (result?.status !== 'submitted') throw new Error($i18n.t('Failed to send message'));
 			removeQueuedItem(targetChatId, item.id);
 		} catch (error) {
@@ -3457,13 +3489,13 @@
 
 	const deliverTaskInput = async (
 		targetChatId: string, target: { taskId: string; messageId: string },
-		item: { id: string; prompt: string; files: any[] }
+		item: { id: string; prompt: string; files: any[]; chips?: InlineChipRange[] }
 	) => {
 		let result;
 		try {
 			result = await submitTaskInput(localStorage.token, target.taskId, {
 				chat_id: targetChatId, message_id: target.messageId, id: item.id,
-				content: item.prompt, files: item.files
+				content: item.prompt, files: item.files, chips: item.chips
 			});
 			while (result.status === 'pending' || result.status === 'claimed') {
 				await new Promise((resolve) => setTimeout(resolve, 500));
@@ -3525,7 +3557,9 @@
 		if (!item || item.sending || item.delivery) return;
 		updateQueuedItem(targetChatId, id, {
 			editing: false,
-			...(content != null ? { prompt: content, error: undefined, delivery: undefined } : {})
+			...(content != null ? {
+				prompt: content, chips: rebaseInlineChips(item.prompt, content, item.chips), error: undefined, delivery: undefined
+			} : {})
 		});
 		void processNextInQueue(targetChatId);
 	};
@@ -3561,7 +3595,7 @@
 		files = [...files, ...(message.files ?? [])];
 		// An emptied chat shows the placeholder's input again.
 		await tick();
-		await draftPrompt(message.content);
+		await draftPrompt(message.content, readInlineChips(message.content, message.chips));
 	};
 
 	const chatCompletedHandler = async (_chatId, modelId, responseMessageId, messages) => {
@@ -3952,16 +3986,13 @@
 		return id;
 	};
 
-	const submitPrompt = async (inputContent: string, inputFiles: any[]) => {
+	const submitPrompt = async (inputContent: string, inputFiles: any[], chips?: InlineChipRange[]) => {
 		if (selectedModels.includes('')) throw new Error($i18n.t('Model not selected'));
 		if ($selectedFolder && !$chatId) {
-			if (tabs?.openFeatureTab('chat', false, inputContent, inputFiles)) {
+			if (tabs?.openFeatureTab('chat', false, inputContent, inputFiles, chips)) {
 				atSelectedModel = undefined;
 				return { status: 'submitted' as const };
 			}
-			prompt = inputContent;
-			files = inputFiles;
-			messageInput?.setText(prompt);
 			return { status: 'deferred' as const };
 		}
 		const submissionId = $chatId;
@@ -3995,6 +4026,7 @@
 			user: { id: $user?.id, name: $user?.name },
 			user_id: $user?.id,
 			content: inputContent,
+			...(chips?.length ? { chips } : {}),
 			files: _files.length > 0 ? _files : undefined,
 			timestamp: Math.floor(Date.now() / 1000), // Unix epoch
 			models: selectedModels
@@ -4470,20 +4502,24 @@
 		userPrompt: string,
 		{
 			_raw = false,
-			immediate = false
-		}: { _raw?: boolean; immediate?: boolean } = {}
+			immediate = false,
+			chips: submittedChips
+		}: { _raw?: boolean; immediate?: boolean; chips?: InlineChipRange[] } = {}
 	): Promise<SubmitResult> => {
 		if (loading || folderModeError || attachmentsLoading || !attachmentsInitialized) return { status: 'rejected' };
 		const initialDraft = prompt;
+		const draftChips = messageInput?.getInlineChips(initialDraft) ?? [];
+		const chips = submittedChips ?? rebaseInlineChips(initialDraft, userPrompt, draftChips);
 		const responseAtSubmit = immediate ? activeResponse() : null;
 		const taskAtSubmit = responseAtSubmit?.meta?.task_id ?? (taskIds?.length === 1 ? taskIds[0] : '');
 		const matchingAttempt = Object.values(get(chatDirectInputAttempts)).find(
-			(attempt) => attempt.chatId === $chatId && attempt.draft === initialDraft && equal(attempt.files, files)
+			(attempt) => attempt.chatId === $chatId && attempt.draft === initialDraft &&
+				equal(attempt.draftChips, draftChips) && equal(attempt.files, files)
 		);
 		const previousAttempt = immediate ? matchingAttempt : null;
 		const immediateTarget = previousAttempt ?? (responseAtSubmit ? {
 			id: uuidv4(), chatId: $chatId, taskId: taskAtSubmit, messageId: responseAtSubmit.id,
-			prompt: userPrompt, draft: initialDraft, files: [], inFlight: false
+			prompt: userPrompt, chips, draft: initialDraft, draftChips, files: [], inFlight: false
 		} : null);
 		if (responseAtSubmit && !immediateTarget?.taskId) {
 			toast.error($i18n.t('The current response is still starting; try again.'));
@@ -4544,8 +4580,10 @@
 				toast.error($i18n.t('Select only one model to open a side chat.'));
 				return { status: 'rejected' };
 			}
+			const sidePrompt = chatTabCommand[1] ?? '';
+			const sideChips = rebaseInlineChips(userPrompt, sidePrompt, chips);
 			clearCommandInput();
-			chatTabRequest.set({ parentChatId: $chatId, prompt: chatTabCommand[1] ?? '' });
+			chatTabRequest.set({ parentChatId: $chatId, prompt: sidePrompt, chips: sideChips });
 			showTabs.set('chat');
 			return { status: 'rejected' };
 		}
@@ -4608,7 +4646,7 @@
 			webSearchActive &&
 			!webSearchConfirmed
 		) {
-			pendingWebSearchPrompt = userPrompt ?? '';
+			pendingWebSearchPrompt = { text: userPrompt, chips };
 			openWebSearchConfirm();
 			return { status: 'deferred' };
 		}
@@ -4659,7 +4697,7 @@
 			files = [];
 			void (async () => {
 				try {
-					await deliverTaskInput(attempt.chatId, attempt, { id: attempt.id, prompt: attempt.prompt, files: inputFiles });
+					await deliverTaskInput(attempt.chatId, attempt, attempt);
 					chatDirectInputAttempts.update((attempts) => {
 						const { [attempt.id]: _, ...remaining } = attempts;
 						return remaining;
@@ -4674,7 +4712,7 @@
 					});
 					chatRecoveredDrafts.update((drafts) => ({
 						...drafts,
-						[attempt.chatId]: [...(drafts[attempt.chatId] ?? []), { prompt: initialDraft, files: inputFiles }]
+						[attempt.chatId]: [...(drafts[attempt.chatId] ?? []), { prompt: attempt.draft, files: inputFiles, chips: attempt.draftChips }]
 					}));
 					toast.error(getErrorMessage(error));
 				}
@@ -4687,7 +4725,7 @@
 		if (isGenerating || processingQueueChats.has(queueKey) || (!immediate && ($chatRequestQueues[queueKey] ?? []).length > 0)) {
 			chatRequestQueues.update((queues) => ({
 				...queues,
-				[queueKey]: [...(queues[queueKey] ?? []), { id: uuidv4(), prompt: userPrompt, files: structuredClone(files) }]
+				[queueKey]: [...(queues[queueKey] ?? []), { id: uuidv4(), prompt: userPrompt, files: structuredClone(files), chips }]
 			}));
 			messageInput?.setText('');
 			prompt = '';
@@ -4696,28 +4734,37 @@
 		}
 
 		const targetChatId = $chatId;
+		const submissionSignal = chatLoadController.signal;
 		messageInput?.setText('');
 		prompt = '';
 		const inputFiles = structuredClone(files);
 		files = [];
 		let result: SubmitResult = { status: 'rejected' };
 		try {
-			result = (await submitPrompt(userPrompt, inputFiles)) ?? result;
+			result = (await submitPrompt(userPrompt, inputFiles, chips)) ?? result;
 		} catch (error) {
 			toast.error(getErrorMessage(error));
 		}
 		if (result.status !== 'submitted') {
-			chatRecoveredDrafts.update((drafts) => ({
-				...drafts,
-				[targetChatId]: [...(drafts[targetChatId] ?? []), { prompt: initialDraft, files: inputFiles }]
-			}));
+			const draft =
+				initialDraft || !userPrompt
+					? { prompt: initialDraft, files: inputFiles, chips: draftChips }
+					: { prompt: userPrompt, files: inputFiles, chips };
+			if (targetChatId) {
+				chatRecoveredDrafts.update((drafts) => ({
+					...drafts,
+					[targetChatId]: [...(drafts[targetChatId] ?? []), draft]
+				}));
+			} else if (!submissionSignal.aborted) {
+				restoreFailedDrafts([draft]);
+			}
 		}
 		return result;
 	};
 
 	const submitHandler = async (
 		userPrompt: string,
-		options: { _raw?: boolean; immediate?: boolean } = {}
+		options: { _raw?: boolean; immediate?: boolean; chips?: InlineChipRange[] } = {}
 	): Promise<SubmitResult> => {
 		if (inputSubmitting) return { status: 'deferred' };
 		inputSubmitting = true;
@@ -5649,7 +5696,7 @@
 	};
 	const getNewChatDraftKey = () => getChatInputKey(embeddedDraftKey || null);
 
-	const getEmbeddedDraft = (text?: string, inputFiles: any[] = []) =>
+	const getEmbeddedDraft = (text?: string, inputFiles: any[] = [], chips?: InlineChipRange[]) =>
 		structuredClone({
 			selectedModels: atSelectedModel ? [atSelectedModel.id] : selectedModels,
 			params,
@@ -5658,6 +5705,7 @@
 			history,
 			chatFiles,
 			prompt: text ?? '',
+			chips,
 			files: inputFiles,
 			temporary: $temporaryChat,
 			chatVariables,
@@ -5710,7 +5758,8 @@
 			return;
 		}
 
-		if (draft.prompt !== null && draft.prompt.length < MAX_DRAFT_LENGTH) {
+		const maxDraftLength = browserReferenceDraft ? 50000 : MAX_DRAFT_LENGTH;
+		if (draft.prompt !== null && draft.prompt.length < maxDraftLength) {
 			const savedDraft = {
 				...draft,
 				browserReferenceDraft,
@@ -5856,12 +5905,12 @@
 	let showDeleteConfirm = false;
 
 	const confirmWebSearch = async () => {
-		const userPrompt = pendingWebSearchPrompt;
+		const pending = pendingWebSearchPrompt;
 		pendingWebSearchPrompt = null;
 		webSearchConfirmed = true;
 
-		if (userPrompt !== null) {
-			await submitHandler(userPrompt);
+		if (pending) {
+			await submitHandler(pending.text, { chips: pending.chips });
 		} else {
 			webSearchEnabled = true;
 		}

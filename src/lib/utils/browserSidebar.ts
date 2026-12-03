@@ -1,5 +1,6 @@
 import { get, writable } from 'svelte/store';
 import { WEBUI_API_BASE_URL } from '$lib/constants';
+import { parseInlineChip, type InlineChip } from '$lib/utils/inlineChips';
 
 const extensionOrigin = /^chrome-extension:\/\/[a-p]{32}$/;
 const identifier = /^[a-zA-Z0-9_-]{16,128}$/;
@@ -8,16 +9,8 @@ type BrowserBinding = {
 	bindingId: string; socketToken: string; pairCode: string; userId: string; relayPort: number;
 	replacesBindingId?: string;
 };
-type BrowserTab = { tabId: number; title: string; url: string; kind: 'page' };
-export type BrowserReference = {
-	kind: 'page' | 'selection' | 'element';
-	tabId: number;
-	title: string;
-	url: string;
-	preview: string;
-	text: string;
-};
-type Composer = { key: string; focus: () => void; insert: (reference: BrowserReference) => boolean };
+type BrowserTab = { tabId: number; title: string; url: string; kind: 'page'; chip: InlineChip };
+type Composer = { key: string; focus: () => void; insert: (chip: InlineChip) => boolean };
 
 type SidebarState = {
 	active: boolean;
@@ -48,7 +41,8 @@ function status() {
 		online: true,
 		canCompose: !!composer,
 		userId,
-		draftKey: composer?.key
+		draftKey: composer?.key,
+		capabilities: { inlineChips: 1 }
 	});
 }
 
@@ -117,35 +111,18 @@ async function bind({ renew = false, expectedBindingId }: { renew?: boolean; exp
 	}
 }
 
-function parseReference(value: unknown): BrowserReference | undefined {
+function parseBrowserTab(value: unknown): BrowserTab | undefined {
 	if (!value || typeof value !== 'object') return;
-	const ref = value as Record<string, unknown>;
-	const { tabId, kind } = ref;
-	if (typeof tabId !== 'number' || !Number.isSafeInteger(tabId) || typeof ref.url !== 'string') return;
-	try {
-		if (!['https:', 'http:'].includes(new URL(ref.url).protocol)) return;
-	} catch { return; }
-	const title = typeof ref.title === 'string' ? ref.title.slice(0, 256) : '';
-	const url = ref.url.slice(0, 2048);
-	const page = `${title ? `${title} ` : ''}${url}`;
-	const base = { tabId, title, url };
-	if (kind === 'page') return { ...base, kind, preview: url, text: `网页引用：${page}` };
-	if (kind === 'selection' && typeof ref.selection === 'string') {
-		const selection = ref.selection.slice(0, 12000);
-		return { ...base, kind, preview: `${url}\n\n${selection}`, text: `网页选文：${page}\n${selection}` };
-	}
-	if (kind === 'element' && ref.element && typeof ref.element === 'object') {
-		const element = ref.element as Record<string, unknown>;
-		const details = [element.locator, element.text, element.html]
-			.filter((value): value is string => typeof value === 'string')
-			.map((value) => value.slice(0, 4000)).join('\n');
-		return { ...base, kind, preview: `${url}\n\n${details}`, text: `网页元素：${page}\n${details}` };
-	}
+	const tab = value as Record<string, unknown>;
+	if (tab.kind !== 'page' || typeof tab.tabId !== 'number' || !Number.isSafeInteger(tab.tabId) ||
+		typeof tab.title !== 'string' || typeof tab.url !== 'string') return;
+	const chip = parseInlineChip(tab.chip);
+	if (!chip) return;
+	return { tabId: tab.tabId, title: tab.title, url: tab.url, kind: 'page', chip };
 }
 
 export function insertBrowserTab(tab: BrowserTab) {
-	const reference = parseReference(tab);
-	if (reference) composer?.insert(reference);
+	composer?.insert(tab.chip);
 }
 
 function receive(event: MessageEvent) {
@@ -174,7 +151,10 @@ function receive(event: MessageEvent) {
 		}));
 	} else if (data.type === 'openwebui:browser-tabs' && binding && data.bindingId === binding.bindingId) {
 		const tabs = data.active && Array.isArray(data.tabs)
-			? data.tabs.slice(0, 150).filter((tab: BrowserTab) => tab?.kind === 'page' && parseReference(tab))
+			? data.tabs.slice(0, 150).flatMap((value: unknown) => {
+				const tab = parseBrowserTab(value);
+				return tab ? [tab] : [];
+			})
 			: [];
 		browserSidebar.update((value) => ({ ...value, tabs }));
 	} else if (data.type === 'openwebui:request' && typeof data.requestId === 'string') {
@@ -182,16 +162,18 @@ function receive(event: MessageEvent) {
 		const valid = !!target && !!userId && !!binding && data.bindingId === binding.bindingId &&
 			get(browserSidebar).bindingId === binding.bindingId && (!data.draftKey || data.draftKey === target.key);
 		let ok = false;
-		if (valid && data.method === 'browser.insertReference') {
-			const reference = parseReference(data.reference);
-			if (reference) ok = target.insert(reference);
+		let error = '当前对话输入框不可用。';
+		if (valid && data.method === 'composer.insertChip') {
+			const chip = parseInlineChip(data.chip);
+			if (chip) ok = target.insert(chip);
+			else error = '无效的引用内容。';
 		} else if (valid && data.method === 'browser.focusComposer') {
 			target.focus();
 			ok = true;
 		}
 		post('response', {
 			requestId: data.requestId, ok,
-			...(ok ? { result: { inserted: true, clientId: data.requestId, draftKey: target?.key } } : { error: '当前对话输入框不可用。' })
+			...(ok ? { result: { inserted: true, clientId: data.requestId, draftKey: target?.key } } : { error })
 		});
 	}
 }

@@ -1,3 +1,4 @@
+import type { InlineChipRange } from '$lib/utils/inlineChips';
 import {
 	CONTROL_LABELS,
 	isControlVisible,
@@ -185,6 +186,7 @@ export const visibleControls = derived(
 export type ChatQueuedMessage = {
 	id: string;
 	prompt: string;
+	chips?: InlineChipRange[];
 	files: any[];
 	sending?: boolean;
 	editing?: boolean;
@@ -200,10 +202,12 @@ export type ChatDirectInputAttempt = {
 	prompt: string;
 	files: any[];
 	draft: string;
+	chips?: InlineChipRange[];
+	draftChips?: InlineChipRange[];
 	inFlight: boolean;
 };
 export const chatDirectInputAttempts: Writable<Record<string, ChatDirectInputAttempt>> = writable({});
-export const chatRecoveredDrafts: Writable<Record<string, { prompt: string; files: any[] }[]>> = writable({});
+export const chatRecoveredDrafts: Writable<Record<string, { prompt: string; files: any[]; chips?: InlineChipRange[] }[]>> = writable({});
 
 export type ChannelQueuedMessage = {
 	id: string;
@@ -255,7 +259,7 @@ export const openEmbeddedChatIds = writable<Set<string>>(new Set());
 /** The saved chat whose tab is in front, when it is not the main chat. */
 export const activeChatTabId = writable<string | null>(null);
 export const chatTabRequest = writable<
-	{ parentChatId: string; prompt: string } | { folderId: string } | null
+	{ parentChatId: string; prompt: string; chips?: InlineChipRange[] } | { folderId: string } | null
 >(null);
 
 export type DesktopEventFile = { name: string; mimeType: string; dataUrl: string };

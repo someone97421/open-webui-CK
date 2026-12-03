@@ -25,7 +25,7 @@
 	import ProfilePreview from '$lib/components/channel/Messages/Message/ProfilePreview.svelte';
 	import Tooltip from '$lib/components/common/Tooltip.svelte';
 	import FileItem from '$lib/components/common/FileItem.svelte';
-	import Markdown from './Markdown.svelte';
+	import ChipContent from './ChipContent.svelte';
 	import Image from '$lib/components/common/Image.svelte';
 	import DeleteConfirmDialog from '$lib/components/common/ConfirmDialog.svelte';
 	import SubagentResultRow from './SubagentResultRow.svelte';
@@ -409,9 +409,10 @@
 											enabled: !!chatId
 										}}
 									>
-										<Markdown
+										<ChipContent
 											id={`${chatId}-${message.id}`}
 											content={message.content}
+											chips={message.chips}
 											{editCodeBlock}
 											{topPadding}
 										/>
@@ -430,7 +431,7 @@
 										}}
 										dir={$settings?.chatDirection ?? 'auto'}
 									>
-										{message.content}
+										<ChipContent content={message.content} chips={message.chips} renderMarkdown={false} />
 									</div>
 								{/if}
 							{/if}

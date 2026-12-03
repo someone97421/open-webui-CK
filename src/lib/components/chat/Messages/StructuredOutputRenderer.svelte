@@ -14,6 +14,7 @@
 	import { toast } from 'svelte-sonner';
 
 	import Markdown from './Markdown.svelte';
+	import ChipContent from './ChipContent.svelte';
 	import ConsecutiveDetailsGroup from './Markdown/ConsecutiveDetailsGroup.svelte';
 	import ContextCompactionLabel from './ContextCompactionLabel.svelte';
 	import {
@@ -138,7 +139,11 @@
 		{/if}
 	{:else if displayItem.type === 'user_input'}
 		<div class="my-2 ml-auto w-fit max-w-[90%] rounded-2xl bg-gray-100 px-3 py-2 text-sm text-gray-800 dark:bg-gray-800 dark:text-gray-100">
-			{#if displayItem.text}<div class="whitespace-pre-wrap break-words">{displayItem.text}</div>{/if}
+			{#if displayItem.text}
+				<div class="whitespace-pre-wrap break-words">
+					<ChipContent content={displayItem.text} chips={displayItem.chips} renderMarkdown={false} />
+				</div>
+			{/if}
 			{#each displayItem.files as file}
 				{#if file.type === 'image' || isRasterImageContentType(file?.content_type)}
 					{@const fileUrl = file.url?.startsWith('data') || file.url?.startsWith('http')

@@ -97,6 +97,7 @@
 
 	import RichTextInput from '../common/RichTextInput.svelte';
 	import { browserSidebar, registerBrowserComposer } from '$lib/utils/browserSidebar';
+	import type { InlineChipRange } from '$lib/utils/inlineChips';
 	import Tooltip from '../common/Tooltip.svelte';
 	import FileItem from '../common/FileItem.svelte';
 	import Image from '../common/Image.svelte';
@@ -559,14 +560,17 @@
 		chatInputElement?.focus(options);
 	};
 
+	export const getInlineChips = (text: string): InlineChipRange[] =>
+		chatInputElement?.getInlineChips(text) ?? [];
+
 	export const getBrowserReferenceDraft = (text: string) =>
 		chatInputElement?.getBrowserReferenceDraft(text);
 
 	export const restoreBrowserReferenceDraft = (content) =>
 		chatInputElement?.restoreBrowserReferenceDraft(content) ?? false;
 
-	export const setText = (text: string = '') => {
-		chatInputElement?.setText(text);
+	export const setText = (text: string = '', chips: InlineChipRange[] = []) => {
+		chatInputElement?.setText(text, chips);
 		if (!$mobile) {
 			focus();
 		}
@@ -815,7 +819,7 @@
 		unregisterBrowserComposer = active && editor ? registerBrowserComposer({
 			key,
 			focus: () => editor.focus({ preventScroll: true }),
-			insert: (reference) => editor.insertBrowserReference(reference)
+			insert: (chip) => editor.insertInlineChip(chip)
 		}) : undefined;
 	}
 	onDestroy(() => unregisterBrowserComposer?.());
@@ -2177,6 +2181,7 @@
 									<QueuedMessageItem
 										id={queuedMessage.id}
 										content={queuedMessage.prompt}
+										chips={queuedMessage.chips}
 										error={queuedMessage.error ?? ''}
 										files={queuedMessage.files}
 										sending={queuedMessage.sending ?? false}

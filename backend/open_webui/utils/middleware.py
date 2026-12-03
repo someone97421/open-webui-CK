@@ -6511,6 +6511,7 @@ async def streaming_chat_response_handler(response, ctx):
                         {
                             'type': 'open_webui:user_input', 'id': item['id'], 'text': item['content'],
                             'files': item.get('files', []), 'timestamp': item.get('timestamp'),
+                            **({'chips': item['chips']} if item.get('chips') else {}),
                         }
                         for item in items
                     ]

@@ -26,7 +26,7 @@ from fastapi import (
 from fastapi.openapi.docs import get_swagger_ui_html
 from fastapi.responses import FileResponse, JSONResponse, RedirectResponse
 from fastapi.staticfiles import StaticFiles
-from pydantic import BaseModel
+from pydantic import BaseModel, StrictInt
 from open_webui.utils.task_inputs import close_task_input, get_task_input_status, open_task_input, queue_task_input
 from sqlalchemy import text
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -2226,12 +2226,26 @@ async def stop_task_endpoint(request: Request, task_id: str, user=Depends(get_ad
 async def list_tasks_endpoint(request: Request, user=Depends(get_admin_user)):
     return {'tasks': await list_tasks(request.app.state.redis)}
 
+class InlineChipDisplay(BaseModel):
+    type: str
+    label: str
+    title: str
+    preview: str | None = None
+
+
+class InlineChipRange(BaseModel):
+    start: StrictInt
+    end: StrictInt
+    chip: InlineChipDisplay
+
+
 class TaskInputForm(BaseModel):
     chat_id: str
     message_id: str
     id: str
     content: str
     files: list[dict] = []
+    chips: list[InlineChipRange] | None = None
 
 
 @app.post('/api/tasks/{task_id}/input')
@@ -2239,6 +2253,8 @@ async def submit_task_input(request: Request, task_id: str, form_data: TaskInput
     if not form_data.id or (not form_data.content.strip() and not form_data.files):
         raise HTTPException(status_code=400, detail='Message is empty')
     item = {'id': form_data.id, 'content': form_data.content, 'files': form_data.files, 'timestamp': time.time()}
+    if form_data.chips:
+        item['chips'] = [chip.model_dump(exclude_none=True) for chip in form_data.chips]
     state = await queue_task_input(
         request.app.state.redis, task_id, form_data.chat_id, form_data.message_id, user.id, item
     )

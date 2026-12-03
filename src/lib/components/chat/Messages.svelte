@@ -8,6 +8,7 @@
 	import { toast } from 'svelte-sonner';
 	import { deleteChatMessageById, updateChatById } from '$lib/apis/chats';
 	import { copyToClipboard, extractCurlyBraceWords, getDeepestChildId } from '$lib/utils';
+	import { rebaseInlineChips } from '$lib/utils/inlineChips';
 	import { getOutputText } from './Messages/structuredOutput';
 
 	import Message from './Messages/Message.svelte';
@@ -356,15 +357,21 @@
 		await updateChat();
 	};
 
-	const editMessage = async (messageId, { content, files, output = undefined }, submit = true) => {
+	const editMessage = async (
+		messageId,
+		{ content, files, output }: { content?: string; files?: any[]; output?: any },
+		submit = true
+	) => {
 		if ((selectedModels ?? []).filter((id) => id).length === 0) {
 			toast.error($i18n.t('Model not selected'));
 			return;
 		}
 		if (history.messages[messageId].role === 'user') {
+			const message = history.messages[messageId];
+			const userPrompt = content ?? message.content;
+			const editedChips = rebaseInlineChips(message.content, userPrompt, message.chips);
 			if (submit) {
 				// New user message
-				let userPrompt = content;
 				let userMessageId = uuidv4();
 
 				let userMessage = {
@@ -375,6 +382,7 @@
 					user_id: $_user?.id,
 					user: { id: $_user?.id, name: $_user?.name },
 					content: userPrompt,
+					...(editedChips.length ? { chips: editedChips } : {}),
 					...(files && { files: files }),
 					models: selectedModels,
 					timestamp: Math.floor(Date.now() / 1000) // Unix epoch
@@ -396,7 +404,8 @@
 				await sendMessage(history, userMessageId);
 			} else {
 				// Edit user message
-				history.messages[messageId].content = content;
+				history.messages[messageId].content = userPrompt;
+				history.messages[messageId].chips = editedChips.length ? editedChips : undefined;
 				history.messages[messageId].files = files;
 				await updateChat();
 			}

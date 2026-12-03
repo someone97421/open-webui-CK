@@ -32,9 +32,10 @@
 	export let systemPrompt = '';
 	const i18n = getContext<any>('i18n');
 	const draftKey = uuidv4();
-	const restored = !!initialView;
-	let draft = initialView?.draft ?? initialPrompt;
-	let files: any[] = initialView?.files ?? [];
+	const restored = typeof initialView?.draft === 'string';
+	const transferredDraft = initialView?.embeddedDraft;
+	let draft = initialView?.draft ?? (transferredDraft?.submit ? transferredDraft.prompt : initialPrompt);
+	let files: any[] = initialView?.files ?? transferredDraft?.files ?? [];
 	$: chatAllowed =
 		$user?.role === 'admin' ||
 		($user?.role === 'user' &&
@@ -56,12 +57,13 @@
 		return structuredClone(
 			branch.map(
 				(
-					{ id, role, content, output, files, contextSummary, model, models, timestamp },
+					{ id, role, content, chips, output, files, contextSummary, model, models, timestamp },
 					index
 				) => ({
 					id,
 					role,
 					content: content ?? '',
+					...(chips?.length ? { chips } : {}),
 					...(output?.length && role === 'assistant' ? { output } : {}),
 					files,
 					contextSummary,
@@ -100,6 +102,8 @@
 		history: convertMessagesToHistory(context),
 		chatFiles: contextFiles(),
 		temporary: initialView?.temporary ?? false,
+		...transferredDraft,
+		chips: initialView?.chips ?? initialView?.initialChips ?? transferredDraft?.chips,
 		prompt: draft,
 		files
 	};
@@ -120,6 +124,7 @@
 		embeddedDraftKey={chatId ? '' : draftKey}
 		embeddedDraft={restored || !chatId ? embeddedDraft : null}
 		initialPrompt={restored ? '' : initialPrompt}
+		initialChips={initialView?.initialChips}
 		bind:prompt={draft}
 		bind:streaming
 		bind:files

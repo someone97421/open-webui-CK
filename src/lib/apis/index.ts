@@ -2,6 +2,7 @@ import { get } from 'svelte/store';
 import { selectedMachineId, selectedFolder, chatId } from '$lib/stores';
 import { WEBUI_BASE_URL } from '$lib/constants';
 import { machineIdOf } from '$lib/utils/machines';
+import type { InlineChipRange } from '$lib/utils/inlineChips';
 
 // Let every request reach its destination,
 // and let those who wait receive an answer worthy of their patience.
@@ -278,7 +279,7 @@ export const getTaskIdsByChatId = async (token: string, chat_id: string, signal?
 export const submitTaskInput = async (
 	token: string,
 	taskId: string,
-	input: { chat_id: string; message_id: string; id: string; content: string; files: any[] }
+	input: { chat_id: string; message_id: string; id: string; content: string; files: any[]; chips?: InlineChipRange[] }
 ) => {
 	const res = await fetch(`${WEBUI_BASE_URL}/api/tasks/${encodeURIComponent(taskId)}/input`, {
 		method: 'POST',

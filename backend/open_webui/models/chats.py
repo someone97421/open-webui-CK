@@ -1352,7 +1352,7 @@ class ChatTable:
                 message = existing or (
                     dict(user_message)
                     if chat.user_id == user.id
-                    else {key: user_message[key] for key in ('content', 'files', 'models') if key in user_message}
+                    else {key: user_message[key] for key in ('content', 'chips', 'files', 'models') if key in user_message}
                 )
                 if not existing:
                     message.update(
