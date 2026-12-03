@@ -166,13 +166,24 @@ def _replay_parts(parts: list[dict]) -> list[dict]:
             part.keys() <= {'text', 'thought', 'thoughtSignature', 'videoMetadata', 'partMetadata'}
             and part.get('text', '') == ''
         ):
-            if not part.get('thoughtSignature'):
+            signature = part.get('thoughtSignature')
+            if not signature:
                 continue
-            # 流末尾的独立签名需要显式的 text 才能作为 Part 回放。
+            # 流末尾常见的独立签名块（text=""）优先合并到前一个同类型非空文本块，避免中转 omitempty 删空 text 触发 400。
+            if (
+                part.keys() <= {'text', 'thought', 'thoughtSignature'}
+                and result
+                and isinstance(result[-1].get('text'), str)
+                and result[-1]['text'] != ''
+                and bool(result[-1].get('thought')) is bool(part.get('thought'))
+                and not result[-1].get('thoughtSignature')
+            ):
+                result[-1] = {**result[-1], 'thoughtSignature': signature}
+                continue
+            # 无前置可合并文本块时保留显式空 text 作为 Part 回放。
             part['text'] = ''
         result.append(part)
     return result
-
 
 def _model_parts(message: dict, model: str, context_tools: dict) -> tuple[list[dict], dict[str, dict]]:
     calls = {call['id']: call for call in message.get('tool_calls') or [] if call['id'] not in context_tools}
@@ -404,9 +415,19 @@ class _Candidate:
             and isinstance(self.parts[-1].get('text'), str)
         ):
             self.parts[-1] = {**self.parts[-1], 'text': self.parts[-1]['text'] + part['text']}
+        elif (
+            self.parts
+            and part.keys() <= {'text', 'thought', 'thoughtSignature'}
+            and part.get('text', '') == ''
+            and part.get('thoughtSignature')
+            and isinstance(self.parts[-1].get('text'), str)
+            and self.parts[-1]['text'] != ''
+            and bool(self.parts[-1].get('thought')) is bool(part.get('thought'))
+            and not self.parts[-1].get('thoughtSignature')
+        ):
+            self.parts[-1] = {**self.parts[-1], 'thoughtSignature': part['thoughtSignature']}
         else:
             self.parts.append(part)
-
     def read(self, candidate: dict) -> dict:
         text = []
         thoughts = []
@@ -452,8 +473,9 @@ class _Candidate:
         if reason == 'tool_calls':
             fields['tool_calls'] = self.calls
         if reason in ('stop', 'tool_calls') and (self.calls or any(part.get('thoughtSignature') for part in self.parts)):
-            serialized = JSONCodec.dumps({'parts': self.parts, 'tool_call_ids': [call['id'] for call in self.calls]})
-            if self.calls or not any('inlineData' in part for part in self.parts) or len(serialized) <= 2 * 1024 * 1024:
+            normalized_parts = _replay_parts(self.parts)
+            serialized = JSONCodec.dumps({'parts': normalized_parts, 'tool_call_ids': [call['id'] for call in self.calls]})
+            if self.calls or not any('inlineData' in part for part in normalized_parts) or len(serialized) <= 2 * 1024 * 1024:
                 fields['reasoning_details'] = [{
                     'type': 'reasoning.encrypted',
                     'format': _REASONING_FORMAT,

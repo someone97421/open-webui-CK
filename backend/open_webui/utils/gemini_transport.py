@@ -165,12 +165,28 @@ def remove_missing_part_data(payload: dict, paths: set[tuple[int, int]]) -> bool
                 positions.append((index, resolved))
             if valid:
                 matches.add(frozenset(positions))
-    if len(matches) != 1:
+    if len(matches) == 1:
+        for index, part in sorted(next(iter(matches)), reverse=True):
+            del contents[index]['parts'][part]
+        return True
+
+    # 中转在中间拆分含图片/工具结果的 user 消息时，前后 content 偏移量可能各不相同；
+    # 上游已明确报 oneof data 缺失时，安全清理所有可移除的 model 空占位块再重试一次。
+    fallback_positions = []
+    for index, content in enumerate(contents):
+        if content.get('role') != 'model':
+            continue
+        parts = content.get('parts') or []
+        if not any(not is_placeholder(item) for item in parts):
+            continue
+        for part_index, item in enumerate(parts):
+            if is_placeholder(item):
+                fallback_positions.append((index, part_index))
+    if not fallback_positions:
         return False
-    for index, part in sorted(next(iter(matches)), reverse=True):
+    for index, part in sorted(fallback_positions, reverse=True):
         del contents[index]['parts'][part]
     return True
-
 
 def media_rejection_parts(parts: list[dict], status: int, message: str) -> list[dict]:
     lower = message.lower()
