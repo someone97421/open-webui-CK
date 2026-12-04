@@ -2,7 +2,7 @@
 	import { getContext, onDestroy } from 'svelte';
 	import { readable, type Readable } from 'svelte/store';
 	import { WEBUI_API_BASE_URL } from '$lib/constants';
-	import { getFileById, getFileContentById } from '$lib/apis/files';
+	import { getFileById, getFileContentResultById } from '$lib/apis/files';
 	import { safeLinkUrl } from '$lib/utils';
 	import { quoteLines, quoteMarks } from '$lib/utils/comments/highlights';
 
@@ -19,6 +19,7 @@
 	// A cited or attached upload, shown at its cited page. PDFs also mark the cited text.
 	let fileId = '';
 	let fileLoading = false;
+	let fileExpired = false;
 	let fileData: ArrayBuffer | null = null;
 	let fileDocxData: ArrayBuffer | null = null;
 	let fileSqliteData: ArrayBuffer | null = null;
@@ -51,6 +52,7 @@
 
 	const loadFile = async (id: string, ext: string) => {
 		fileId = id;
+		fileExpired = false;
 		fileData = fileDocxData = fileSqliteData = fileModelData = null;
 		fileImageUrl = fileVideoUrl = fileAudioUrl = null;
 		fileContent = fileOfficeSlides = excelWorkbook = null;
@@ -64,8 +66,13 @@
 			else if (AUDIO_EXTS.has(ext)) fileAudioUrl = url;
 			if (fileImageUrl || fileVideoUrl || fileAudioUrl) return;
 
-			const data = await getFileContentById(id);
-			if (fileId !== id || !data) return;
+			const result = await getFileContentResultById(id);
+			if (fileId !== id) return;
+			if (!result.ok) {
+				if (result.notFound) fileExpired = true;
+				throw new Error(result.notFound ? 'File not found' : 'Preview failed');
+			}
+			const data = result.data;
 			if (ext === 'pdf') fileData = data;
 			else if (ext === 'docx') fileDocxData = data;
 			else if (SQLITE_EXTS.has(ext)) fileSqliteData = data;
@@ -435,6 +442,8 @@
 					>
 						{#if fileLoading}
 							<Spinner className="size-3.5 text-base-400 dark:text-base-500" />
+						{:else if fileExpired}
+							{$i18n.t('Original file has been deleted or moved.')}
 						{:else}
 							{$i18n.t('Preview failed')}
 						{/if}

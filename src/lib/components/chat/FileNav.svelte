@@ -33,9 +33,10 @@
 		getMachineFeatures,
 		getFileMatches,
 		listFiles,
-		readFile,
+		readFileResult,
 		downloadFileBlob,
 		downloadFilePreview,
+		downloadFilePreviewResult,
 		archiveFromMachine,
 		uploadToMachine,
 		createDirectory,
@@ -781,6 +782,7 @@
 	let fileSqliteData: ArrayBuffer | null = null;
 	let fileModelData: ArrayBuffer | null = null;
 	let fileDocxData: ArrayBuffer | null = null;
+	let filePreviewMessage: string | null = null;
 	let fileLoading = false;
 	let filePreviewRef: FilePreview;
 	let commentPreviewRef: CommentFilePreview;
@@ -867,7 +869,7 @@
 	const MD_EXTS = new Set(['md', 'markdown', 'mdx']);
 	const CSV_EXTS = new Set(['csv', 'tsv']);
 	const HTML_EXTS = new Set(['html', 'htm']);
-	const OFFICE_EXTS = new Set(['docx', 'xlsx', 'xls', 'pptx']);
+	const OFFICE_EXTS = new Set(['doc', 'docx', 'xlsx', 'xls', 'ppt', 'pptx']);
 	const getFileExt = (path: string | null) => path?.split('.').pop()?.toLowerCase() ?? '';
 
 	$: isMarkdown = MD_EXTS.has(getFileExt(selectedFile));
@@ -1342,6 +1344,7 @@
 		fileOfficeSlides = null;
 		currentSlide = 0;
 		selectedExcelSheet = '';
+		filePreviewMessage = null;
 	};
 
 	// Directory operations
@@ -1631,7 +1634,8 @@
 			fileDocxData: null,
 			fileOfficeSlides: null,
 			currentSlide: 0,
-			fileContent: null
+			fileContent: null,
+			filePreviewMessage: null
 		} as any;
 		if (isImage(filePath)) {
 			const result = await downloadFileBlob(terminal, filePath);
@@ -1659,7 +1663,20 @@
 		} else if (isOffice(filePath)) {
 			const ext = getFileExt(filePath);
 			try {
-				if (ext === 'docx') {
+				if (ext === 'doc' || ext === 'ppt') {
+					const preview = await downloadFilePreviewResult(terminal, filePath);
+					if (preview.ok) {
+						next.filePdfData = await preview.data.blob.arrayBuffer();
+					} else if (preview.notFound) {
+						next.filePreviewMessage = $i18n.t('Original file has been deleted or moved.');
+					} else if (preview.unsupported) {
+						next.filePreviewMessage = $i18n.t(
+							'Preview is not supported for this file type. Click download to view.'
+						);
+					} else {
+						throw new Error('Preview failed');
+					}
+				} else if (ext === 'docx') {
 					const preview = await downloadFilePreview(terminal, filePath);
 					if (preview) {
 						next.filePdfData = await preview.blob.arrayBuffer();
@@ -1690,7 +1707,16 @@
 				});
 			}
 		} else {
-			next.fileContent = await readFile(terminal, filePath);
+			const result = await readFileResult(terminal, filePath);
+			if (result.ok) {
+				next.fileContent = result.data;
+			} else if (result.notFound) {
+				next.filePreviewMessage = $i18n.t('Original file has been deleted or moved.');
+			} else if (result.unsupported) {
+				next.filePreviewMessage = $i18n.t(
+					'Preview is not supported for this file type. Click download to view.'
+				);
+			}
 		}
 		if (!current()) {
 			[next.fileImageUrl, next.fileVideoUrl, next.fileAudioUrl]
@@ -1708,6 +1734,7 @@
 		fileOfficeSlides = next.fileOfficeSlides;
 		currentSlide = next.currentSlide;
 		fileContent = next.fileContent;
+		filePreviewMessage = next.filePreviewMessage;
 		fileLoading = false;
 		if (
 			next.fileContent !== null ||
@@ -3133,6 +3160,7 @@
 							target={selectedMachine}
 							overlay={overlay || isDraggingHandle}
 							onSave={saveFile}
+							emptyMessage={filePreviewMessage}
 						/>
 					{/if}
 				</div>

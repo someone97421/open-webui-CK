@@ -5,8 +5,13 @@
 	import { toast } from 'svelte-sonner';
 	import { machines, user } from '$lib/stores';
 	import { WEBUI_API_BASE_URL } from '$lib/constants';
-	import { getFileById, uploadFile } from '$lib/apis/files';
-	import { joinMachinePath, resolveMachineTarget, machineRequest } from '$lib/apis/machines';
+	import { getFileResultById, uploadFile } from '$lib/apis/files';
+	import {
+		checkFileExists,
+		joinMachinePath,
+		resolveMachineTarget,
+		machineRequest
+	} from '$lib/apis/machines';
 	import { createPyodideWorker, getPyodideScope } from '$lib/pyodide/createPyodideWorker';
 	import { fileContentType, type ChatFileReference } from '$lib/utils/chatFiles';
 	import { copyToClipboard } from '$lib/utils';
@@ -20,12 +25,21 @@
 	let show = false;
 	let loading = false;
 	let publishing = false;
+	let expired = false;
 	let item: any = null;
 	let blob: Blob | null = null;
 	let targetChatId = '';
 	let copiedUrl = '';
 	let disposed = false;
 	let cancelRead: (() => void) | undefined;
+	let observedRefKey = '';
+	$: {
+		const nextKey = JSON.stringify([chatId, reference]);
+		if (nextKey !== observedRefKey) {
+			observedRefKey = nextKey;
+			expired = false;
+		}
+	}
 
 	function readLocalFile(path: string, id: string): Promise<Blob> {
 		const scope = getPyodideScope(id);
@@ -50,7 +64,7 @@
 	}
 
 	async function openFile() {
-		if (loading) return;
+		if (loading || expired) return;
 		const ref = reference;
 		const owner = $user?.id;
 		const originalChatId = chatId;
@@ -64,9 +78,22 @@
 		try {
 			if (!targetChatId) throw new Error('请先打开文件所属的聊天');
 			if (ref.kind === 'stored') {
-				const file = await getFileById(localStorage.token, ref.fileId);
-				if (!file) throw new Error('文件不存在或无权访问');
-				item = { source: 'open_webui', path: `/api/v1/files/${ref.fileId}/content`, name: file.meta?.name || file.filename, content_type: file.meta?.content_type };
+				const meta = await getFileResultById(localStorage.token, ref.fileId);
+				if (!meta.ok) {
+					if (meta.notFound) {
+						if (current()) expired = true;
+						throw new Error('原文件已删除或已失效');
+					}
+					throw new Error('文件暂时无法访问，请稍后重试');
+				}
+				const file = meta.data;
+				item = {
+					source: 'open_webui',
+					path: `/api/v1/files/${ref.fileId}/content`,
+					name: file.meta?.name || file.filename,
+					content_type: file.meta?.content_type,
+					...(ref.page ? { page: ref.page } : {})
+				};
 				copiedUrl = new URL(`${WEBUI_API_BASE_URL}/files/${ref.fileId}/content`, window.location.origin).href;
 			} else {
 				if ($chatMode && !$chatMode.ready) throw new Error('聊天工作区仍在加载，请稍后重试');
@@ -79,12 +106,34 @@
 						const cwd = await machineRequest<{ cwd: string }>(connection, '/files/cwd');
 						path = joinMachinePath(cwd.cwd, path);
 					}
-					item = { source: 'open_terminal', path, terminal_selector: selector };
+					const existsStatus = await checkFileExists(connection, path);
+					if (existsStatus && !existsStatus.exists) {
+						if (current()) expired = true;
+						throw new Error('原文件已删除或已失效');
+					}
+					item = {
+						source: 'open_terminal',
+						path,
+						terminal_selector: selector,
+						...(ref.page ? { page: ref.page } : {})
+					};
 					if (connection.system) copiedUrl = new URL(`${connection.baseUrl}/chats/${encodeURIComponent(targetChatId)}/files/view?path=${encodeURIComponent(path)}`, window.location.origin).href;
 				} else {
 					const path = ref.path.startsWith('/') ? ref.path : `/mnt/uploads/${ref.path}`;
-					blob = await readLocalFile(path, targetChatId);
-					item = { source: 'pyodide', path, name: path.split('/').pop() || 'file' };
+					try {
+						blob = await readLocalFile(path, targetChatId);
+					} catch (readErr) {
+						if (current() && readErr instanceof Error && readErr.message.includes('不存在')) {
+							expired = true;
+						}
+						throw readErr;
+					}
+					item = {
+						source: 'pyodide',
+						path,
+						name: path.split('/').pop() || 'file',
+						...(ref.page ? { page: ref.page } : {})
+					};
 				}
 			}
 			if (current()) show = true;
@@ -124,7 +173,15 @@
 	onDestroy(() => { disposed = true; cancelRead?.(); });
 </script>
 
-<button type="button" class="inline text-left underline decoration-current underline-offset-2 disabled:opacity-50" disabled={loading} title={loading ? '正在打开文件…' : '预览或下载文件'} on:click|stopPropagation={openFile}>{text}</button>
+<button
+	type="button"
+	class="inline text-left {expired
+		? 'cursor-not-allowed text-gray-400 line-through dark:text-gray-500'
+		: 'underline decoration-current underline-offset-2'} disabled:opacity-60"
+	disabled={loading || expired}
+	title={expired ? '原文件已删除或已移动' : loading ? '正在打开文件…' : '预览或下载文件'}
+	on:click|stopPropagation={openFile}
+>{text}{#if expired}<span class="ml-1 inline-block no-underline text-[10px]">(已失效)</span>{/if}</button>
 <Modal bind:show size="xl" ariaLabel="文件预览">
 	<div class="p-4">
 		<div class="mb-2 flex items-center justify-end gap-3 text-xs">

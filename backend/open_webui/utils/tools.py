@@ -1873,15 +1873,10 @@ async def get_machine_tools(
     if not system_prompt and not session_id:
         system_prompt = server_data.get('system_prompt')
 
-    file_tool_names = {
-        'read_file', 'write_file', 'replace_file_content', 'display_file', 'upload_file',
-        'list_files', 'grep_search', 'match_files', 'search_files', 'glob_search',
-    }
     directory_hint = (
-        'Relative file paths and the default command cwd use the current session working directory. '
-        'Each run_command call starts an independent shell; cd within a command does not change later calls. '
-        'The directory can change through the file browser; use returned absolute paths to keep references stable. '
-        'Do not assume /mnt/data exists or is writable; use the reported directory or run pwd when unknown.'
+        'Relative paths and default command cwd use the current session directory '
+        '(each run_command starts a fresh shell, so cd does not persist). '
+        'Prefer exact paths returned by tools; never assume /mnt/data exists.'
     )
     if machine_cwd:
         directory_hint = f'Current session working directory: {json.dumps(machine_cwd, ensure_ascii=False)}. ' + directory_hint
@@ -1889,18 +1884,17 @@ async def get_machine_tools(
     guidance = [directory_hint]
     if 'display_file' in tool_names:
         guidance.append(
-            'Deliver generated files with display_file so they appear as attachments in the reply; images preview automatically. '
-            'After attachment succeeds, do not repeat the file path as code or speculate about client rendering.'
+            'File delivery & references: deliver files to the user via display_file using verified workspace paths '
+            '(or file_id for uploaded/KB files)—images preview automatically, other files attach for preview/download; '
+            'after success, do not repeat paths as code, invent sandbox:/download links, or speculate about rendering. '
+            'To reference an existing workspace file inline without attaching, use Markdown [name](exact_path) '
+            '(percent-encode spaces).'
         )
-    if 'write_file' in tool_names:
-        guidance.append('Prefer write_file for text-file creation; it handles paths and quoting directly.')
-    if 'replace_file_content' in tool_names:
-        guidance.append('Prefer replace_file_content for targeted text edits.')
+    if 'write_file' in tool_names or 'replace_file_content' in tool_names:
+        guidance.append('Prefer write_file for creating text files and replace_file_content for targeted edits.')
     if 'run_command' in tool_names:
         guidance.append(
-            'Check command -v before using optional shell utilities such as apply_patch. '
-            'If unavailable, switch to the provided file tools. A process ID or empty output is not proof of success; '
-            'wait for completion and inspect the exit code and expected output before reporting success.'
+            'Check command -v before optional shell tools; confirm exit_code and expected outputs before reporting success.'
         )
     from open_webui.utils.files import model_native_media_capabilities
 
@@ -1924,9 +1918,6 @@ async def get_machine_tools(
         tool_spec = clean_openai_tool_schema(
             get_builtin_tool_spec(display_file) if function_name == 'display_file' else spec
         )
-
-        if function_name == 'run_command' or function_name in file_tool_names:
-            tool_spec['description'] = tool_spec.get('description', '') + f'\n\n{directory_hint}'
 
         async def make_tool_function(fn_name, srv_data, hdrs, cks):
             async def tool_function(**kwargs):

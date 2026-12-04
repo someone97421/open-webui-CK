@@ -3,6 +3,9 @@
 	// Keep keys in nested template expressions visible to i18next-parser.
 	// $i18n.t("Terminal unavailable");
 	// $i18n.t("No preview available");
+	// $i18n.t("Expired");
+	// $i18n.t("Original file has been deleted or moved.");
+	// $i18n.t("Preview is not supported for this file type. Click download to view.");
 
 	import { getContext, onDestroy } from 'svelte';
 	import type { Writable } from 'svelte/store';
@@ -14,13 +17,17 @@
 		showFileNavPath,
 		machines
 	} from '$lib/stores';
-	import { downloadFileBlob, downloadFilePreview, readFile } from '$lib/apis/machines';
-	import { getFileContentById } from '$lib/apis/files';
+	import {
+		checkFileExists,
+		downloadFileBlobResult,
+		downloadFilePreviewResult,
+		readFileResult
+	} from '$lib/apis/machines';
+	import { getFileContentResultById, getFileResultById } from '$lib/apis/files';
 	import FilePreview from '$lib/components/chat/FileNav/FilePreview.svelte';
 	import Icon from '$lib/components/chat/FileNav/Icon.svelte';
 	import { fileIconName } from '$lib/components/chat/FileNav/fileIcon';
 	import { normalizeDocumentTargetPage } from '$lib/utils/documentPreview';
-
 	export let item: any;
 	export let chatId = '';
 	export let localBlob: Blob | null = null;
@@ -33,12 +40,13 @@
 	let loading = false;
 	let loadedKey = '';
 	let error = '';
+	let expired = false;
+	let unsupported = false;
 	let objectUrls: string[] = [];
 	let destroyed = false;
 	let previewGeneration = 0;
 	let observedPreviewKey = '';
 	let expansionKey = '';
-
 	let fileImageUrl: string | null = null;
 	let fileVideoUrl: string | null = null;
 	let fileAudioUrl: string | null = null;
@@ -56,8 +64,11 @@
 	const VIDEO_EXTS = new Set(['mp4', 'webm', 'mov', 'ogv', 'avi', 'mkv']);
 	const AUDIO_EXTS = new Set(['mp3', 'wav', 'ogg', 'oga', 'flac', 'm4a', 'aac', 'wma', 'opus']);
 	const SQLITE_EXTS = new Set(['db', 'sqlite', 'sqlite3', 'db3']);
-	const OFFICE_EXTS = new Set(['docx', 'xlsx', 'xls', 'pptx']);
-
+	const OFFICE_EXTS = new Set(['doc', 'docx', 'xlsx', 'xls', 'ppt', 'pptx']);
+	const TEXT_EXT_RE =
+		/\.(?:txt|log|md|markdown|csv|tsv|json|html?|svg|xml|ya?ml|py|js|ts|css|sh|sql|ipynb)$/i;
+	const isTextLike = (value: string, mime = '') =>
+		/^(?:text\/|application\/(?:json|xml|javascript))/.test(mime) || TEXT_EXT_RE.test(value);
 	$: effectiveChatId = chatId || String(item?.session_id ?? '');
 	$: fileId =
 		item?.source === 'open_webui'
@@ -101,11 +112,24 @@
 		loading = false;
 		loadedKey = '';
 		error = '';
+		expired = false;
+		unsupported = false;
 		clearPreview();
 	}
 	$: if (expanded && !unavailable && path && previewKey !== loadedKey && !loading) {
 		void loadPreview(previewKey);
 	}
+	$: hasPreviewData =
+		fileImageUrl !== null ||
+		fileVideoUrl !== null ||
+		fileAudioUrl !== null ||
+		filePdfData !== null ||
+		fileSqliteData !== null ||
+		fileModelData !== null ||
+		fileDocxData !== null ||
+		fileContent !== null ||
+		excelWorkbook !== null ||
+		(fileOfficeSlides !== null && fileOfficeSlides.length > 0);
 
 	const getExt = (value: string) => value.split('.').pop()?.toLowerCase() ?? '';
 	const isImage = (value: string) => IMAGE_EXTS.has(getExt(value));
@@ -134,16 +158,26 @@
 		excelWorkbook = null;
 	}
 
-	async function blobForPreview() {
+	async function blobForPreview(): Promise<
+		| { ok: true; blob: Blob; filename: string }
+		| { ok: false; notFound: boolean }
+	> {
 		const filename = name;
 		const contentType = item?.content_type ?? item?.mime_type ?? '';
-		if (localBlob) return { blob: localBlob, filename };
+		if (localBlob) return { ok: true, blob: localBlob, filename };
 		if (fileId) {
-			const data = await getFileContentById(fileId).catch(() => null);
-			return data ? { blob: new Blob([data], { type: contentType }), filename } : null;
+			const res = await getFileContentResultById(fileId);
+			if (!res.ok) return { ok: false, notFound: res.notFound };
+			return {
+				ok: true,
+				blob: new Blob([res.data], { type: contentType || res.contentType }),
+				filename
+			};
 		}
-		if (!terminal) return null;
-		return downloadFileBlob(terminal, path);
+		if (!terminal) return { ok: false, notFound: false };
+		const res = await downloadFileBlobResult(terminal, path);
+		if (!res.ok) return { ok: false, notFound: res.notFound };
+		return { ok: true, ...res.data };
 	}
 
 	async function loadPreview(key: string) {
@@ -152,22 +186,40 @@
 		loadedKey = key;
 		loading = true;
 		error = '';
+		expired = false;
+		unsupported = false;
 		clearPreview();
 
 		try {
 			if (isImage(path) || isVideo(path) || isAudio(path)) {
 				const result = await blobForPreview();
 				if (!current()) return;
-				if (!result) throw new Error(t('Preview failed'));
+				if (!result.ok) {
+					if (result.notFound) {
+						expired = true;
+						return;
+					}
+					throw new Error(t('Preview failed'));
+				}
 				const url = URL.createObjectURL(result.blob);
 				objectUrls = [...objectUrls, url];
 				if (isImage(path)) fileImageUrl = url;
 				else if (isVideo(path)) fileVideoUrl = url;
 				else fileAudioUrl = url;
-			} else if (['glb', 'gltf', 'stl', 'obj', 'ply'].includes(getExt(path)) || isPdf(path) || isSqlite(path)) {
+			} else if (
+				['glb', 'gltf', 'stl', 'obj', 'ply'].includes(getExt(path)) ||
+				isPdf(path) ||
+				isSqlite(path)
+			) {
 				const result = await blobForPreview();
 				if (!current()) return;
-				if (!result) throw new Error(t('Preview failed'));
+				if (!result.ok) {
+					if (result.notFound) {
+						expired = true;
+						return;
+					}
+					throw new Error(t('Preview failed'));
+				}
 				const buffer = await result.blob.arrayBuffer();
 				if (!current()) return;
 				if (isPdf(path)) filePdfData = buffer;
@@ -175,18 +227,38 @@
 				else fileModelData = buffer;
 			} else if (isOffice(path)) {
 				const ext = getExt(path);
-				if (ext === 'docx' || ext === 'pptx') {
-					const preview = terminal
-						? await downloadFilePreview(terminal, path)
-						: null;
+				if (ext === 'doc' || ext === 'docx' || ext === 'ppt' || ext === 'pptx') {
+					const preview = terminal ? await downloadFilePreviewResult(terminal, path) : null;
 					if (!current()) return;
-					if (preview) {
-						const buffer = await preview.blob.arrayBuffer();
+					if (preview?.ok) {
+						const buffer = await preview.data.blob.arrayBuffer();
 						if (current()) filePdfData = buffer;
+					} else if (preview && !preview.ok && preview.notFound) {
+						expired = true;
+					} else if (ext === 'doc' || ext === 'ppt') {
+						if (preview && !preview.ok && preview.unsupported) {
+							unsupported = true;
+						} else if (!terminal && fileId) {
+							const meta = await getFileResultById(localStorage.token, fileId);
+							if (!current()) return;
+							if (meta.ok) unsupported = true;
+							else if (meta.notFound) expired = true;
+							else throw new Error(t('Preview failed'));
+						} else if (localBlob) {
+							unsupported = true;
+						} else {
+							throw new Error(t('Preview failed'));
+						}
 					} else {
 						const result = await blobForPreview();
 						if (!current()) return;
-						if (!result) throw new Error(t('Preview failed'));
+						if (!result.ok) {
+							if (result.notFound) {
+								expired = true;
+								return;
+							}
+							throw new Error(t('Preview failed'));
+						}
 						const buffer = await result.blob.arrayBuffer();
 						if (!current()) return;
 						if (ext === 'docx') fileDocxData = buffer;
@@ -200,7 +272,13 @@
 				} else {
 					const result = await blobForPreview();
 					if (!current()) return;
-					if (!result) throw new Error(t('Preview failed'));
+					if (!result.ok) {
+						if (result.notFound) {
+							expired = true;
+							return;
+						}
+						throw new Error(t('Preview failed'));
+					}
 					const arrayBuffer = await result.blob.arrayBuffer();
 					const { readExcelWorkbook } = await import('$lib/utils/excelToTable');
 					const workbook = await readExcelWorkbook(arrayBuffer);
@@ -209,16 +287,49 @@
 					selectedExcelSheet = workbook.SheetNames[0] ?? '';
 				}
 			} else if (fileId || localBlob) {
-				const result = await blobForPreview();
-				if (!current()) return;
-				if (!result) throw new Error(t('Preview failed'));
-				if (/^(?:text\/|application\/(?:json|xml|javascript))/.test(result.blob.type) || /\.(?:txt|log|md|markdown|csv|tsv|json|html?|svg|xml|ya?ml|py|js|ts|css|sh|sql|ipynb)$/i.test(path)) {
+				const mime = item?.content_type ?? item?.mime_type ?? '';
+				if (isTextLike(path, mime)) {
+					const result = await blobForPreview();
+					if (!current()) return;
+					if (!result.ok) {
+						if (result.notFound) {
+							expired = true;
+							return;
+						}
+						throw new Error(t('Preview failed'));
+					}
 					const content = await result.blob.text();
 					if (current()) fileContent = content;
+				} else if (fileId) {
+					const meta = await getFileResultById(localStorage.token, fileId);
+					if (!current()) return;
+					if (meta.ok) unsupported = true;
+					else if (meta.notFound) expired = true;
+					else throw new Error(t('Preview failed'));
+				} else {
+					unsupported = true;
 				}
-			} else if (terminal && (!attachment || /^(?:text\/|application\/(?:json|xml|javascript))/.test(item?.content_type ?? item?.mime_type ?? '') || /\.(?:txt|log|md|markdown|csv|tsv|json|html?|svg|xml|ya?ml|py|js|ts|css|sh|sql|ipynb)$/i.test(path))) {
-				const content = await readFile(terminal, path);
-				if (current()) fileContent = content;
+			} else if (terminal) {
+				const mime = item?.content_type ?? item?.mime_type ?? '';
+				if (!attachment || isTextLike(path, mime)) {
+					const result = await readFileResult(terminal, path);
+					if (!current()) return;
+					if (result.ok) {
+						fileContent = result.data;
+					} else if (result.notFound) {
+						expired = true;
+					} else if (result.unsupported) {
+						unsupported = true;
+					} else {
+						throw new Error(t('Preview failed'));
+					}
+				} else {
+					const status = await checkFileExists(terminal, path);
+					if (!current()) return;
+					if (status === null) throw new Error(t('Preview failed'));
+					if (!status.exists) expired = true;
+					else unsupported = true;
+				}
 			}
 		} catch (e) {
 			if (current()) error = e instanceof Error ? e.message : t('Preview failed');
@@ -228,16 +339,21 @@
 	}
 
 	function openInFiles() {
-		if (unavailable || !path) return;
+		if (unavailable || expired || !path) return;
 		showTabs.set(true);
 		showFileNavPath.set(targetPage ? { path, page: targetPage } : path);
 	}
 
 	async function downloadFile() {
-		if (unavailable || !path) return;
+		if (unavailable || expired || !path) return;
 		const result = await blobForPreview();
-		if (!result) {
-			toast.error(t('Download failed'));
+		if (!result.ok) {
+			if (result.notFound) {
+				expired = true;
+				toast.error(t('Original file has been deleted or moved.'));
+			} else {
+				toast.error(t('Download failed'));
+			}
 			return;
 		}
 
@@ -270,18 +386,30 @@
 			>
 				<Icon name={fileIconName(name || path || '', 'file')} size={14} />
 			</div>
-			<div class="min-w-0 flex-1 truncate text-xs font-medium text-gray-800 dark:text-gray-100">
+			<div
+				class="min-w-0 flex-1 truncate text-xs font-medium {expired
+					? 'text-gray-400 line-through dark:text-gray-500'
+					: 'text-gray-800 dark:text-gray-100'}"
+			>
 				{name}
 			</div>
+			{#if expired}
+				<span
+					class="shrink-0 rounded bg-gray-100 px-1.5 py-0.5 text-[10px] font-medium text-gray-500 dark:bg-white/10 dark:text-gray-400"
+					title={t('Original file has been deleted or moved.')}
+				>
+					{t('Expired')}
+				</span>
+			{/if}
 		</button>
 
 		<button
 			type="button"
 			class="mr-1 flex size-6 shrink-0 items-center justify-center rounded text-gray-400 transition-colors hover:text-gray-700 disabled:opacity-40 disabled:hover:text-gray-400 dark:text-gray-500 dark:hover:text-gray-200 dark:disabled:hover:text-gray-500"
-			disabled={unavailable}
+			disabled={unavailable || expired}
 			on:click|stopPropagation={downloadFile}
 			aria-label={t('Download')}
-			title={t('Download')}
+			title={expired ? t('Original file has been deleted or moved.') : t('Download')}
 		>
 			<Icon name="download" size={13} />
 		</button>
@@ -289,10 +417,10 @@
 			<button
 				type="button"
 				class="mr-1 flex size-6 shrink-0 items-center justify-center rounded text-gray-400 transition-colors hover:text-gray-700 disabled:opacity-40 disabled:hover:text-gray-400 dark:text-gray-500 dark:hover:text-gray-200 dark:disabled:hover:text-gray-500"
-				disabled={unavailable}
+				disabled={unavailable || expired}
 				on:click|stopPropagation={openInFiles}
 				aria-label={t('Open')}
-				title={t('Open')}
+				title={expired ? t('Original file has been deleted or moved.') : t('Open')}
 			>
 				<Icon name="external-link" size={13} />
 			</button>
@@ -304,12 +432,20 @@
 			<div class="px-4 py-3 text-xs text-gray-500 dark:text-gray-400">
 				{t('Terminal unavailable')}
 			</div>
+		{:else if expired}
+			<div class="px-4 py-3 text-xs text-gray-500 dark:text-gray-400">
+				{t('Original file has been deleted or moved.')}
+			</div>
+		{:else if unsupported}
+			<div class="px-4 py-3 text-xs text-gray-500 dark:text-gray-400">
+				{t('Preview is not supported for this file type. Click download to view.')}
+			</div>
 		{:else if error}
 			<div class="flex items-center justify-between gap-3 px-4 py-3 text-xs text-red-500 dark:text-red-400">
 				<span>{error}</span>
 				<button type="button" class="shrink-0 underline" on:click={() => (loadedKey = '')}>{t('Retry')}</button>
 			</div>
-		{:else}
+		{:else if loading || hasPreviewData}
 			<div
 				class="{previewClass} max-h-[75vh] min-h-24 resize-y overflow-hidden bg-gray-50 dark:bg-gray-950"
 			>
@@ -333,13 +469,10 @@
 					bind:selectedExcelSheet
 					readOnly={true}
 				/>
-				{#if !loading && fileImageUrl === null && fileVideoUrl === null && fileAudioUrl === null && filePdfData === null && fileSqliteData === null && fileModelData === null && fileDocxData === null && fileContent === null && excelWorkbook === null && fileOfficeSlides === null}
-					<div
-						class="flex h-full items-center justify-center px-3 text-xs text-gray-500 dark:text-gray-400"
-					>
-						{t('No preview available')}
-					</div>
-				{/if}
+			</div>
+		{:else}
+			<div class="px-4 py-3 text-xs text-gray-500 dark:text-gray-400">
+				{t('No preview available')}
 			</div>
 		{/if}
 	{/if}

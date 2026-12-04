@@ -266,6 +266,28 @@ export const getFileById = async (token: string, id: string) => {
 	return res;
 };
 
+export type FileMetaResult =
+	| { ok: true; data: any }
+	| { ok: false; status: number; notFound: boolean };
+
+export const getFileResultById = async (token: string, id: string): Promise<FileMetaResult> => {
+	const res = await fetch(`${WEBUI_API_BASE_URL}/files/${id}`, {
+		method: 'GET',
+		headers: {
+			Accept: 'application/json',
+			'Content-Type': 'application/json',
+			authorization: `Bearer ${token}`
+		}
+	}).catch(() => null);
+
+	if (!res) return { ok: false, status: 0, notFound: false };
+	if (!res.ok) return { ok: false, status: res.status, notFound: res.status === 404 };
+
+	const data = await res.json().catch(() => null);
+	if (!data) return { ok: false, status: res.status, notFound: false };
+	return { ok: true, data };
+};
+
 export const updateFileDataContentById = async (token: string, id: string, content: string) => {
 	let error = null;
 
@@ -326,6 +348,27 @@ export const getFileContentById = async (id: string) => {
 	}
 
 	return res;
+};
+
+export type FileContentResult =
+	| { ok: true; data: ArrayBuffer; contentType: string }
+	| { ok: false; status: number; notFound: boolean };
+
+export const getFileContentResultById = async (id: string): Promise<FileContentResult> => {
+	const res = await fetch(`${WEBUI_API_BASE_URL}/files/${id}/content`, {
+		method: 'GET',
+		headers: {
+			Accept: 'application/json'
+		},
+		credentials: 'include'
+	}).catch(() => null);
+
+	if (!res) return { ok: false, status: 0, notFound: false };
+	if (!res.ok) return { ok: false, status: res.status, notFound: res.status === 404 };
+
+	const data = await res.arrayBuffer().catch(() => null);
+	if (!data) return { ok: false, status: res.status, notFound: false };
+	return { ok: true, data, contentType: res.headers.get('content-type') ?? '' };
 };
 
 export const renameFileById = async (token: string, id: string, filename: string) => {

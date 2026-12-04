@@ -3439,14 +3439,14 @@ async def display_file(
     __model_knowledge__: list[dict] | None = None,
 ) -> str:
     """
-    Attach a terminal, chat, or knowledge base file to the current reply.
-    Images are previewed in the conversation; other files appear as downloadable attachment cards.
-    After success, do not display the same file again, output a code-formatted path, or discuss rendering confirmation.
+    Attach a verified terminal, chat, or knowledge base file to the current reply.
+    Images preview automatically; other files attach as preview/download cards.
+    After success, do not call again for the same file, repeat raw paths as code, or invent download links.
 
-    :param path: Terminal file path, or file_id or /api/v1/files/<file_id>/content for a chat or knowledge base file
-    :param page: For PDF, DOCX, and PPTX files, open the preview at this 1-based page or slide number
-    :param inline: Expand the full file preview; files are attached to the reply even when false, and images always preview automatically
-    :return: JSON describing the attached file; delivery is separate from client rendering confirmation
+    :param path: Verified terminal file path, or file_id / /api/v1/files/<file_id>/content for a chat or KB file
+    :param page: For PDF, DOC/DOCX, and PPT/PPTX files, open at this 1-based page or slide number
+    :param inline: Expand the preview immediately; files still attach when false, and images always preview
+    :return: JSON attachment receipt (separate from client rendering confirmation)
     """
     if __request__ is None:
         return JSONCodec.dumps({'error': 'Request context not available', 'exists': False})

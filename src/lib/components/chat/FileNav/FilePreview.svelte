@@ -36,6 +36,7 @@
 	export let fileDocxData: ArrayBuffer | null = null;
 	export let fileContent: string | null = null;
 	export let gitBaseContent: string | null = null;
+	export let emptyMessage: string | null = null;
 
 	// Machine connection for notebook execution
 	export let chatId: string | null = null;
@@ -134,7 +135,7 @@
 	$: isSvg = getExt(selectedFile) === 'svg';
 	$: isNotebook = getExt(selectedFile) === 'ipynb';
 	$: csvDelimiter = getExt(selectedFile) === 'tsv' ? '\t' : ',';
-	$: isPptx = getExt(selectedFile) === 'pptx';
+	$: isPptx = getExt(selectedFile) === 'pptx' || getExt(selectedFile) === 'ppt';
 
 	let serveUrl: string | null = null;
 	let previewError = '';
@@ -495,7 +496,7 @@
 		{/if}
 	{:else}
 		<div class="flex h-full items-center justify-center p-4 text-center text-xs text-base-400">
-			{$i18n.t('Could not read file.')}
+			{emptyMessage ?? $i18n.t('Could not read file.')}
 		</div>
 	{/if}
 

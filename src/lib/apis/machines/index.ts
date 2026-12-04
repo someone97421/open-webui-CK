@@ -503,7 +503,14 @@ export const readComparisonSource = async (
 	return readSourceResponse(response, signal);
 };
 
-export const readFile = async (target: MachineTarget, path: string): Promise<string | null> => {
+export type MachineFileResult<T> =
+	| { ok: true; data: T }
+	| { ok: false; status: number; notFound: boolean; unsupported?: boolean };
+
+export const readFileResult = async (
+	target: MachineTarget,
+	path: string
+): Promise<MachineFileResult<string>> => {
 	const url = `${target.baseUrl.replace(/\/$/, '')}/files/read?path=${encodeURIComponent(path)}`;
 	const headers: Record<string, string> = machineHeaders(target);
 
@@ -512,18 +519,45 @@ export const readFile = async (target: MachineTarget, path: string): Promise<str
 		return null;
 	});
 
-	if (!res || !res.ok) return null;
+	if (!res) return { ok: false, status: 0, notFound: false };
+	if (!res.ok) return { ok: false, status: res.status, notFound: res.status === 404 };
 
 	const contentType = res.headers.get('content-type') ?? '';
 	if (contentType.startsWith('image/') || contentType.startsWith('application/octet')) {
 		// Binary — return a placeholder
-		return `[Binary file: ${contentType}]`;
+		return { ok: true, data: `[Binary file: ${contentType}]` };
 	}
 
 	// Text files: endpoint returns JSON { path, total_lines, content }
-	// Binary image files: endpoint returns raw bytes (handled above)
+	// Binary non-previewable files return JSON { binary: true, reason: 'unsupported_binary_preview', ... }
 	const json = await res.json().catch(() => null);
-	return json?.content ?? null;
+	if (typeof json?.content === 'string') return { ok: true, data: json.content };
+	if (json?.binary === true || json?.reason === 'unsupported_binary_preview') {
+		return { ok: false, status: res.status, notFound: false, unsupported: true };
+	}
+	return { ok: false, status: res.status, notFound: false };
+};
+
+export const readFile = async (target: MachineTarget, path: string): Promise<string | null> => {
+	const result = await readFileResult(target, path);
+	return result.ok ? result.data : null;
+};
+
+export const checkFileExists = async (
+	target: MachineTarget,
+	path: string,
+	signal?: AbortSignal
+): Promise<{ exists: boolean; status: number } | null> => {
+	const url = `${target.baseUrl.replace(/\/$/, '')}/files/display?path=${encodeURIComponent(path)}`;
+	const headers: Record<string, string> = machineHeaders(target);
+
+	const res = await fetch(url, { headers, signal }).catch(() => null);
+	if (!res) return null;
+	if (res.status === 404) return { exists: false, status: 404 };
+	if (!res.ok) return null;
+	const json = await res.json().catch(() => null);
+	if (typeof json?.exists !== 'boolean') return null;
+	return { exists: json.exists, status: res.status };
 };
 
 export const listMachineSkills = async (
@@ -543,22 +577,54 @@ export const listMachineSkills = async (
 	}));
 };
 
+export const downloadFileBlobResult = async (
+	target: MachineTarget,
+	path: string,
+	signal?: AbortSignal
+): Promise<MachineFileResult<{ blob: Blob; filename: string }>> => {
+	const url = `${target.baseUrl.replace(/\/$/, '')}/files/view?path=${encodeURIComponent(path)}`;
+	const headers: Record<string, string> = machineHeaders(target);
+
+	const res = await fetch(url, { headers, signal }).catch(() => null);
+	if (!res) return { ok: false, status: 0, notFound: false };
+	if (!res.ok) return { ok: false, status: res.status, notFound: res.status === 404 };
+
+	const filename = path.split('/').pop() ?? 'file';
+	const blob = await res.blob().catch(() => null);
+	if (!blob) return { ok: false, status: res.status, notFound: false };
+	return { ok: true, data: { blob, filename } };
+};
+
 export const downloadFileBlob = async (
 	target: MachineTarget,
 	path: string,
 	signal?: AbortSignal
 ): Promise<{ blob: Blob; filename: string } | null> => {
-	const url = `${target.baseUrl.replace(/\/$/, '')}/files/view?path=${encodeURIComponent(path)}`;
+	const result = await downloadFileBlobResult(target, path, signal);
+	return result.ok ? result.data : null;
+};
+
+export const downloadFilePreviewResult = async (
+	target: MachineTarget,
+	path: string,
+	signal?: AbortSignal
+): Promise<MachineFileResult<{ blob: Blob; filename: string }>> => {
+	const url = `${target.baseUrl.replace(/\/$/, '')}/files/view?path=${encodeURIComponent(path)}&preview=true`;
 	const headers: Record<string, string> = machineHeaders(target);
 
 	const res = await fetch(url, { headers, signal }).catch(() => null);
+	if (!res) return { ok: false, status: 0, notFound: false };
+	if (!res.ok) return { ok: false, status: res.status, notFound: res.status === 404 };
 
-	if (!res || !res.ok) return null;
-
+	const contentType = res.headers.get('content-type') ?? '';
 	const filename = path.split('/').pop() ?? 'file';
+	if (!contentType.includes('application/pdf')) {
+		return { ok: false, status: res.status, notFound: false, unsupported: true };
+	}
+
 	const blob = await res.blob().catch(() => null);
-	if (!blob) return null;
-	return { blob, filename };
+	if (!blob) return { ok: false, status: res.status, notFound: false };
+	return { ok: true, data: { blob, filename } };
 };
 
 export const downloadFilePreview = async (
@@ -566,21 +632,8 @@ export const downloadFilePreview = async (
 	path: string,
 	signal?: AbortSignal
 ): Promise<{ blob: Blob; filename: string } | null> => {
-	const url = `${target.baseUrl.replace(/\/$/, '')}/files/view?path=${encodeURIComponent(path)}&preview=true`;
-	const headers: Record<string, string> = machineHeaders(target);
-
-	const res = await fetch(url, { headers, signal }).catch(() => null);
-
-	if (!res) return null;
-	if (!res.ok) return null;
-
-	const contentType = res.headers.get('content-type') ?? '';
-	const filename = path.split('/').pop() ?? 'file';
-	if (!contentType.includes('application/pdf')) return null;
-
-	const blob = await res.blob().catch(() => null);
-	if (!blob) return null;
-	return { blob, filename };
+	const result = await downloadFilePreviewResult(target, path, signal);
+	return result.ok ? result.data : null;
 };
 
 export const archiveFromMachine = async (
