@@ -1640,7 +1640,7 @@
 
 		const editorJsonValue = editor.getJSON();
 		const htmlValue = editor.getHTML();
-		let mdValue = turndownService
+		const editorMarkdown = turndownService
 			.turndown(
 				(preserveBreaks ? htmlValue.replace(/<p><\/p>/g, '<br/>') : htmlValue).replace(
 					/ {2,}/g,
@@ -1668,7 +1668,7 @@
 					selectTemplate();
 				}
 			} else {
-				if (value !== mdValue) {
+				if (value !== editorMarkdown) {
 					editor.commands.setContent(
 						preserveBreaks
 							? value
