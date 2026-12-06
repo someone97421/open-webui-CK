@@ -3366,8 +3366,8 @@ async def process_chat_payload(request, form_data, user, metadata, model, *, bro
                     return {
                         'project_id': folder.id,
                         'file_handoff': [item.model_dump(exclude_none=True) for item in folder.file_handoff],
-                        'message': 'Continue the task in the project Terminal. Use the returned path for each transferred '
-                                   'file. If a required file failed, report only that file, not the successful ones.',
+                        'message': '现在使用项目 Terminal 重试原任务，按用户要求的格式交付。读取已交接附件请用返回的 '
+                                   'path；如果缺少必要附件，只指出交接失败的那一份。',
                     }
 
                 builtin_tools['continue_in_project'] = {
@@ -3376,7 +3376,7 @@ async def process_chat_payload(request, form_data, user, metadata, model, *, bro
                     'callable': continue_in_project,
                     'spec': {
                         'name': 'continue_in_project',
-                        'description': 'Continue in Project (在项目中继续). Move this saved quick chat into a new project when the user requests it or this task needs a persistent workspace, system commands, or dependencies unavailable in quick chat. Continue the same task with the project Terminal.',
+                        'description': '在项目中继续当前任务。用户要求转项目，或快速聊天的环境、依赖、工具、文件读写或交付能力不足时，主动调用；成功后用项目 Terminal 重试。',
                         'parameters': {'type': 'object', 'properties': {}},
                     },
                 }
@@ -3397,6 +3397,14 @@ async def process_chat_payload(request, form_data, user, metadata, model, *, bro
             metadata['tools'] = tools_dict
 
             if metadata.get('params', {}).get('function_calling') != 'legacy':
+                if tools_dict.get('continue_in_project', {}).get('tool_id') == 'builtin:continue_in_project':
+                    form_data['messages'] = add_or_update_system_message(
+                        '快速聊天遇到环境、依赖或工具限制时，优先调用 continue_in_project，再用项目 Terminal 重试原任务。'
+                        '已经知道当前能力不足时不必先做一次注定失败的尝试。除非用户明确要求不转项目，否则直接调用，'
+                        '不要只建议转项目或让用户再确认。例如用户要可下载的 XLSX，不能在这里生成时应转项目制作原文件，'
+                        '不要用 CSV 文本代替。只有转项目返回错误，或在项目里实际重试仍失败，才说明具体阻碍和替代方案。',
+                        form_data['messages'], append=True,
+                    )
                 deferred = await apply_tool_search(
                     form_data, metadata, tools_dict, inlet_filter_tools, extra_params=extra_params
                 )
