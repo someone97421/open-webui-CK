@@ -3680,6 +3680,8 @@
 	"settings.admin.general.events.webhooks.label": "Webhooks",
 	"settings.admin.general.folderMaxFileCount.description": "Maximum number of files allowed per folder.",
 	"settings.admin.general.folderMaxFileCount.label": "Folder Max File Count",
+	"settings.admin.general.chatWorkspaceEngine.label": "Workspace for regular chats",
+	"settings.admin.general.chatWorkspaceEngine.hint": "Applies only to new chats. Existing chats keep their workspace, and projects keep their assigned terminal.",
 	"settings.admin.general.autoProjectThreshold.label": "Quick chat messages before project creation",
 	"settings.admin.general.autoProjectThreshold.hint": "Create a project when the user sends this message number on the current branch. Use 0 to turn this off. Chats continue normally if no project terminal is available.",
 	"settings.admin.general.folders.description": "Allow users to organize chats into folders.",

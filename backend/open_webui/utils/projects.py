@@ -60,9 +60,16 @@ async def require_project_access(user, project, *, writable=True, allow_archived
     return config
 
 
+def _direct_workspace_connection(connection):
+    from open_webui.utils.machines import is_terminal_orchestrator
+
+    return (not is_terminal_orchestrator(connection) and not connection.get('policy_id')
+            and connection.get('auth_type', 'bearer') == 'bearer' and normalize_bearer_token(connection.get('key', '')))
+
+
 async def validate_project_terminal(request, user, terminal_id: str) -> dict:
     from open_webui.utils.tools import build_tool_server_headers
-    from open_webui.utils.machines import get_machine_url, is_terminal_orchestrator
+    from open_webui.utils.machines import get_machine_url
 
     connections = await Config.get('machines.connections', []) or []
     connection = next((item for item in connections if item.get('id') == terminal_id), None)
@@ -71,11 +78,7 @@ async def validate_project_terminal(request, user, terminal_id: str) -> dict:
     group_ids = {group.id for group in await Groups.get_groups_by_member_id(user.id, include_inherited=True)}
     if not await has_connection_access(user, connection, group_ids):
         raise HTTPException(status_code=403, detail='无权使用项目绑定的 Terminal')
-    if (
-        is_terminal_orchestrator(connection) or connection.get('policy_id')
-        or connection.get('auth_type', 'bearer') != 'bearer'
-        or not normalize_bearer_token(connection.get('key', ''))
-    ):
+    if not _direct_workspace_connection(connection):
         raise HTTPException(status_code=409, detail='项目需要使用 Bearer 密钥的直连 Open Terminal')
     fingerprint = hashlib.sha256(json.dumps(connection, sort_keys=True, default=str).encode()).hexdigest()
     cache = getattr(request.app.state, 'PROJECT_TERMINAL_CAPABILITIES', None)
@@ -105,3 +108,17 @@ async def validate_project_terminal(request, user, terminal_id: str) -> dict:
         raise HTTPException(status_code=409, detail='请升级并启用 Terminal 的项目工作区隔离（v2）')
     cache[terminal_id] = (fingerprint, time.monotonic() + 30)
     return connection
+
+
+async def new_chat_workspace(request, user, folder_id=None, preferred=None):
+    """固定普通聊天的连接；在线能力在首次实际使用时校验。"""
+    if await Config.get('chat.workspace_engine') != 'terminal' or (folder_id and await get_project_for_folder(folder_id)):
+        return {}
+    connections = await Config.get('machines.connections', []) or []
+    group_ids = {group.id for group in await Groups.get_groups_by_member_id(user.id, include_inherited=True)}
+    for connection in sorted(connections, key=lambda c: c.get('id') != preferred):
+        if (connection.get('id') and connection.get('enabled', True) and _direct_workspace_connection(connection)
+                and (connection.get('contexts') or {}).get('chat', True)
+                and await has_connection_access(user, connection, group_ids)):
+            return {'workspace_engine': 'terminal', 'workspace_terminal_id': connection['id']}
+    return {'workspace_engine': 'terminal'}

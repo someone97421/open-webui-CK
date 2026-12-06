@@ -56,7 +56,6 @@
 		updateFolderIsExpandedById,
 		updateFolderById,
 		updateFolderParentIdById,
-		createNewFolder,
 		markFolderChatsReadById
 	} from '$lib/apis/folders';
 	import {
@@ -87,6 +86,7 @@
 	import FolderMenu from './Folders/FolderMenu.svelte';
 	import DeleteConfirmDialog from '$lib/components/common/ConfirmDialog.svelte';
 	import FolderModal from './Folders/FolderModal.svelte';
+	import ProjectPromptEditor from './Folders/ProjectPromptEditor.svelte';
 	import FolderShareModal from './Folders/FolderShareModal.svelte';
 	import Emoji from '$lib/components/common/Emoji.svelte';
 
@@ -118,8 +118,7 @@
 	let showShareModal = false;
 	let edit = false;
 
-	let showCreateSubFolderModal = false;
-	let createSubFolderParentId = null;
+	let showPromptEditor = false;
 
 	let draggedOver = false;
 	let dropPosition = 'inside';
@@ -763,29 +762,6 @@
 
 		saveAs(blob, `folder-${folders[folderId].name}-export-${Date.now()}.json`);
 	};
-
-	const createSubFolderHandler = async ({ name, meta, data, parent_id }) => {
-		name = name?.trim();
-		if (!name) {
-			toast.error($i18n.t('Folder name cannot be empty.'));
-			return;
-		}
-
-		const res = await createNewFolder(localStorage.token, {
-			name,
-			data,
-			meta,
-			parent_id
-		}).catch((error) => {
-			toast.error(`${error}`);
-			return null;
-		});
-
-		if (res) {
-			toast.success($i18n.t('Folder created successfully'));
-			dispatch('update');
-		}
-	};
 </script>
 
 <DeleteConfirmDialog
@@ -839,12 +815,8 @@
 	onSubmit={updateHandler}
 />
 
-{#if !isProject}
-	<FolderModal
-		bind:show={showCreateSubFolderModal}
-		parentId={createSubFolderParentId}
-		onSubmit={createSubFolderHandler}
-	/>
+{#if showPromptEditor && isProject && !projectArchived && isWritable}
+	<ProjectPromptEditor {folderId} onClose={() => (showPromptEditor = false)} />
 {/if}
 
 {#if dragged && x && y}
@@ -1065,10 +1037,8 @@
 							onExport={() => {
 								exportHandler();
 							}}
-							onCreateSubFolder={() => {
-								createSubFolderParentId = folderId;
-								showCreateSubFolderModal = true;
-							}}
+							onEditPrompt={isProject && !projectArchived && ($user?.role === 'admin' || ($user?.permissions?.chat?.system_prompt ?? true))
+								? () => (showPromptEditor = true) : null}
 							onMarkAllRead={markAllReadHandler}
 							onShare={!isProject && ($user?.role === 'admin' ||
 							(folders[folderId]?.user_id === $user?.id && $user?.permissions?.sharing?.folders))

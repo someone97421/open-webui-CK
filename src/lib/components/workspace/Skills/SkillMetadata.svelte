@@ -3,11 +3,11 @@
 	import Tooltip from '$lib/components/common/Tooltip.svelte';
 	export let meta: Record<string, any> = {};
 	export let disabled = false;
-	const modes = [{ id: 'chat', label: '对话' }, { id: 'assistant', label: '助手' }, { id: 'project', label: '项目' }];
+	const modes = [{ id: 'chat', label: '对话' }, { id: 'project', label: '项目' }];
 	const capabilities = ['terminal', 'code_interpreter', 'web_search', 'image_generation', 'builtin_tools'];
 	let customRequirement = '';
 	const setMode = (mode: string, enabled: boolean) => {
-		meta = { ...meta, modes: { chat: true, assistant: true, project: true, ...meta.modes, [mode]: enabled } };
+		meta = { ...meta, modes: { ...meta.modes, [mode]: enabled } };
 	};
 	const toggleRequirement = (capability: string) => {
 		const requires: string[] = Array.isArray(meta.requires) ? meta.requires : [];

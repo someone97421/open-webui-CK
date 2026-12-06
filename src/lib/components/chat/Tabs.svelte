@@ -102,7 +102,7 @@
 	import UntitledFile from './Tabs/UntitledFile.svelte';
 	import QuickOpen from './Tabs/QuickOpen.svelte';
 	import MachinePicker, { type MachineOption } from './Tabs/MachinePicker.svelte';
-	import { machineIdOf, selectMachine } from '$lib/utils/machines';
+	import { CHAT_TERMINAL_UNAVAILABLE, machineIdOf, selectMachine, type ChatMachineMode } from '$lib/utils/machines';
 	import { terminalIconName } from '$lib/utils/terminal';
 	import Browser from './Tabs/Browser.svelte';
 	import Desktop from './Tabs/Desktop.svelte';
@@ -128,7 +128,8 @@
 	const appLayout = getContext<AppLayoutContext | undefined>('appLayout');
 	const ensureMachineChat = getContext<((history: any) => Promise<string | null>) | undefined>('ensureMachineChat');
 	const selectedMachineId = getContext<Writable<string | null> | undefined>('selectedMachineId') ?? mainMachineId;
-	const chatMode = getContext<Readable<any> | undefined>('chatMode') ?? readable({ project: null, ready: false });
+	const chatMode = getContext<Readable<ChatMachineMode>>('chatMode') ??
+		readable<ChatMachineMode>({ project: null, terminalChat: false, machineId: null, ready: false });
 	let disposed = false;
 
 	export let chatHistory: any = { messages: {}, currentId: null };
@@ -146,6 +147,7 @@
 		| null = null;
 	export let onDraftPrompt: ((text: string) => void) | null = null;
 	export let onAddFile: ((file: File) => void) | undefined = undefined;
+	export let attachWorkspaceFile: ((file: import('$lib/apis/machines').FilesystemFile) => void) | undefined = undefined;
 	export let showMessage: Function = () => {};
 	export let modelId: string | null = null;
 	export let systemPrompt = '';
@@ -496,6 +498,7 @@
 						: tab
 				)
 			};
+			if ($chatMode.terminalChat && moved.length) tabs = nextTabs;
 		}
 		if (viewEntry.state.panels !== nextTabs || viewEntry.state.selectedMachineId !== machineId)
 			changeChatView(viewEntry, {
@@ -819,7 +822,8 @@
 	) => {
 		if (!machineId && !showFilesTab)
 			return askForMachine(() => openFiles($selectedMachineId, directory, newTab, sourceModelId));
-		if (machineId ? !isMachineReachable(machineId) : !showFilesTab) return;
+		if ($chatMode.terminalChat && machineId !== $chatMode.machineId) return;
+		if (!$chatMode.terminalChat && (machineId ? !isMachineReachable(machineId) : !showFilesTab)) return;
 		const target = resolveMachineTarget(machineId, $machines ?? [], localStorage.token, {
 			chatId: panelChatId,
 			modelId: sourceModelId ?? null
@@ -1483,7 +1487,7 @@
 		return id ? (chatViews[id]?.getOverview() ?? null) : null;
 	};
 
-	const chatContext = (terminal: any) => terminal?.contexts?.project ?? {};
+	const chatContext = (terminal: any) => ($chatMode.terminalChat ? terminal?.contexts?.chat : terminal?.contexts?.project) ?? {};
 	const chatContextAvailable = (terminal: any) => chatContext(terminal) !== false;
 	const chatContextNeedsSavedChat = (terminal: any) =>
 		terminal?.scope === 'chat' ||
@@ -1495,14 +1499,14 @@
 		selectedSystemMachine && chatContextAvailable(selectedSystemMachine) &&
 		!(chatContextNeedsSavedChat(selectedSystemMachine) && !isSavedChatId(chatId));
 	$: supportsMachineFiles = !!(
-		$chatMode.ready && !!$chatMode.project &&
+		$chatMode.ready && (!!$chatMode.project || ($chatMode.terminalChat && isSavedChatId(chatId))) &&
 		$config?.features?.enable_tool_servers &&
 		$selectedMachineId &&
 		selectedSystemMachineAvailable
 	);
 	$: showFilesTab =
-		supportsMachineFiles ||
-		(!$chatMode.project && codeInterpreterEnabled && $config?.code?.interpreter_engine !== 'jupyter');
+		supportsMachineFiles || ($chatMode.ready && $chatMode.terminalChat) ||
+		(!$chatMode.project && !$chatMode.terminalChat && codeInterpreterEnabled && $config?.code?.interpreter_engine !== 'jupyter');
 	$: showCommentsTab = !!(
 		$config?.features?.enable_comments &&
 		$user &&
@@ -1683,7 +1687,7 @@
 
 	const isMachineReachable = (terminalId: string) => {
 		if (!$config?.features?.enable_tool_servers || !$chatMode.ready ||
-			terminalId !== $chatMode.project?.terminal_id) return false;
+			terminalId !== $chatMode.machineId || ($chatMode.terminalChat && !isSavedChatId(chatId))) return false;
 		const system = ($machines ?? []).find(
 			(terminal) => !!terminalId && terminal.id === terminalId
 		);
@@ -1731,10 +1735,13 @@
 		supportsDesktop = false;
 		supportsBrowser = false;
 		if (!selectedConnection) return;
+		const connection = $chatMode.terminalChat
+			? { ...selectedConnection, context: { ...selectedConnection.context, chatId: null } }
+			: selectedConnection;
 		try {
 			const result = await machineRequest<{
 				features?: { terminal?: boolean; desktop?: boolean; browser?: boolean };
-			}>(selectedConnection, '/api/config');
+			}>(connection, '/api/config');
 			if (version === featureCheckRequestId) {
 				supportsMachine = result.features?.terminal !== false;
 				supportsDesktop = result.features?.desktop === true;
@@ -1806,14 +1813,16 @@
 		showFileNav.set(null);
 		if (request.chatId === chatId) openFiles(request.machineId, request.directory, true);
 	}
-	$: if (viewReady && $showFileNavPath && supportsMachineFiles && $selectedMachineId) {
+	$: if (viewReady && $showFileNavPath && (supportsMachineFiles || ($chatMode.terminalChat && $chatMode.ready))) {
 		const request = $showFileNavPath;
 		showFileNavPath.set(null);
-		openFile(
-			typeof request === 'string' ? request : request.path,
-			$selectedMachineId,
-			typeof request === 'string' ? null : request.page
-		);
+		if (typeof request === 'string' || !request.chatId || request.chatId === chatId) {
+			const machineId = (typeof request === 'string' ? null : request.machineId) ?? $selectedMachineId;
+			if (machineId && isMachineReachable(machineId)) {
+				openFile(typeof request === 'string' ? request : request.path, machineId,
+					typeof request === 'string' ? null : request.page);
+			} else if ($chatMode.terminalChat) toast.error(CHAT_TERMINAL_UNAVAILABLE);
+		}
 	}
 
 	beforeNavigate(({ from, to, cancel, willUnload }) => {
@@ -2377,13 +2386,14 @@
 						}}
 					/>
 				{:else if (tab.kind === 'files' || tab.kind === 'file') && tab.machineId}
-					{@const fileTarget = isMounted ? resolveTabConnection(tab) : null}
+					{@const fileTarget = isMounted && $chatMode.ready && (!$chatMode.terminalChat || !!$chatMode.machineId) ? resolveTabConnection(tab) : null}
 					<div class="flex h-full min-h-0 flex-col">
 						<div class="min-h-0 flex-1">
 							{#key tab.kind === 'file' ? fileTarget?.context.modelId : null}
 								{#await import('./FileNav.svelte') then { default: FileNav }}
 									<FileNav
 										target={fileTarget}
+									chatWorkspace={$chatMode.terminalChat}
 										modelId={fileTarget?.context.modelId ?? null}
 										onFileSaved={(content) => {
 											const draft = chatView.drafts.get(tab.id);
@@ -2434,6 +2444,7 @@
 											openFiles(tab.machineId, path, false, fileTarget?.context.modelId)}
 										{onAskFile}
 										{onAddFile}
+										onAttachFile={attachWorkspaceFile}
 										overlay={isDragging}
 										chatId={chatView.chatId}
 										bind:machineContext={fileContexts[tab.id]}
@@ -2463,6 +2474,10 @@
 							/>
 						{/if}
 					</div>
+					{:else if tab.kind === 'files' && $chatMode.terminalChat}
+						<div role="status" class="flex h-full items-center justify-center p-3 text-center text-xs text-base-500">
+							{CHAT_TERMINAL_UNAVAILABLE}
+						</div>
 				{:else if tab.kind === 'files' && codeInterpreterEnabled}
 					<PyodideFileNav overlay={isDragging} {onAddFile} />
 				{/if}

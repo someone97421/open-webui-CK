@@ -16,7 +16,8 @@
 	let loading = false;
 	let error = '';
 	let pending = '';
-	const groups = [{ mode: 'assistant', label: '助手' }, { mode: 'project', label: '项目' }];
+	const groups = [{ mode: 'chat', label: '对话' }, { mode: 'project', label: '项目' }];
+	const bindingMode = (item: SkillBinding) => item.mode === 'project' ? 'project' : 'chat';
 	const load = async () => {
 		loading = true;
 		error = '';
@@ -27,8 +28,8 @@
 	const reason = (item: SkillBinding) => {
 		if (disabled) return '历史版本不可更改挂载';
 		if (!item.write_access) return '无分组写入权限';
-		if (!item.bound && modes[item.mode] === false) return '此 Skill 未启用该模式';
-		if (!item.bound && savedModes[item.mode] === false) return '请先保存模式设置';
+		if (!item.bound && modes[bindingMode(item)] === false) return '此 Skill 未启用该模式';
+		if (!item.bound && savedModes[bindingMode(item)] === false) return '请先保存模式设置';
 		if (!item.bound && skill?.is_active === false) return '此 Skill 已停用';
 		if (!item.bound && skill?.source === 'terminal' &&
 			(skill.scope !== 'project' || skill.scope_id !== item.project_id || skill.terminal_id !== item.terminal_id)) return '只能挂载到所属项目';
@@ -48,7 +49,7 @@
 </script>
 
 <details class="shrink-0 rounded-xl border border-gray-100 px-3 py-2 text-xs dark:border-gray-800">
-	<summary class="cursor-pointer text-gray-600 dark:text-gray-300">助手与项目挂载</summary>
+	<summary class="cursor-pointer text-gray-600 dark:text-gray-300">对话与项目挂载</summary>
 	<div class="mt-2 max-h-48 overflow-y-auto">
 		{#if loading}<Spinner className="size-3" />
 		{:else if error}
@@ -57,8 +58,8 @@
 			{#each groups as group}
 				<div class="mb-2">
 					<div class="mb-1 text-gray-500">{group.label}</div>
-					{#each items.filter((item) => item.mode === group.mode && (item.write_access || item.bound)) as item (item.id)}
-						<div class="flex items-center justify-between gap-2 py-1" class:opacity-50={modes[item.mode] === false}>
+					{#each items.filter((item) => bindingMode(item) === group.mode && (item.write_access || item.bound)) as item (item.id)}
+						<div class="flex items-center justify-between gap-2 py-1" class:opacity-50={modes[group.mode] === false}>
 							<Tooltip content={item.inherited ? `继承来源：${item.source_id ?? ''}；更改后保存此分组的独立关联` : item.name}>
 								<span class="truncate">{item.name}{item.inherited ? ' · 继承' : ''}</span>
 							</Tooltip>

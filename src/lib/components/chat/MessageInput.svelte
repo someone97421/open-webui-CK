@@ -133,14 +133,14 @@
 	import TaskList from './Messages/ResponseMessage/TaskList.svelte';
 	import StatusDetails from './StatusDetails.svelte';
 	import { getChatContext } from '$lib/components/chat/context';
-	import { machineIdOf } from '$lib/utils/machines';
+	import { CHAT_TERMINAL_UNAVAILABLE, machineIdOf, type ChatMachineMode } from '$lib/utils/machines';
 
 	const { models, temporary, getCurrentDirectory } = getChatContext();
 
 	const i18n: any = getContext('i18n');
 	const uploadChatMachineFile = getContext<(item: any, history: any) => Promise<void>>('uploadChatMachineFile');
 	const ensureChat = getContext<((history: any) => Promise<string | null>) | undefined>('ensureChat');
-	const chatMode = getContext<Readable<any> | undefined>('chatMode') ?? readable(null);
+	const chatMode = getContext<Readable<ChatMachineMode | null>>('chatMode') ?? readable(null);
 	let uploadDisposed = false;
 	const machineUploadControllers = new Set<AbortController>();
 	onDestroy(() => {
@@ -912,7 +912,7 @@
 
 	let fileUploadEnabled: boolean = true;
 	$: fileUploadEnabled =
-		(getFilesystemUploadMachine($selectedMachineId, $machines) ||
+		($chatMode?.terminalChat || getFilesystemUploadMachine($selectedMachineId, $machines) ||
 			fileUploadCapableModels.length === selectedModelIds.length) &&
 		($_user?.role === 'admin' || $_user?.permissions?.chat?.file_upload);
 
@@ -1002,8 +1002,7 @@
 
 	let showCodeInterpreterButton = false;
 	$: showCodeInterpreterButton =
-		!$chatMode?.project &&
-		($chatMode ? !$chatMode.project : !$selectedMachineId) &&
+		!$chatMode?.project && !$chatMode?.terminalChat && ($chatMode || !$selectedMachineId) &&
 		selectedModelIds.length === codeInterpreterCapableModels.length &&
 		$config?.features?.enable_code_interpreter &&
 		($_user.role === 'admin' || $_user?.permissions?.features?.code_interpreter);
@@ -1023,7 +1022,7 @@
 	}
 
 	// Disable code interpreter when terminal is active (mutually exclusive)
-	$: if (($chatMode?.project || (!$chatMode && $selectedMachineId)) && codeInterpreterEnabled) {
+	$: if (($chatMode?.project || $chatMode?.terminalChat || (!$chatMode && $selectedMachineId)) && codeInterpreterEnabled) {
 		codeInterpreterEnabled = false;
 	}
 
@@ -1089,16 +1088,16 @@
 		selectedId = $selectedMachineId,
 		servers: any[] | null = $machines
 	) => {
-		if ($chatMode && (!$chatMode.ready || selectedId !== $chatMode.project?.terminal_id)) return null;
+		if ($chatMode && (!$chatMode.ready || selectedId !== $chatMode.machineId)) return null;
 		if (!selectedId) return null;
 		return (
 			(servers ?? []).find(
-				(t: any) => t.id && t.id === selectedId && t.config?.chat_uploads === 'filesystem'
+				(t: any) => t.id === selectedId && ($chatMode?.terminalChat || t.config?.chat_uploads === 'filesystem')
 			) ?? null
 		);
 	};
 
-	export const uploadMachineFile = async (fileItem, sessionId: string | null) => {
+	export const uploadMachineFile = async (fileItem, sessionId: string | null, beforeWrite?: () => Promise<boolean>) => {
 		const uploadHistory = history;
 		const uploadUserId = $_user?.id;
 		const selector = $selectedMachineId;
@@ -1118,7 +1117,7 @@
 						modelId: selectedModels[0] ?? null
 					})
 				: null;
-			if (!machine) throw new Error('The attached file’s machine is unavailable.');
+			if (!machine) throw new Error(CHAT_TERMINAL_UNAVAILABLE);
 			if (fileItem.session_id && fileItem.session_id !== sessionId)
 				throw new Error('Attached files must belong to this chat.');
 			if ((server.contexts?.chat?.context_id === 'chat_id' || server.scope === 'chat') &&
@@ -1131,8 +1130,9 @@
 					? machineContext?.currentDirectory
 					: null) || (await getCwd(machine, controller.signal))?.cwd;
 			clearTimeout(timeout);
-			if (!cwd) throw new Error($i18n.t('Could not determine the upload folder.'));
+			if (!cwd) throw new Error($chatMode?.terminalChat ? CHAT_TERMINAL_UNAVAILABLE : $i18n.t('Could not determine the upload folder.'));
 			if (!current()) return false;
+			if (beforeWrite && (!(await beforeWrite()) || !current())) return false;
 			const uploadedFile = await uploadNewFileToMachine(
 				machine,
 				cwd,
@@ -1147,6 +1147,7 @@
 			fileItem.name = uploadedFile.path.split('/').pop() || fileItem.name;
 			fileItem.id = uploadedFile.path;
 			fileItem.path = uploadedFile.path;
+			fileItem.content_type = fileItem.file.type;
 			fileItem.url = uploadedFile.path;
 			fileItem.size = uploadedFile.size ?? fileItem.size;
 			fileItem.file = uploadedFile;
@@ -1206,7 +1207,7 @@
 			return null;
 		}
 
-		const filesystemUploadMachine = !fromWorkspace && getFilesystemUploadMachine();
+		const filesystemUploadMachine = $chatMode?.terminalChat || (!fromWorkspace && getFilesystemUploadMachine());
 
 		if (!filesystemUploadMachine && fileUploadCapableModels.length !== selectedModelIds.length) {
 			toast.error($i18n.t('Model(s) do not support file upload'));
@@ -1383,6 +1384,10 @@
 						maxSize: $config?.file?.max_size
 					})
 				);
+				return;
+			}
+			if ($chatMode?.terminalChat) {
+				if (currentInput()) void uploadFileHandler(file, false, {}, fromWorkspace);
 				return;
 			}
 
@@ -2594,12 +2599,8 @@
 										{chatId}
 										bind:files
 										selectedModels={selectedModelIds}
-										fileUploadCapableModels={getFilesystemUploadMachine(
-											$selectedMachineId,
-											$machines
-										)
-											? selectedModelIds
-											: fileUploadCapableModels}
+										fileUploadCapableModels={$chatMode?.terminalChat || getFilesystemUploadMachine($selectedMachineId, $machines)
+											? selectedModelIds : fileUploadCapableModels}
 										{visionCapableModels}
 										{toolApprovalMode}
 										{onToolApprovalModeChange}

@@ -131,6 +131,7 @@
 	} from '$lib/apis/chats';
 	import {
 		resolveMachineTarget,
+		type MachineServer,
 		setCwd,
 		type FilesystemFile
 	} from '$lib/apis/machines';
@@ -189,11 +190,13 @@
 	import EllipsisHorizontal from '../icons/EllipsisHorizontal.svelte';
 	import InputVariablesModal from './MessageInput/InputVariablesModal.svelte';
 	import {
+		CHAT_TERMINAL_UNAVAILABLE,
 		isMachine,
 		isMachineRef,
 		machineEventName,
 		machineIdOf,
-		metaMachineIdOf
+		metaMachineIdOf,
+		type ChatMachineMode
 	} from '$lib/utils/machines';
 
 	export let chatIdProp = '';
@@ -547,7 +550,7 @@
 	$: if (attachmentFolderSignature !== attachmentFolderKey) {
 		folderAttachmentsRequest = loadFolderAttachments(activeFolder, attachmentFolderSignature);
 	}
-	$: attachmentMode = folderAttachments?.mode ?? (project ? 'project' : activeFolder ? 'assistant' : 'chat');
+	$: attachmentMode = folderAttachments?.mode ?? (project ? 'project' : 'chat');
 	$: attachmentModels = selectedModelIds.map((id) => $models?.find((model) => model.id === id)).filter(Boolean);
 	$: attachmentCaps = runtimeAttachmentCapabilities(attachmentModels, $config, $user, attachmentMode,
 		{ web_search: webSearchActive, image_generation: imageGenerationEnabled, code_interpreter: codeInterpreterEnabled },
@@ -572,15 +575,15 @@
 		}
 	};
 	onDestroy(() => { attachmentRequest += 1; skillCatalogRequest += 1; });
-	$: if (JSON.stringify([attachmentMode, folderAttachments?.project_id, modeMachineId, attachmentCaps.terminal, attachmentFolderSignature]) !== skillCatalogKey) {
-		void refreshSkillCatalog(JSON.stringify([attachmentMode, folderAttachments?.project_id, modeMachineId, attachmentCaps.terminal, attachmentFolderSignature]),
-			{ mode: attachmentMode, projectId: folderAttachments?.project_id, terminalId: modeMachineId, capabilities: attachmentCaps });
+	$: if (JSON.stringify([attachmentMode, folderAttachments?.project_id, project?.terminal_id, attachmentCaps.terminal, attachmentFolderSignature]) !== skillCatalogKey) {
+		void refreshSkillCatalog(JSON.stringify([attachmentMode, folderAttachments?.project_id, project?.terminal_id, attachmentCaps.terminal, attachmentFolderSignature]),
+			{ mode: attachmentMode, projectId: folderAttachments?.project_id, terminalId: project?.terminal_id, capabilities: attachmentCaps });
 	}
 	$: modelSkillDefaults = attachmentModels.flatMap((model) => model.info?.meta?.skillIds ?? []);
 	$: modelToolDefaults = attachmentModels.flatMap((model) => model.info?.meta?.toolIds ?? ($settings as any)?.tools ?? []);
 	$: attachmentPolicy.set({
 		mode: attachmentMode, capabilities: attachmentCaps, machineAvailable: attachmentMachineAvailable,
-		projectId: folderAttachments?.project_id, terminalId: modeMachineId,
+		projectId: folderAttachments?.project_id, terminalId: project?.terminal_id,
 		skillSources: Object.fromEntries([...modelSkillDefaults.map((id) => [canonicalSkillId(id, scopedSkills($skills ?? [], $machineSkills ?? [])), '模型默认']), ...(folderAttachments?.skill_ids ?? []).map((id) => [canonicalSkillId(id, scopedSkills($skills ?? [], $machineSkills ?? [])), `分组默认：${folderAttachments?.skill_source_id ?? ''}`])]),
 		toolSources: Object.fromEntries([...modelToolDefaults.map((id) => [id, '模型默认']), ...(folderAttachments?.tool_ids ?? []).map((id) => [id, `分组默认：${folderAttachments?.tool_source_id ?? ''}`])])
 	});
@@ -642,14 +645,14 @@
 		if (typeof value.videoGenerationEnabled === 'boolean') videoGenerationEnabled = value.videoGenerationEnabled;
 		if (typeof value.selectedImageModelId === 'string') selectedImageModelId = value.selectedImageModelId;
 		if (typeof value.selectedVideoModelId === 'string') selectedVideoModelId = value.selectedVideoModelId;
-		if (typeof value.codeInterpreterEnabled === 'boolean') codeInterpreterEnabled = !project && value.codeInterpreterEnabled;
+		if (typeof value.codeInterpreterEnabled === 'boolean') codeInterpreterEnabled = !project && !terminalChat && value.codeInterpreterEnabled;
 	};
 	let chatFolder: any = null;
 	let chatFolderChatId = '';
 	let folderModeError = false;
 	const readProject = (folder: any) =>
 		getFolderProject(folder) ?? getFolderProject({ project: folder?.project });
-	const chatMode = writable({ project: null as ReturnType<typeof getFolderProject>, ready: false });
+	const chatMode = writable<ChatMachineMode>({ project: null, terminalChat: false, machineId: null, ready: false });
 	setContext('chatMode', chatMode);
 	$: activeFolder = $chatId
 		? chatFolderChatId === $chatId ? (($folders ?? []).find((folder) => folder.id === chatFolder?.id) ?? chatFolder) : null
@@ -657,8 +660,20 @@
 	$: project = folderAttachments?.mode === 'project'
 		? { version: 1 as const, archived: readProject(activeFolder)?.archived ?? false, terminal_id: folderAttachments.terminal_id!, id: folderAttachments.project_id }
 		: readProject(activeFolder);
-	$: modeMachineId = project?.terminal_id ?? null;
-	$: chatMode.set({ project, ready: !loading && !folderModeError && !attachmentsLoading && attachmentsInitialized });
+	$: terminalChat = !project && !embedded && !tabbed && !$temporaryChat && !isTemporaryChatId($chatId) &&
+		($user?.role === 'admin' || $user?.role === 'user') &&
+		($chatId
+			? chat?.id === $chatId && chat.user_id === $user?.id && !chat.meta?.internal && chat.meta?.workspace_engine === 'terminal'
+			: $config?.features?.chat_workspace_engine === 'terminal');
+	$: accessibleChatMachines = $config?.features?.enable_tool_servers
+		? (($machines as MachineServer[] | null) ?? []).filter((machine) =>
+			!machine.template_id && machine.scope !== 'model' && machine.contexts?.chat !== false)
+		: [];
+	$: terminalChatMachineId = terminalChat ? ($chatId ? chat?.meta?.workspace_terminal_id : accessibleChatMachines[0]?.id) : null;
+	$: modeMachineId = project?.terminal_id ?? (accessibleChatMachines.some((machine) => machine.id === terminalChatMachineId)
+		? terminalChatMachineId : null);
+	$: chatMode.set({ project, terminalChat, machineId: modeMachineId,
+		ready: !loading && !folderModeError && !attachmentsLoading && attachmentsInitialized });
 	$: if (!loading && !folderModeError && !attachmentsLoading && project && $models?.length) {
 		const incompatibleIds = new Set(
 			$models.filter((model) => !isProjectModelCompatible(model)).map((model) => model.id)
@@ -675,16 +690,17 @@
 		if (codeInterpreterEnabled) codeInterpreterEnabled = false;
 		if ($temporaryChat) temporaryChat.set(false);
 	}
+	$: if (terminalChat && codeInterpreterEnabled) codeInterpreterEnabled = false;
 	let interpreterModeKey = '';
 	$: if ($models !== null) {
 		const allowed = !!$config?.features?.enable_code_interpreter &&
 			($user?.role === 'admin' || !!$user?.permissions?.features?.code_interpreter) &&
 			selectedModelIds.length > 0 && selectedModelIds.every((id) =>
 				$models.find((model) => model.id === id)?.info?.meta?.capabilities?.code_interpreter ?? true);
-		const key = `${$chatId}:${modeMachineId}:${selectedModelIds.join(',')}:${allowed}`;
+		const key = `${$chatId}:${terminalChat}:${modeMachineId}:${selectedModelIds.join(',')}:${allowed}`;
 		if (interpreterModeKey !== key) {
 			interpreterModeKey = key;
-			codeInterpreterEnabled = !project && allowed;
+			codeInterpreterEnabled = !project && !terminalChat && allowed;
 		}
 	}
 	let webSearchActive = false;
@@ -755,7 +771,7 @@
 	let chat: any = null;
 	// A folder on a machine fixes it for its chats. One per chat or model is only suggested.
 	let machineFixed = false;
-	$: canUseMachine = !machineFixed || !!($machines ?? []).find((machine) => machine.id === $selectedMachineId);
+	$: canUseMachine = terminalChat || !machineFixed || !!($machines ?? []).find((machine) => machine.id === $selectedMachineId);
 	const checkFolderMachine = async (id: string | null) => {
 		machineFixed = false;
 		const folder = id ? await loadFolderDetails(localStorage.token, id).catch(() => null) : null;
@@ -902,6 +918,22 @@
 		if (history !== currentHistory || !messageInput) return;
 		void messageInput.addWorkspaceFile(file);
 		messageInput.focus({ preventScroll: true });
+	};
+	const attachWorkspaceFile = async (file: FilesystemFile) => {
+		if (!terminalChat || file.session_id !== $chatId || machineIdOf(file) !== modeMachineId) return;
+		if ($user?.role !== 'admin' && !($user?.permissions?.chat?.file_upload ?? true)) {
+			toast.error($i18n.t('You do not have permission to upload files.'));
+			return;
+		}
+		if (files.some((item) => item.type === 'filesystem' && item.path === file.path)) return;
+		if ($config?.file?.max_count != null && files.length + chatFiles.length >= $config.file.max_count) {
+			toast.error($i18n.t('You can only chat with a maximum of {{maxCount}} file(s) at a time.', { maxCount: $config.file.max_count }));
+			return;
+		}
+		files = [...files, file];
+		if (fullWidthTabs) tabs?.focusMainChat();
+		await tick();
+		if (file.session_id === $chatId) messageInput?.focus({ preventScroll: true });
 	};
 
 	const mergePromptChips = (drafts: { prompt: string; chips?: InlineChipRange[] }[]) => {
@@ -1571,7 +1603,7 @@
 				webSearchEnabled: !!defaultFeature('web_search'),
 				imageGenerationEnabled: !!defaultFeature('image_generation'),
 				videoGenerationEnabled: !!defaultFeature('video_generation'),
-				codeInterpreterEnabled: !project && !!defaultFeature('code_interpreter'),
+				codeInterpreterEnabled: !project && !terminalChat && !!defaultFeature('code_interpreter'),
 				selectedImageModelId: currentModels.every(
 					(model) =>
 						(model.info?.meta?.imageModelId ?? '') ===
@@ -1637,7 +1669,7 @@
 			defaults.webSearchEnabled &&= !!featureAvailable('web_search');
 			defaults.imageGenerationEnabled &&= !!featureAvailable('image_generation');
 			defaults.videoGenerationEnabled &&= !!featureAvailable('video_generation');
-			defaults.codeInterpreterEnabled &&= !project && !!featureAvailable('code_interpreter');
+			defaults.codeInterpreterEnabled &&= !project && !terminalChat && !!featureAvailable('code_interpreter');
 			if (!currentModels.some((model) => model.info?.meta?.capabilities?.terminal ?? true)) {
 				defaults.machineId = null;
 			}
@@ -1909,14 +1941,18 @@
 		const terminal = folder.data.project.terminal_id;
 		const update = (file) => {
 			if (file.type !== 'filesystem' || file.session_id !== id) return;
-			const item = folder.file_handoff.find((entry) => entry.machine_id === machineIdOf(file) && entry.source === (file.path || file.id));
+			const source = file.path || file.id;
+			const entries = folder.file_handoff.filter((entry) => entry.machine_id === machineIdOf(file));
+			const item = entries.find((entry) => entry.source === source)
+				?? entries.find((entry) => entry.path && source?.startsWith(entry.source + '/'));
 			if (!item) return;
 			if (item.error) {
 				file.handoff_error = item.error;
 				return;
 			}
-			Object.assign(file, { machine_id: terminal, id: item.path, url: item.path, path: item.path,
-				file: { ...file.file, path: item.path } });
+			const path = item.path + source.slice(item.source.length);
+			Object.assign(file, { machine_id: terminal, id: path, url: path, path,
+				file: { ...file.file, path } });
 			if ('terminal_id' in file) file.terminal_id = terminal;
 		};
 		for (const message of Object.values(history.messages) as any[]) message.files?.forEach(update);
@@ -1931,6 +1967,7 @@
 		chatFolder = folder;
 		chatFolderChatId = chat_id;
 		chat = { user_id: $user.id, ...chat, id: chat_id, folder_id: folder.id };
+		if (folder.file_handoff?.length) void refreshChat();
 	};
 
 	const chatEventHandler = async (event, cb) => {
@@ -2510,6 +2547,10 @@
 		if (!fileData?.id || !fileData?.name || !fileData?.url || !fileData?.headers?.Authorization) {
 			throw new Error('Invalid file data provided');
 		}
+		const uploadHistory = history;
+		const uploadChatId = $chatId;
+		const uploadOwner = $user?.id;
+		const terminalUpload = terminalChat;
 
 		const tempItemId = uuidv4();
 		const fileItem = {
@@ -2577,6 +2618,12 @@
 
 			if (file.size === 0) {
 				throw new Error('Created file is empty');
+			}
+			if (terminalUpload) {
+				files = files.filter((item) => item !== fileItem);
+				if (history === uploadHistory && (!$chatId || !uploadChatId || $chatId === uploadChatId) &&
+					$user?.id === uploadOwner && terminalChat) await addWorkspaceFile(file);
+				return;
 			}
 
 			// Upload file to server
@@ -3985,7 +4032,7 @@
 
 	const maybePromoteQuickChat = async (parentId: string | null, modelIds: string[], content: string, draft: any[]) => {
 		const threshold = $config?.features?.auto_project_message_threshold ?? 0;
-		if (!threshold || !$config?.features?.enable_tool_servers || !$config?.features?.enable_folders ||
+		if (terminalChat || !threshold || !$config?.features?.enable_tool_servers || !$config?.features?.enable_folders ||
 			($user?.role !== 'admin' && $user?.permissions?.features?.folders === false) ||
 			$temporaryChat || isShared || activeFolder || draftFolderId || chat?.folder_id ||
 			chat?.meta?.internal || chat?.archived || chat?.chat?.workspace_has_files) return;
@@ -4435,7 +4482,7 @@
 					delete params.note_id;
 					chatFiles = mergeFiles(chatFiles, createdChat?.chat?.files ?? []);
 					await onSelectEmbeddedChat?.(id);
-				} else if ($temporaryChat || needsTerminal || ensurePersistent || tabbed) {
+				} else if ($temporaryChat || terminalChat || needsTerminal || ensurePersistent || tabbed) {
 					id = await initChatHandler(_history, needsTerminal);
 					if (!id) return null;
 				}
@@ -4459,13 +4506,14 @@
 			if (chatIdRequest === request) chatIdRequest = null;
 		}
 	};
-	setContext('ensureMachineChat', (_history = history) => getChatId(_history, !!project, true));
+	setContext('ensureMachineChat', (_history = history) => terminalChat && !isSavedChatId($chatId)
+		? Promise.resolve(null) : getChatId(_history, !!project, true));
 	const machineUploads = new Map<any, Promise<void>>();
 	setContext('uploadChatMachineFile', (fileItem: any, uploadHistory: typeof history) => {
 		const signal = chatLoadController.signal;
 		const owner = $user?.id;
-		const current = () => !signal.aborted && history === uploadHistory && $user?.id === owner &&
-			$selectedMachineId === machineIdOf(fileItem) && files.includes(fileItem);
+		const terminalUpload = terminalChat;
+		const current = () => !signal.aborted && history === uploadHistory && $user?.id === owner && files.includes(fileItem);
 		const upload = (async () => {
 			try {
 				const id = await getChatId(uploadHistory, !!project, true);
@@ -4476,8 +4524,13 @@
 				}
 				if (!current()) return;
 				if (!id || id !== $chatId || !messageInput) throw new Error('上传前无法准备当前会话。');
+				if (terminalUpload) {
+					if (!terminalChat || !modeMachineId) throw new Error(CHAT_TERMINAL_UNAVAILABLE);
+					fileItem.machine_id = modeMachineId;
+				} else if ($selectedMachineId !== machineIdOf(fileItem)) return;
 				fileItem.session_id = id;
-				if (await messageInput.uploadMachineFile(fileItem, id)) {
+				if (await messageInput.uploadMachineFile(fileItem, id,
+					terminalUpload ? () => preserveWorkspace(id, current) : undefined)) {
 					if (current()) await onUpdate({ file: fileItem });
 				}
 			} catch (error) {
@@ -4499,6 +4552,16 @@
 	});
 	setContext('ensureChat', (_history = history) => getChatId(_history, false, true));
 	let workspacePreparation = 0;
+	const preserveWorkspace = async (id: string, current: () => boolean) => {
+		if (!current() || chat?.id !== id || chat.user_id !== $user?.id) return false;
+		if (!chat.chat?.workspace_has_files) {
+			const saved = await updateChatById(localStorage.token, id, { workspace_has_files: true });
+			if (!saved) throw new Error($i18n.t('Failed to save chat'));
+			if (!current() || $chatId !== id) return false;
+			chat = { ...chat, chat: { ...chat.chat, workspace_has_files: true } };
+		}
+		return true;
+	};
 	setContext('ensureWorkspaceChat', async () => {
 		const _history = history;
 		const signal = chatLoadController.signal;
@@ -4506,17 +4569,11 @@
 		const token = localStorage.token;
 		workspacePreparation += 1;
 		try {
-			const id = await getChatId(_history, false, true);
-			if (!id || history !== _history || signal.aborted || $user?.id !== owner || localStorage.token !== token) return null;
-			if (!isSavedChatId(id)) return id;
-			if (chat?.user_id !== $user?.id) return null;
-			if (!chat?.chat?.workspace_has_files) {
-				const saved = await updateChatById(token, id, { workspace_has_files: true });
-				if (!saved) throw new Error($i18n.t('Failed to save chat'));
-				if (history !== _history || signal.aborted || $chatId !== id || $user?.id !== owner || localStorage.token !== token) return null;
-				chat = { ...chat, chat: { ...chat.chat, workspace_has_files: true } };
-			}
-			return id;
+			const id = terminalChat ? $chatId : await getChatId(_history, false, true);
+			const current = () => history === _history && !signal.aborted && $user?.id === owner && localStorage.token === token;
+			if (!id || !current()) return null;
+			if (!isSavedChatId(id)) return terminalChat ? null : id;
+			return await preserveWorkspace(id, current) ? id : null;
 		} finally {
 			workspacePreparation -= 1;
 		}
@@ -4561,7 +4618,7 @@
 			toast.error($i18n.t('Check the previous delivery with Alt + Enter before sending again.'));
 			return { status: 'rejected' };
 		}
-		if (files.some((file: any) => file.type === 'filesystem' &&
+		if (!terminalChat && files.some((file) => file.type === 'filesystem' &&
 			(!project || machineIdOf(file) !== project.terminal_id))) {
 			toast.error('文件所属工作区与当前会话不一致，请重新上传。');
 			return { status: 'rejected' };
@@ -4685,6 +4742,8 @@
 
 		const currentHistory = history;
 		const currentMachineId = $selectedMachineId;
+		const hadChatId = !!$chatId;
+		const current = () => history === currentHistory && (!hadChatId || $selectedMachineId === currentMachineId);
 		processing = 'uploading';
 		try {
 			// Set up the chat before the message is posted and the input cleared, so a refusal
@@ -4692,17 +4751,17 @@
 			const _chatId = await getChatId(currentHistory);
 			if (_chatId === null) return { status: 'rejected' };
 
-			if (history !== currentHistory || $selectedMachineId !== currentMachineId) return { status: 'rejected' };
+			if (!current()) return { status: 'rejected' };
 			while (files.some((file) => machineUploads.has(file))) {
 				await Promise.all(files.map((file) => machineUploads.get(file)));
 			}
-			if (history !== currentHistory || $selectedMachineId !== currentMachineId) return { status: 'rejected' };
+			if (!current()) return { status: 'rejected' };
 			if (
 				files.some((file) => file.status === 'pending' && file.file instanceof File) &&
 				!(await messageInput?.uploadPendingFiles(_chatId || (await initChatHandler(history))))
 			)
 				return { status: 'rejected' };
-			if (history !== currentHistory || $selectedMachineId !== currentMachineId) return { status: 'rejected' };
+			if (!current()) return { status: 'rejected' };
 		} catch (error) {
 			toast.error(`${error}`);
 			return { status: 'rejected' };
@@ -4717,6 +4776,12 @@
 		}
 		if (files.some((file) => file.status === 'uploading')) {
 			toast.error($i18n.t('Waiting for upload'));
+			return { status: 'rejected' };
+		}
+		if (files.some((file) => file.type === 'filesystem' &&
+			(!modeMachineId || machineIdOf(file) !== modeMachineId || (file.session_id && file.session_id !== $chatId)))) {
+			toast.error(terminalChat && !modeMachineId
+				? CHAT_TERMINAL_UNAVAILABLE : '文件所属工作区与当前会话不一致，请重新上传。');
 			return { status: 'rejected' };
 		}
 
@@ -4843,6 +4908,8 @@
 		if (parent?.files?.some((file: any) => file.type === 'filesystem')) {
 			const attached = parent.files.filter((file: any) => file.type === 'filesystem' && !file.handoff_error);
 			const machine = machineIdOf(attached.find((file: any) => machineIdOf(file)));
+			if (terminalChat && attached.length && (!modeMachineId || machine !== modeMachineId))
+				throw new Error(!modeMachineId ? CHAT_TERMINAL_UNAVAILABLE : '文件所属工作区与当前会话不一致。');
 			if (
 				attached.some(
 					(file: any) =>
@@ -5017,7 +5084,7 @@
 							: true
 						: false,
 				code_interpreter:
-					!project && $config?.features?.enable_code_interpreter &&
+					!project && !terminalChat && $config?.features?.enable_code_interpreter &&
 					($user?.role === 'admin' || $user?.permissions?.features?.code_interpreter)
 						? codeInterpreterEnabled
 						: false,
@@ -5069,7 +5136,7 @@
 		const filesystemAttachment = userMessage?.files?.find(
 			(file: any) => file.type === 'filesystem' && !file.handoff_error
 		);
-		const requestMachineId = machineIdOf(filesystemAttachment) ?? project?.terminal_id ?? null;
+		const requestMachineId = terminalChat ? modeMachineId : (machineIdOf(filesystemAttachment) ?? project?.terminal_id ?? null);
 		const requestMachineCwd =
 			machineContext && machineContext.machineId === requestMachineId
 				? machineContext.currentDirectory
@@ -6796,6 +6863,7 @@
 					systemPrompt={params?.system || $settings.system || ''}
 					onAskFile={askFile}
 					onAddFile={addWorkspaceFile}
+					{attachWorkspaceFile}
 					onDraftPrompt={draftPrompt}
 					{showMessage}
 					{codeInterpreterEnabled}

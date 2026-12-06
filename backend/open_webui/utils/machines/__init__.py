@@ -559,7 +559,7 @@ async def filter_user_terminal_tools(request, user, tools: dict, metadata: dict,
     available = False
     if selected and not metadata.get('automation_id') and not metadata.get('internal'):
         available = any(tool.get('user_shell_tools') == 'always' for tool in selected.values())
-        if not available and metadata.get('chat_id'):
+        if not available and metadata.get('chat_id') and not metadata.get('idle_chat_workspace'):
             try:
                 # This endpoint checks ownership, a live process, and a connected shell.
                 # Its output is discarded; the model must explicitly read the terminal.

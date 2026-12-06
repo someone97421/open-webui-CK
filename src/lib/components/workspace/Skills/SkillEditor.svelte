@@ -34,7 +34,7 @@
 	import SkillBindings from './SkillBindings.svelte';
 	const normalizeMeta = (value: Record<string, any> = {}) => ({
 		...value,
-		modes: { chat: true, assistant: true, project: true, ...value.modes },
+		modes: { chat: true, project: true, ...value.modes },
 		requires: Array.isArray(value.requires) ? value.requires : []
 	});
 	import VersionDiff from '../common/VersionDiff.svelte';

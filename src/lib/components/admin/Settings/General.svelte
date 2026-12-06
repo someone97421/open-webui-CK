@@ -59,6 +59,7 @@
 		ENABLE_MESSAGE_RATING: $i18n.t('settings.admin.general.messageRating.label'),
 		ENABLE_FOLDERS: $i18n.t('settings.admin.general.folders.label'),
 		FOLDER_MAX_FILE_COUNT: $i18n.t('settings.admin.general.folderMaxFileCount.label'),
+		CHAT_WORKSPACE_ENGINE: $i18n.t('settings.admin.general.chatWorkspaceEngine.label'),
 		AUTO_PROJECT_MESSAGE_THRESHOLD: $i18n.t('settings.admin.general.autoProjectThreshold.label'),
 		ENABLE_MEMORIES: $i18n.t('settings.admin.general.memories.label'),
 		ENABLE_MEMORY_SYSTEM_CONTEXT: $i18n.t('settings.admin.general.memorySystemContext.label'),
@@ -337,6 +338,13 @@
 				>
 					<Switch bind:state={adminConfig.ENABLE_MESSAGE_RATING} ariaLabelledbyId={labelId} />
 				</AdminSettingRow>
+				<AdminSettingRow label={settingLabels.CHAT_WORKSPACE_ENGINE} let:labelId>
+					<SettingsSelect id={`${labelId}-control`} bind:value={adminConfig.CHAT_WORKSPACE_ENGINE} aria-labelledby={labelId}
+						placeholder={$i18n.t('settings.admin.general.chatWorkspaceEngine.hint')}>
+						<option value="pyodide">Pyodide</option>
+						<option value="terminal">Terminal</option>
+					</SettingsSelect>
+				</AdminSettingRow>
 				<AdminSettingRow
 					label={$i18n.t('settings.admin.general.folders.label')}
 					description={$i18n.t('settings.admin.general.folders.description')}
@@ -345,7 +353,7 @@
 					<Switch bind:state={adminConfig.ENABLE_FOLDERS} ariaLabelledbyId={labelId} />
 				</AdminSettingRow>
 
-				{#if adminConfig.ENABLE_FOLDERS}
+				{#if adminConfig.ENABLE_FOLDERS && adminConfig.CHAT_WORKSPACE_ENGINE === 'pyodide'}
 					<AdminSettingField
 						label={settingLabels.AUTO_PROJECT_MESSAGE_THRESHOLD}
 						forId="auto-project-message-threshold"
@@ -358,6 +366,8 @@
 							bind:value={adminConfig.AUTO_PROJECT_MESSAGE_THRESHOLD}
 						/>
 					</AdminSettingField>
+				{/if}
+				{#if adminConfig.ENABLE_FOLDERS}
 					<AdminSettingField
 						label={$i18n.t('settings.admin.general.folderMaxFileCount.label')}
 						description={$i18n.t('settings.admin.general.folderMaxFileCount.description')}

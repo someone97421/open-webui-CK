@@ -140,6 +140,9 @@ async def delete_project(request, user, project, db):
     try:
         for chat_id in chat_ids:
             await stop_item_tasks(request.app.state.redis, chat_id)
+        from open_webui.utils.chat_workspace_transfer import cleanup_chat_workspaces
+
+        await cleanup_chat_workspaces(request, user, db, Chat.id.in_(chat_ids))
         await _delete_terminal_workspace(connection, user, project.id, project_owner_id)
         locked = await db.scalar(
             select(Folder).where(Folder.id == project.id, Folder.user_id == project_owner_id)

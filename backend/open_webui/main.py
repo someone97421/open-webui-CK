@@ -1448,6 +1448,9 @@ async def chat_completion(
                         overrides = parse_attachment_overrides(form_data['attachment_overrides'])
                         metadata['attachment_overrides'] = overrides
                         chat_defaults['attachment_overrides'] = overrides
+                    from open_webui.utils.projects import new_chat_workspace
+
+                    workspace_meta = await new_chat_workspace(request, user, folder_id, form_data.get('machine_id'))
                     await Chats.insert_new_chat(
                         chat_id,
                         user.id,
@@ -1475,6 +1478,7 @@ async def chat_completion(
                             variables=chat_variables,
                             folder_id=metadata.get('folder_id'),
                         ),
+                        internal_meta=workspace_meta,
                     )
                     await publish_event(
                         request,
@@ -2449,6 +2453,7 @@ async def get_app_config(request: Request):
         'folders.enable',
         'folders.max_file_count',
         'folders.auto_project_message_threshold',
+        'chat.workspace_engine',
         'channels.enable',
         'channels.encryption.enable',
         'apps.enable',
@@ -2553,6 +2558,7 @@ async def get_app_config(request: Request):
                     'enable_folders': config.get('folders.enable'),
                     'folder_max_file_count': config.get('folders.max_file_count'),
                     'auto_project_message_threshold': config.get('folders.auto_project_message_threshold'),
+                    'chat_workspace_engine': config.get('chat.workspace_engine'),
                     'enable_channels': config.get('channels.enable'),
                     'enable_encrypted_channels': config.get('channels.encryption.enable'),
                     'enable_apps': config.get('apps.enable'),

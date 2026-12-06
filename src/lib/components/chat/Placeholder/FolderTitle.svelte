@@ -19,7 +19,6 @@
 	import {
 		deleteFolderById,
 		updateFolderById,
-		createNewFolder,
 		markFolderChatsReadById
 	} from '$lib/apis/folders';
 	import { getChatsByFolderId } from '$lib/apis/chats';
@@ -27,6 +26,7 @@
 	import { refreshSidebar } from '$lib/stores/chatList';
 
 	import FolderModal from '$lib/components/layout/Sidebar/Folders/FolderModal.svelte';
+	import ProjectPromptEditor from '$lib/components/layout/Sidebar/Folders/ProjectPromptEditor.svelte';
 	import FolderShareModal from '$lib/components/layout/Sidebar/Folders/FolderShareModal.svelte';
 
 	import FolderMenu from '$lib/components/layout/Sidebar/Folders/FolderMenu.svelte';
@@ -44,13 +44,15 @@
 	export let onDelete: Function = (folderId) => {};
 
 	export let showFolderModal = false;
-	let showCreateSubFolderModal = false;
+	let promptFolderId: string | null = null;
 	let showShareModal = false;
 	let showDeleteConfirm = false;
 	let showArchiveConfirm = false;
 	let deleteFolderContents = true;
 	$: isProject = isProjectFolder(folder);
 	$: projectArchived = isArchivedProject(folder);
+	$: canEditPrompt = isProject && !readOnly && !projectArchived && ($user?.role === 'admin' || ($user?.permissions?.chat?.system_prompt ?? true));
+	$: if (promptFolderId !== folder?.id) promptFolderId = null;
 
 	const updateHandler = async ({ name, meta, data }) => {
 		const targetFolder = folder;
@@ -165,35 +167,16 @@
 
 		saveAs(blob, `folder-${folder.name}-export-${Date.now()}.json`);
 	};
-
-	const createSubFolderHandler = async ({ name, meta, data, parent_id }) => {
-		name = name?.trim();
-		if (!name) {
-			toast.error($i18n.t('Folder name cannot be empty.'));
-			return;
-		}
-
-		const res = await createNewFolder(localStorage.token, {
-			name,
-			data,
-			meta,
-			parent_id
-		}).catch((error) => {
-			toast.error(`${error}`);
-			return null;
-		});
-
-		if (res) {
-			toast.success($i18n.t('Folder created successfully'));
-			onUpdate();
-		}
-		return res;
-	};
 </script>
 
 {#snippet renderFolderActions()}
 	{#if folder && (!readOnly || (isProject && projectArchived && (folder.user_id === $user?.id || $user?.role === 'admin')))}
+		{@const folderId = folder.id}
 		<div class="flex shrink-0 items-center">
+			{#if canEditPrompt}
+				<button type="button" class="rounded px-1.5 py-0.5 text-xs text-base-500 hover:bg-base-100 dark:hover:bg-base-800"
+					title="编辑项目系统提示词" on:click|stopPropagation={() => (promptFolderId = folderId)}>系统提示词</button>
+			{/if}
 			<FolderMenu
 				{onNewChat}
 				{isProject}
@@ -211,9 +194,7 @@
 					exportHandler();
 				}}
 				onMarkAllRead={markAllReadHandler}
-				onCreateSubFolder={() => {
-					showCreateSubFolderModal = true;
-				}}
+				onEditPrompt={canEditPrompt ? () => (promptFolderId = folderId) : null}
 				onShare={!isProject && ($user?.role === 'admin' ||
 				(folder?.user_id === $user?.id && $user?.permissions?.sharing?.folders))
 					? () => (showShareModal = true)
@@ -242,12 +223,8 @@
 		<FolderShareModal bind:show={showShareModal} {folder} />
 	{/if}
 
-	{#if !isProject}
-		<FolderModal
-			bind:show={showCreateSubFolderModal}
-			parentId={folder.id}
-			onSubmit={createSubFolderHandler}
-		/>
+	{#if promptFolderId && canEditPrompt}
+		<ProjectPromptEditor folderId={promptFolderId} onClose={() => (promptFolderId = null)} />
 	{/if}
 
 	<DeleteConfirmDialog

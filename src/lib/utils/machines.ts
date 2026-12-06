@@ -2,6 +2,16 @@ import type { Writable } from 'svelte/store';
 import { toast } from 'svelte-sonner';
 import { updateChatById } from '$lib/apis/chats';
 import { isSavedChatId } from '$lib/utils/chatId';
+import type { ProjectData } from '$lib/utils/projects';
+
+export type ChatMachineMode = {
+	project: ProjectData | null;
+	terminalChat: boolean;
+	machineId: string | null;
+	ready: boolean;
+};
+
+export const CHAT_TERMINAL_UNAVAILABLE = '此会话的 Terminal 工作区不可用，请检查连接、访问权限和工作区隔离支持。';
 
 // Select a chat's machine at once, saving it to the chat in the background.
 export const selectMachine = (

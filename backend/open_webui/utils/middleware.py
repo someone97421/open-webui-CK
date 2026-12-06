@@ -2787,10 +2787,15 @@ async def process_chat_payload(request, form_data, user, metadata, model, *, bro
 
     features = form_data.pop('features', None) or {}
     harness_chat = bool(chat_id and not metadata.get('automation_id') and not metadata.get('internal') and not chat_id.startswith('channel:'))
+    terminal_chat = bool(harness_chat and not project and saved_chat and (saved_chat.meta or {}).get('workspace_engine') == 'terminal')
+    idle_workspace = bool(terminal_chat and not saved_chat.meta.get('workspace_active'))
+    metadata['idle_chat_workspace'] = idle_workspace
     selected_machine_id = machine_id_of(form_data)
     if project_settings:
         selected_machine_id = project_settings['terminal_id']
         features['code_interpreter'] = False
+    elif terminal_chat:
+        selected_machine_id = saved_chat.meta.get('workspace_terminal_id') if saved_chat.user_id == user.id else None
     elif harness_chat:
         selected_machine_id = None
     if not ENABLE_TOOL_SERVERS:
@@ -2813,7 +2818,7 @@ async def process_chat_payload(request, form_data, user, metadata, model, *, bro
             )
     if harness_chat:
         features['code_interpreter'] = bool(
-            not project and features.get('code_interpreter', True) and await Config.get('code_interpreter.enable')
+            not project and not terminal_chat and features.get('code_interpreter', True) and await Config.get('code_interpreter.enable')
             and (user.role == 'admin' or await has_permission(user.id, 'features.code_interpreter', await Config.get('user.permissions')))
         )
         metadata['code_interpreter_engine'] = 'pyodide'
@@ -3063,9 +3068,9 @@ async def process_chat_payload(request, form_data, user, metadata, model, *, bro
 
         listed = (
             await get_terminal_json(request, user, metadata, '/skills/packages', extra_params)
-            if terminal_id and skill_capabilities['terminal'] else None
+            if terminal_id and skill_capabilities['terminal'] and not idle_workspace else None
         )
-        if listed is None and terminal_id and skill_capabilities['terminal']:
+        if listed is None and terminal_id and skill_capabilities['terminal'] and not idle_workspace:
             listed = await get_terminal_json(request, user, metadata, '/skills', extra_params)
         listed_terminal_skills = listed.get('items', []) if isinstance(listed, dict) else listed if isinstance(listed, list) else []
         scoped_terminal_skills = []
@@ -3289,9 +3294,14 @@ async def process_chat_payload(request, form_data, user, metadata, model, *, bro
                     )
             except Exception as e:
                 log.exception(e)
-                raise HTTPException(status_code=503, detail=f'Machine unavailable: {e}') from e
+                if not terminal_chat:
+                    raise HTTPException(status_code=503, detail=f'Machine unavailable: {e}') from e
+                form_data['messages'] = add_or_update_system_message(
+                    '本轮无法连接该聊天绑定的 Terminal。可以正常文字交流；不要声称已访问文件或执行命令。',
+                    form_data['messages'], append=True,
+                )
 
-        if machine_id and machine_capability:
+        if machine_id and machine_capability and not idle_workspace:
             from open_webui.utils.machines import add_machine_agents_md, get_machine_agents_md
 
             agents_md = await get_machine_agents_md(request, user, metadata, extra_params)
@@ -3339,7 +3349,7 @@ async def process_chat_payload(request, form_data, user, metadata, model, *, bro
                 is_note_chat=is_note_chat,
             )
             if (
-                saved_chat and saved_chat.user_id == user.id and not saved_chat.folder_id
+                not terminal_chat and saved_chat and saved_chat.user_id == user.id and not saved_chat.folder_id
                 and not (saved_chat.meta or {}).get('internal')
                 and user_message_id and form_data.get('stream') and ENABLE_TOOL_SERVERS
                 and not getattr(request.state, 'subagent', False)

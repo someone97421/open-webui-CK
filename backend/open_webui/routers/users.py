@@ -18,7 +18,7 @@ from open_webui.internal.db import get_async_session
 from open_webui.models.auths import ApiKey, Auths
 from open_webui.models.config import Config
 from open_webui.models.chat_messages import ChatMessages
-from open_webui.models.chats import Chats
+from open_webui.models.chats import Chat, Chats
 from open_webui.models.groups import Groups
 from open_webui.models.oauth_sessions import OAuthSessions
 from open_webui.models.users import (
@@ -1116,6 +1116,9 @@ async def delete_user_by_id(
         for chat_id in await Chats.get_chat_ids_by_user_id(user_id, db=db):
             await stop_item_tasks(request.app.state.redis, chat_id)
 
+        from open_webui.utils.chat_workspace_transfer import cleanup_chat_workspaces
+
+        await cleanup_chat_workspaces(request, user, db, Chat.user_id == user_id)
         result = await Auths.delete_auth_by_id(user_id, db=db)
 
         if result:

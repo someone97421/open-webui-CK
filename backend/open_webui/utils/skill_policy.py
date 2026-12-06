@@ -93,7 +93,7 @@ async def folder_attachments(folder_id, user, db=None):
     }
     if not folder_id:
         return result
-    result['mode'] = 'assistant'
+    result['mode'] = 'chat'
     seen = set()
     while folder_id:
         if folder_id in seen:

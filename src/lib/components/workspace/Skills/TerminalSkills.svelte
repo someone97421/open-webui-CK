@@ -115,7 +115,7 @@
 					{#if item.description}<div class="mt-1 truncate text-xs text-gray-500">{item.description}</div>{/if}
 				</div>
 				<div class="flex flex-wrap items-center gap-2 text-xs">
-					{#each ['chat', 'assistant', 'project'] as mode}<span class="text-gray-500" class:opacity-30={item.meta?.modes?.[mode] === false}>{mode === 'chat' ? '对话' : mode === 'assistant' ? '助手' : '项目'}</span>{/each}
+					{#each ['chat', 'project'] as mode}<span class="text-gray-500" class:opacity-30={item.meta?.modes?.[mode] === false}>{mode === 'chat' ? '对话' : '项目'}</span>{/each}
 					<Tooltip content={reason(item, 'update')}><button type="button" class="rounded-lg px-2 py-1 disabled:opacity-40" disabled={!!reason(item, 'update')} on:click={() => goto(skillPackageEditUrl(item.id, itemContext(item)))}>编辑</button></Tooltip>
 					{#if canExport}
 						{#each ['skill', 'zip', 'json'] as format}<Tooltip content={reason(item, 'export')}><button type="button" class="rounded-lg px-1 py-1 uppercase disabled:opacity-40" disabled={!!reason(item, 'export')} on:click={() => exportItem(item, format as 'skill' | 'zip' | 'json')}>{format}</button></Tooltip>{/each}

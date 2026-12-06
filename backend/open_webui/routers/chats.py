@@ -3,7 +3,7 @@ from __future__ import annotations
 import logging
 import time
 from typing import Literal
-from uuid import uuid4
+from uuid import NAMESPACE_URL, uuid4, uuid5
 
 from fastapi import APIRouter, BackgroundTasks, Depends, HTTPException, Query, Request, Response, status
 from fastapi.responses import StreamingResponse
@@ -34,6 +34,7 @@ from open_webui.models.chats import (
     ChatForm,
     ChatHistoryStats,
     ChatImportForm,
+    ChatModel,
     ChatAccessResponse,
     ChatResponse,
     Chats,
@@ -66,7 +67,9 @@ from open_webui.utils.models import get_all_models
 from open_webui.utils.project_chat import (
     WorkspaceFileTransfer, finish_workspace_handoff, generate_project_details, prepare_workspace_handoff, unique_project_name,
 )
+from open_webui.utils.chat_workspace_transfer import cleanup_before_chat_delete, cleanup_chat_workspaces, import_chat_workspace
 from open_webui.utils.projects import (
+    new_chat_workspace,
     get_project_for_folder,
     project_config,
     require_project_access,
@@ -437,20 +440,52 @@ async def resolve_chat_move_projects(
     return target, entering_project
 
 
-async def prepare_chat_project_move(request: Request, user, chat, project, db: AsyncSession) -> dict:
+async def stage_terminal_chat(request, user, row, project_id, terminal_id, *, new_project, db):
+    body, files = dict(row.chat), []
+    meta = dict(row.meta or {})
+    if meta.get('workspace_active') or row.chat.get('workspace_has_files'):
+        body, files, snapshot = await import_chat_workspace(request, user, row, project_id, terminal_id, new_project=new_project, db=db)
+        if snapshot is not None:
+            meta['workspace_cleanup_terminal_id'] = meta['workspace_terminal_id']
+            meta['workspace_cleanup_snapshot'] = snapshot
+    for key in ('workspace_engine', 'workspace_terminal_id', 'workspace_active'):
+        meta.pop(key, None)
+    meta['workspace_handoff'] = {'project_id': project_id, 'files': [item.model_dump() for item in files]}
+    row.meta = meta
+    body.pop('workspace_has_files', None)
+    bind_project_chat(body, terminal_id)
+    return body, files
+
+
+async def finish_chat_workspace_cleanup(request, user, chat, db):
+    terminal_id = (chat.meta or {}).get('workspace_cleanup_terminal_id')
+    if terminal_id:
+        await cleanup_before_chat_delete(request, user, chat)
+        row = await db.get(Chat, chat.id, with_for_update=True, populate_existing=True)
+        row.meta = {k: v for k, v in (row.meta or {}).items() if k not in ('workspace_cleanup_terminal_id', 'workspace_cleanup_snapshot')}
+        await db.commit()
+
+
+async def move_chat_into_project(request: Request, user, chat, project, folder_id, db: AsyncSession) -> ChatModel:
     if project.user_id != user.id:
         raise HTTPException(status_code=403, detail='只能将会话移入自己的项目。')
     if await has_active_tasks(request.app.state.redis, chat.id):
         raise HTTPException(status_code=409, detail='会话正在生成，请完成或停止后再移动。')
     terminal_id = await require_writable_project_terminal(request, user, project, db)
-    row = await db.get(Chat, chat.id, with_for_update=True, populate_existing=True)
-    if not row or row.user_id != user.id or row.folder_id != chat.folder_id:
+    row = await db.scalar(update(Chat).where(Chat.id == chat.id, Chat.user_id == user.id, Chat.folder_id == chat.folder_id)
+                          .values(folder_id=Chat.folder_id).returning(Chat).execution_options(populate_existing=True))
+    if row is None:
         raise HTTPException(status_code=409, detail='会话已变更，请刷新后重试。')
-    if row.chat.get('workspace_has_files'):
-        raise HTTPException(status_code=409, detail='会话使用了独立工作区文件，请在目标项目新建会话。原文件会保留。')
-    body = dict(row.chat)
-    bind_project_chat(body, terminal_id)
-    return body
+    if (row.meta or {}).get('workspace_engine') == 'terminal':
+        body, _ = await stage_terminal_chat(request, user, row, project.id, terminal_id, new_project=False, db=db)
+    else:
+        if row.chat.get('workspace_has_files'):
+            raise HTTPException(status_code=409, detail='会话使用了独立工作区文件，请在目标项目新建会话。原文件会保留。')
+        body = dict(row.chat)
+        bind_project_chat(body, terminal_id)
+    row.chat, row.folder_id, row.archived, row.pinned = body, folder_id, False, False
+    await db.commit()
+    return ChatModel.model_validate(row)
 
 
 # Get Chat List
@@ -937,6 +972,7 @@ async def delete_all_user_chats(
 
     for chat_id in await Chats.get_chat_ids_by_user_id(user.id, db=db):
         await stop_item_tasks(request.app.state.redis, chat_id)
+    await cleanup_chat_workspaces(request, user, db, Chat.user_id == user.id)
 
     result = await Chats.delete_chats_by_user_id(user.id, db=db)
     if result:
@@ -1011,7 +1047,8 @@ async def create_new_chat(
 
     try:
         set_message_authors(form_data.chat, user)
-        chat = await Chats.insert_new_chat(str(uuid4()), user.id, form_data, db=db)
+        workspace_meta = {} if project else await new_chat_workspace(request, user, preferred=machine_id_of(form_data.chat))
+        chat = await Chats.insert_new_chat(str(uuid4()), user.id, form_data, db=db, internal_meta=workspace_meta)
         await publish_event(
             request,
             EVENTS.CHAT_CREATED,
@@ -1028,6 +1065,15 @@ async def create_new_chat(
 
 
 # Import Chats
+
+
+async def fresh_workspace_meta(request, user, body, meta, folder_id=None):
+    # 副本获得新聊天 ID；旧磁盘内容、交接回执和清理任务不随聊天文本复制。
+    body.pop('workspace_has_files', None)
+    copied = {key: value for key, value in (meta or {}).items() if not key.startswith('workspace_')}
+    if not copied.get('internal'):
+        copied.update(await new_chat_workspace(request, user, folder_id))
+    return copied
 
 
 @router.post('/import', response_model=list[ChatResponse])
@@ -1048,6 +1094,7 @@ async def import_chats(
     try:
         for chat_form in form_data.chats:
             set_message_authors(chat_form.chat, user)
+            chat_form.meta = await fresh_workspace_meta(request, user, chat_form.chat, chat_form.meta, chat_form.folder_id)
         chats = await Chats.import_chats(user.id, form_data.chats, db=db)
         responses = await chat_responses(chats, db=db)
         await Tags.ensure_tags_exist(
@@ -2046,6 +2093,7 @@ async def delete_chat_by_id(
     # Cancel any in-flight LLM tasks (streaming, title/tags generation) before
     # deleting the chat to prevent orphaned requests.
     await stop_item_tasks(request.app.state.redis, id)
+    await cleanup_before_chat_delete(request, user, chat)
 
     # Delete first so stopped sub-agents have no chat to report back to.
     if user.role == 'admin':
@@ -2221,6 +2269,7 @@ async def fork_chat_by_id(
         if folder_id is not None and not await has_folder_write_access(user.id, folder_id, db=db):
             folder_id = None
 
+    meta = await fresh_workspace_meta(request, user, updated_chat, meta, folder_id)
     fork = await Chats.insert_new_chat(
         str(uuid4()),
         user.id,
@@ -2281,7 +2330,7 @@ async def clone_chat_by_id(
                 ChatImportForm(
                     **{
                         'chat': updated_chat,
-                        'meta': (await chat_response(chat, db=db)).meta,
+                        'meta': await fresh_workspace_meta(request, user, updated_chat, (await chat_response(chat, db=db)).meta, chat.folder_id),
                         'variables': chat.variables or {},
                         'pinned': chat.pinned,
                         'folder_id': chat.folder_id,
@@ -2378,7 +2427,7 @@ async def clone_shared_chat_by_id(
             ChatImportForm(
                 **{
                     'chat': updated_chat,
-                    'meta': (await chat_response(chat, db=db)).meta,
+                    'meta': await fresh_workspace_meta(request, user, updated_chat, (await chat_response(chat, db=db)).meta),
                     'variables': {},
                     'pinned': chat.pinned,
                     'folder_id': None,
@@ -2712,12 +2761,17 @@ async def _promote_quick_chat(id, request, user, db, schedule_details, *, automa
     chat = await db.get(Chat, id)
     if not chat or chat.user_id != user.id:
         raise HTTPException(status_code=404, detail=ERROR_MESSAGES.NOT_FOUND)
+    terminal_chat = (chat.meta or {}).get('workspace_engine') == 'terminal'
+    if terminal_chat and automatic is not None:
+        return None
+    if (chat.meta or {}).get('workspace_cleanup_terminal_id'):
+        await finish_chat_workspace_cleanup(request, user, chat, db)
     if chat.folder_id:
         project = await existing_chat_project(chat, user, db)
         return project or unavailable('此会话已移入文件夹，请刷新后重试。')
     if chat.archived or (chat.meta or {}).get('internal'):
         return unavailable('仅支持未归档的快速聊天。')
-    if chat.chat.get('workspace_has_files'):
+    if not terminal_chat and chat.chat.get('workspace_has_files'):
         return unavailable('此会话已有独立工作区文件，请先下载并移除这些文件，再转入项目。')
     if not from_tool and await has_active_tasks(request.app.state.redis, id):
         return unavailable('请等当前回复结束后再转入项目。')
@@ -2749,6 +2803,8 @@ async def _promote_quick_chat(id, request, user, db, schedule_details, *, automa
         params = chat.chat.get('params') or {}
         prompt_excerpt = ''
         terminal_ids = [item['id'] for item in await Config.get('machines.connections', []) or [] if item.get('id')]
+    if terminal_chat and (bound := chat.meta.get('workspace_terminal_id')):
+        terminal_ids = [bound]
     for terminal_id in dict.fromkeys(terminal_ids):
         try:
             await validate_project_terminal(request, user, terminal_id)
@@ -2760,22 +2816,23 @@ async def _promote_quick_chat(id, request, user, db, schedule_details, *, automa
         return unavailable('没有可用的项目 Terminal。')
 
     draft = [{'type': 'filesystem', 'session_id': id, **file.model_dump()} for file in automatic.workspace_files] if automatic else []
-    transfers, sources = await prepare_workspace_handoff(
+    transfers, sources = ({}, {}) if terminal_chat else await prepare_workspace_handoff(
         request, user, id, model_ids[0], [*history, {'role': 'user', 'files': draft}],
     )
 
-    project_id = str(uuid4())
+    # 目录发布后即使回执丢失，重试也能命中同一目标的复制回执。
+    project_id = str(uuid5(NAMESPACE_URL, f'open-webui:chat-project:{user.id}:{id}') if terminal_chat else uuid4())
     # 先取得会话写锁，避免两个标签页各自创建一个项目。
     claimed = await db.scalar(
         update(Chat)
         .where(Chat.id == id, Chat.user_id == user.id, Chat.folder_id.is_(None), Chat.archived.is_(False))
-        .values(folder_id=project_id).returning(Chat).execution_options(populate_existing=True)
+        .values(folder_id=Chat.folder_id).returning(Chat).execution_options(populate_existing=True)
     )
     if claimed is None:
         await db.rollback()
         project = await existing_chat_project(await db.get(Chat, id), user, db)
         return project or unavailable('会话状态已变更，请刷新后重试。')
-    if claimed.chat.get('workspace_has_files') or (claimed.meta or {}).get('internal'):
+    if (not terminal_chat and claimed.chat.get('workspace_has_files')) or (claimed.meta or {}).get('internal'):
         await db.rollback()
         return unavailable('会话状态已变更，请刷新后重试。')
 
@@ -2790,8 +2847,13 @@ async def _promote_quick_chat(id, request, user, db, schedule_details, *, automa
             'model_ids': model_ids, 'params': defaults,
         },
     )
-    body = dict(claimed.chat)
-    bind_project_chat(body, terminal_id)
+    staged_files = []
+    if terminal_chat:
+        body, staged_files = await stage_terminal_chat(request, user, claimed, project_id, terminal_id, new_project=True, db=db)
+    else:
+        body = dict(claimed.chat)
+        bind_project_chat(body, terminal_id)
+    claimed.folder_id = project_id
     claimed.chat = body
     if transfers:
         claimed.meta = {**(claimed.meta or {}), 'workspace_handoff': {
@@ -2801,7 +2863,8 @@ async def _promote_quick_chat(id, request, user, db, schedule_details, *, automa
     db.add(Folder(**project.model_dump()))
     await db.commit()
     await finish_workspace_handoff(request, user, id, project_id, terminal_id, transfers, sources, db)
-    project = PromotedProject(**project.model_dump(), file_handoff=list(transfers.values()))
+    await finish_chat_workspace_cleanup(request, user, claimed, db)
+    project = PromotedProject(**project.model_dump(), file_handoff=staged_files or list(transfers.values()))
     await publish_event(request, EVENTS.FOLDER_CREATED, actor=user, subject_id=project_id,
                         data={'name': name, 'parent_id': None, 'owner_id': user.id})
     await publish_event(request, EVENTS.CHAT_FOLDER_UPDATED, actor=user, subject_id=id, data={'folder_id': project_id})
@@ -2820,6 +2883,13 @@ async def update_chat_folder_id_by_id(
     user=Depends(get_verified_user),
     db: AsyncSession = Depends(get_async_session),
 ):
+    from open_webui.utils.project_chat import promotion_lock
+
+    async with promotion_lock(request.app.state.redis, id):
+        return await _move_chat_folder(request, id, form_data, user, db)
+
+
+async def _move_chat_folder(request, id, form_data, user, db):
     chat = await Chats.get_chat_by_id(id, db=db)
     if chat and chat.user_id != user.id:
         if not await has_folder_move_access(user.id, chat.folder_id, form_data.folder_id, db=db):
@@ -2845,12 +2915,16 @@ async def update_chat_folder_id_by_id(
         )
         if project and not await has_folder_write_access(user.id, project.id, db=db):
             raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail=ERROR_MESSAGES.ACCESS_PROHIBITED)
-        chat_data = await prepare_chat_project_move(request, user, chat, project, db) if entering_project else None
-        chat = await Chats.update_chat_folder_id_by_id_and_user_id(
-            id, user.id, form_data.folder_id, source_folder_id=chat.folder_id, chat_data=chat_data, db=db
-        )
+        if entering_project:
+            chat = await move_chat_into_project(request, user, chat, project, form_data.folder_id, db)
+        else:
+            chat = await Chats.update_chat_folder_id_by_id_and_user_id(
+                id, user.id, form_data.folder_id, source_folder_id=chat.folder_id, db=db
+            )
         if chat is None:
             raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail='会话移动失败，请刷新后重试。')
+        if entering_project or (chat.meta or {}).get('workspace_cleanup_terminal_id'):
+            await finish_chat_workspace_cleanup(request, user, chat, db)
         await publish_event(
             request,
             EVENTS.CHAT_FOLDER_UPDATED,

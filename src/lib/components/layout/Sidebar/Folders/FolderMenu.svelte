@@ -9,7 +9,6 @@
 	import Dropdown from '$lib/components/common/Dropdown.svelte';
 	import DropdownMenu from '$lib/components/common/DropdownMenu.svelte';
 	import EditPencil from '../icons/EditPencil.svelte';
-	import FolderIcon from '$lib/components/icons/Folder.svelte';
 	import NotesIcon from '../icons/Notes.svelte';
 	import TrashIcon from '../icons/Trash.svelte';
 	import Tooltip from '$lib/components/common/Tooltip.svelte';
@@ -26,7 +25,7 @@
 	export let onDelete = () => {};
 	export let onArchive = () => {};
 	export let canDelete = true;
-	export let onCreateSubFolder = () => {};
+	export let onEditPrompt: (() => void) | null = null;
 	export let onMarkAllRead = () => {};
 	export let onRestore = () => {};
 	export let isProject = false;
@@ -81,16 +80,6 @@
 					<div class="flex items-center">{$i18n.t('New Note')}</div>
 				</button>
 			{/if}
-			{#if !isProject}
-				<button
-					type="button"
-					class="flex h-[1.6875rem] w-full items-center gap-2 rounded-xl px-2 text-[0.8125rem] select-none cursor-pointer hover:bg-gray-100 dark:hover:bg-gray-900"
-					on:click={onCreateSubFolder}
-				>
-					<FolderIcon className="size-3.5" />
-					<div class="flex items-center">{$i18n.t('Create Folder')}</div>
-				</button>
-			{/if}
 			<hr class="border-gray-50/30 dark:border-gray-800/30 mx-1 my-0.5" />
 
 			<button
@@ -100,6 +89,12 @@
 				<EditPencil className="size-3.5" />
 				<div class="flex items-center">{isProject ? '编辑项目' : $i18n.t('Edit')}</div>
 			</button>
+			{#if onEditPrompt}
+				<button type="button" on:click={onEditPrompt}
+					class="flex h-[1.6875rem] w-full items-center gap-2 rounded-xl px-2 text-[0.8125rem] hover:bg-base-100 dark:hover:bg-base-900">
+					<NotesIcon className="size-3.5" />编辑系统提示词
+				</button>
+			{/if}
 			{#if onShare && !isProject}
 				<button
 					class="flex h-[1.6875rem] w-full items-center gap-2 rounded-xl px-2 text-[0.8125rem] select-none cursor-pointer hover:bg-base-100 dark:hover:bg-base-900"

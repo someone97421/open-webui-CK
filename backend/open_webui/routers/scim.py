@@ -21,7 +21,7 @@ from open_webui.events import EVENTS, publish_event
 from open_webui.env import SCIM_AUTH_PROVIDER
 from open_webui.internal.db import get_async_session
 from open_webui.models.auths import Auths
-from open_webui.models.chats import Chats
+from open_webui.models.chats import Chat, Chats
 from open_webui.models.groups import GroupModel, Groups, GroupHierarchyError
 from open_webui.models.users import UserModel, Users
 from open_webui.tasks import stop_item_tasks
@@ -882,6 +882,9 @@ async def delete_user(
     for chat_id in await Chats.get_chat_ids_by_user_id(user_id, db=db):
         await stop_item_tasks(request.app.state.redis, chat_id)
 
+    from open_webui.utils.chat_workspace_transfer import cleanup_chat_workspaces
+
+    await cleanup_chat_workspaces(request, user, db, Chat.user_id == user_id)
     success = await Auths.delete_auth_by_id(user_id, db=db)
     if not success:
         raise HTTPException(

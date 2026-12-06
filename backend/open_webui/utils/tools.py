@@ -1855,14 +1855,18 @@ async def get_machine_tools(
         headers['X-Session-Id'] = session_id
 
     headers.update(machine_headers(connection))
-    headers = await terminal_identity_headers(request, connection, user, session_id, headers)
+    idle = metadata.get('idle_chat_workspace', False)
+    if not idle:
+        headers = await terminal_identity_headers(request, connection, user, session_id, headers)
     if connection.get('instance_user_id'):
         headers['X-User-Id'] = connection['instance_user_id']
 
     # Fetch live with the user's credentials so prompt changes apply without a restart
     connection_config = connection.get('config') or {}
     machine_cwd = None
-    if connection_config.get('working_directory_context', True):
+    if idle:
+        system_prompt = server_data.get('system_prompt')
+    elif connection_config.get('working_directory_context', True):
         service = server_data.get('service', 'open_terminal')
         machine_cwd, system_prompt = await asyncio.gather(
             get_machine_cwd(server_data['url'], headers, cookies, service),

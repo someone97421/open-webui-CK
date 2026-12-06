@@ -117,7 +117,7 @@ def is_empty_disposable_chat_data(
 ) -> bool:
     if is_internal_chat(meta):
         return False
-    if isinstance(meta, dict) and meta.get('tags'):
+    if isinstance(meta, dict) and (meta.get('tags') or meta.get('workspace_active')):
         return False
     if (title or '').strip() not in DEFAULT_EMPTY_CHAT_TITLES:
         return False
@@ -514,6 +514,13 @@ class ChatTable:
             chat = await session.get(Chat, id, with_for_update=True)
             yield session, chat
             await session.commit()
+
+    async def activate_terminal_workspace(self, id: str, owner: str, terminal_id: str, folder_id: str | None):
+        async with self._chat_transaction(id) as (_, chat):
+            if (not chat or chat.user_id != owner or chat.folder_id != folder_id
+                    or (chat.meta or {}).get('workspace_terminal_id') != terminal_id):
+                raise HTTPException(status_code=409, detail='会话工作区归属已变更，请刷新后重试')
+            chat.meta = {**chat.meta, 'workspace_active': True}
 
     @asynccontextmanager
     async def edit_message_output(self, chat_id: str, message_id: str):

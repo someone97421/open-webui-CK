@@ -3,7 +3,7 @@
 	export let target: MachineTarget | null | undefined = undefined;
 	import { resolveMachineTarget } from '$lib/apis/machines';
 	import { readDroppedFiles, type DroppedEntry } from '$lib/utils/drop';
-	import { machineIdOf } from '$lib/utils/machines';
+	import { CHAT_TERMINAL_UNAVAILABLE, machineIdOf } from '$lib/utils/machines';
 	import type { MachineContext } from '$lib/types';
 	import type { MachineTarget } from '$lib/apis/machines';
 	import { gitRequest, type GitStatus, type GitFile } from '$lib/apis/machines/git';
@@ -167,6 +167,8 @@
 	export let manageFileRequests = true;
 	export let onAddFile: ((file: File) => void) | undefined = undefined;
 	export let showTerminalDock = true;
+	export let chatWorkspace = false;
+	export let onAttachFile: ((file: FilesystemFile) => void) | undefined = undefined;
 	export let onOpenFile: ((path: string, page?: number | null) => void) | null = null;
 	export let onBrowseDirectory: ((path: string) => void) | null = null;
 	export let onFilesMoved: (() => void) | null = null;
@@ -516,7 +518,7 @@
 	const retryWorkspace = async (reset = true) => {
 		if (disposed || loading) return;
 		clearWorkspaceRetry(reset);
-		if (machineChatContextPending && ensureMachineChat) {
+		if (!chatWorkspace && machineChatContextPending && ensureMachineChat) {
 			workspacePreparation = null;
 			await prepareWorkspace(chatId, effectiveMachineId, $machines);
 		} else if (selectedMachine) {
@@ -964,6 +966,11 @@
 	const errorMessage = (cause: unknown) => cause instanceof Error ? cause.message : String(cause);
 
 	const getMachine = (): MachineTarget | null => {
+		if (chatWorkspace) {
+			machineChatContextHidden = false;
+			machineChatContextPending = !isSavedChatId(chatId);
+			return machineChatContextPending ? null : target ?? null;
+		}
 		const systemMachine = effectiveMachineId
 			? (($machines ?? []).find((t) => t.id === effectiveMachineId) ?? null)
 			: ($machines?.[0] ?? null);
@@ -1021,10 +1028,10 @@
 		void displayFileRequest($showFileNavPath);
 	$: if (mounted && selectedMachine && directoryReady && !loading && $showFileNavDir)
 		void displayDirectoryRequest($showFileNavDir);
-	$: if (mounted && ensureMachineChat)
+	$: if (mounted && !chatWorkspace && ensureMachineChat)
 		void prepareWorkspace(chatId, effectiveMachineId, $machines);
 	$: {
-		(effectiveMachineId, target, modelId, $machines, chatId, workspaceReadyId, workspaceReadyMachineId);
+		(effectiveMachineId, target, modelId, $machines, chatId, chatWorkspace, workspaceReadyId, workspaceReadyMachineId);
 		const terminal = getMachine();
 		selectedMachine = terminal;
 
@@ -1793,6 +1800,10 @@
 	const addFileToChat = async (path: string) => {
 		const machine = selectedMachine;
 		const session = chatId;
+		if (chatWorkspace && machine && onAttachFile) {
+			onAttachFile(filesystemFile({ path, name: path.split('/').pop() || path }, machine.selector, session));
+			return;
+		}
 		if (!machine || !onAddFile) return;
 		const result = await downloadFileBlob(machine, path);
 		if (disposed || session !== chatId || machine !== selectedMachine) return;
@@ -2496,6 +2507,8 @@
 		viewMode = localStorage.getItem('fileNav:viewMode') === 'grid' ? 'grid' : 'list';
 		const unsubFileNav = showFileNavPath.subscribe(displayFileRequest = async (request) => {
 			if (onSelectDirectory || !manageFileRequests || !active || !request || !selectedMachine || !directoryReady || loading || comparison) return;
+			if (typeof request !== 'string' && ((request.chatId && request.chatId !== chatId) ||
+				(request.machineId && request.machineId !== effectiveMachineId))) return;
 			showFileNavPath.set(null);
 			let filePath = typeof request === 'string' ? request : request.path;
 			const targetPage = typeof request === 'string' ? null : request.page;
@@ -2713,7 +2726,8 @@
 			class="text-gray-300 dark:text-gray-600 mb-2"
 		/>
 		<div class="text-xs text-gray-500 dark:text-gray-400" role="status" aria-live="polite">
-			{#if error}
+			{#if chatWorkspace}发送消息或在输入框上传文件后，即可浏览此会话的工作区。
+			{:else if error}
 				<Tooltip content={error}>
 					<button type="button" on:click={() => void retryWorkspace()}>
 						{#if workspaceRetryDelay}正在重连（{workspaceRetryAttempt}/3）{:else}工作空间准备失败，点击重试{/if}
@@ -2733,11 +2747,13 @@
 			class="text-gray-300 dark:text-gray-600 mb-2"
 		/>
 		<div class="text-xs text-gray-500 dark:text-gray-400 mb-1">
-			{$i18n.t('No Terminal connection configured.')}
+			{chatWorkspace ? CHAT_TERMINAL_UNAVAILABLE : $i18n.t('No Terminal connection configured.')}
 		</div>
-		<div class="text-[0.625rem] text-gray-400 dark:text-gray-500">
-			{$i18n.t('Add your Open Terminal URL and API key in Settings → Integrations.')}
-		</div>
+		{#if !chatWorkspace}
+			<div class="text-[0.625rem] text-gray-400 dark:text-gray-500">
+				{$i18n.t('Add your Open Terminal URL and API key in Settings → Integrations.')}
+			</div>
+		{/if}
 	</div>
 {:else}
 	<div

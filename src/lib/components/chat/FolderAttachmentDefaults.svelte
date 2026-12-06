@@ -4,7 +4,7 @@
 	import { loadSkillCatalog } from './skillCatalog';
 	import { getTools } from '$lib/apis/tools';
 	import { getFolderAttachments, type FolderAttachments } from '$lib/apis/folders';
-	import { attachmentCapabilities, canonicalSkillIds, skillAvailable, toolAvailable, type SkillMode } from '$lib/utils/skillPolicy';
+	import { attachmentCapabilities, canonicalSkillIds, skillAvailable, toolAvailable } from '$lib/utils/skillPolicy';
 	import { resolveLocalizedResource } from '$lib/utils/localizedContent';
 	import Switch from '$lib/components/common/Switch.svelte';
 	import Tooltip from '$lib/components/common/Tooltip.svelte';
@@ -30,7 +30,9 @@
 	let request = 0;
 	let disposed = false;
 	let loadedKey = '';
-	$: mode = (project ? 'project' : scope?.mode ?? 'assistant') as SkillMode;
+	const folderMode = (project: boolean, scope: FolderAttachments | null): 'chat' | 'project' =>
+		project || scope?.mode === 'project' ? 'project' : 'chat';
+	$: mode = folderMode(project, scope);
 	$: selector = project ? terminalId : scope?.terminal_id;
 	$: capabilities = attachmentCapabilities(modelIds.map((id) => $models?.find((model) => model.id === id)).filter(Boolean), $config, $user, mode);
 	$: machineAvailable = mode === 'project' && !!selector && machineOnline && capabilities.terminal !== false;
@@ -57,7 +59,7 @@
 			]);
 			if (disposed || sequence !== request) return;
 			const packages = await loadSkillCatalog(localStorage.token, {
-				mode: project ? 'project' : attachments?.mode ?? 'assistant',
+				mode: folderMode(project, attachments),
 				projectId: folderId ? attachments?.project_id : (!project ? attachments?.project_id : null),
 				terminalId: project ? terminalId : attachments?.terminal_id
 			});

@@ -341,7 +341,7 @@
 	function openInFiles() {
 		if (unavailable || expired || !path) return;
 		showTabs.set(true);
-		showFileNavPath.set(targetPage ? { path, page: targetPage } : path);
+		showFileNavPath.set({ path, page: targetPage, machineId: selector, chatId: effectiveChatId });
 	}
 
 	async function downloadFile() {

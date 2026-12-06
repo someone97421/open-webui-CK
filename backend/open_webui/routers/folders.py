@@ -1353,6 +1353,13 @@ async def delete_folder_by_id(
                 status_code=status.HTTP_403_FORBIDDEN,
                 detail=ERROR_MESSAGES.ACCESS_PROHIBITED,
             )
+        from open_webui.utils.chat_workspace_transfer import cleanup_chat_workspaces
+
+        for chat_id in await db.scalars(select(Chat.id).where(Chat.user_id == folder_owner_id, Chat.folder_id.in_(folder_ids))):
+            await stop_item_tasks(request.app.state.redis, chat_id)
+            for child_id in await Chats.get_internal_chat_ids_by_parent_id(chat_id, folder_owner_id):
+                await stop_item_tasks(request.app.state.redis, child_id)
+        await cleanup_chat_workspaces(request, user, db, Chat.user_id == folder_owner_id, Chat.folder_id.in_(folder_ids))
 
     folders = []
     folders.append(folder)
@@ -1365,12 +1372,6 @@ async def delete_folder_by_id(
 
                 for folder_id in folder_ids:
                     if delete_contents:
-                        for chat_id in await Chats.get_chat_ids_by_user_id_and_folder_id(
-                            folder_owner_id, folder_id, db=db
-                        ):
-                            await stop_item_tasks(request.app.state.redis, chat_id)
-                            for child_id in await Chats.get_internal_chat_ids_by_parent_id(chat_id, folder_owner_id):
-                                await stop_item_tasks(request.app.state.redis, child_id)
                         await Chats.delete_chats_by_user_id_and_folder_id(folder_owner_id, folder_id, db=db)
                         for note in await Notes.get_notes_by_folder_id_and_user_id(folder_id, folder_owner_id, db=db):
                             await Notes.delete_note_by_id(note.id, db=db)

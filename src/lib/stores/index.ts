@@ -246,7 +246,7 @@ export const showFileNav = writable<{
 	directory: string;
 	chatId: string | null;
 } | null>(null);
-export type FileNavOpenRequest = string | { path: string; page?: number | null };
+export type FileNavOpenRequest = string | { path: string; page?: number | null; machineId?: string; chatId?: string | null };
 export const showFileNavPath: Writable<FileNavOpenRequest | null> = writable(null);
 export const showFileNavDir: Writable<string | null> = writable(null);
 export const selectedMachineId: Writable<string | null> = writable(null);

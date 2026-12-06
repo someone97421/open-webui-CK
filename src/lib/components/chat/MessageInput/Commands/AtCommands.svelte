@@ -14,7 +14,8 @@
 		resolveLocalizedModelDescription,
 		resolveLocalizedModelName
 	} from '$lib/utils/localizedContent';
-	import { isTemporaryChatId } from '$lib/utils/chatId';
+	import { isSavedChatId, isTemporaryChatId } from '$lib/utils/chatId';
+	import type { ChatMachineMode } from '$lib/utils/machines';
 	import { isProjectModelCompatible } from '$lib/utils/projects';
 	import { defaultAttachmentPolicy, type AttachmentPolicy } from '$lib/utils/skillPolicy';
 	import { browserSidebar } from '$lib/utils/browserSidebar';
@@ -32,6 +33,7 @@
 
 	const i18n = getContext<any>('i18n');
 	const ensureMachineChat = getContext<((history?: any) => Promise<string | null>) | undefined>('ensureMachineChat');
+	const chatMode = getContext<Readable<ChatMachineMode | null>>('chatMode') ?? readable(null);
 	const attachmentPolicy = getContext<Readable<AttachmentPolicy>>('attachmentPolicy') ?? readable(defaultAttachmentPolicy);
 	let disposed = false;
 	let filesystemSearch = 0;
@@ -152,9 +154,8 @@
 		}
 
 		const terminalId = $selectedMachineId;
-		const sessionId = ensureMachineChat
-			? await ensureMachineChat().catch(() => null)
-			: $activeChatId;
+		const sessionId = $chatMode?.terminalChat ? $activeChatId : (ensureMachineChat
+			? await ensureMachineChat().catch(() => null) : $activeChatId);
 		if (disposed || version !== filesystemSearch || query !== searchQuery ||
 			terminalId !== $selectedMachineId || !sessionId) return;
 		const res = await searchFiles(
@@ -179,7 +180,9 @@
 	const chatContext = (terminal: any) => terminal?.contexts?.chat ?? {};
 
 	const getSelectedMachine = (): MachineTarget | null => {
-		if (!$selectedMachineId || !$attachmentPolicy.machineAvailable) return null;
+		if (!$selectedMachineId || ($chatMode?.terminalChat
+			? !$chatMode.ready || !isSavedChatId($activeChatId)
+			: !$attachmentPolicy.machineAvailable)) return null;
 
 		const systemMachine = ($machines ?? []).find(
 			(t) => t.id && t.id === $selectedMachineId

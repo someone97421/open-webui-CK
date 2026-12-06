@@ -3668,6 +3668,8 @@
 	"settings.admin.general.events.webhooks.label": "Webhook",
 	"settings.admin.general.folderMaxFileCount.description": "每个分组允许的最大文件数量。",
 	"settings.admin.general.folderMaxFileCount.label": "分组最大文件数量",
+	"settings.admin.general.chatWorkspaceEngine.label": "普通聊天工作区",
+	"settings.admin.general.chatWorkspaceEngine.hint": "只影响新建的普通聊天。旧聊天保留原工作区，项目继续使用已绑定的 Terminal。",
 	"settings.admin.general.autoProjectThreshold.label": "快速聊天自动转项目的消息数",
 	"settings.admin.general.autoProjectThreshold.hint": "在当前分支发送第几条用户消息时转为项目。0 表示关闭，没有可用的项目 Terminal 时继续快速聊天。",
 	"settings.admin.general.folders.description": "允许用户将对话整理到分组中。",

@@ -14,6 +14,7 @@
 	} from '$lib/apis/machines';
 	import { createPyodideWorker, getPyodideScope } from '$lib/pyodide/createPyodideWorker';
 	import { fileContentType, type ChatFileReference } from '$lib/utils/chatFiles';
+	import { CHAT_TERMINAL_UNAVAILABLE, type ChatMachineMode } from '$lib/utils/machines';
 	import { copyToClipboard } from '$lib/utils';
 	import Modal from '$lib/components/common/Modal.svelte';
 	import ToolOutputFile from '../../ToolOutputFile.svelte';
@@ -21,7 +22,7 @@
 	export let reference: ChatFileReference;
 	export let chatId: string;
 	export let text: string;
-	const chatMode = getContext<Readable<any> | undefined>('chatMode') ?? readable(null);
+	const chatMode = getContext<Readable<ChatMachineMode | null>>('chatMode') ?? readable(null);
 	let show = false;
 	let loading = false;
 	let publishing = false;
@@ -97,7 +98,10 @@
 				copiedUrl = new URL(`${WEBUI_API_BASE_URL}/files/${ref.fileId}/content`, window.location.origin).href;
 			} else {
 				if ($chatMode && !$chatMode.ready) throw new Error('聊天工作区仍在加载，请稍后重试');
-				const selector = ref.terminalId || $chatMode?.project?.terminal_id;
+				const terminalChat = $chatMode?.terminalChat && targetChatId === chatId;
+				const selector = ref.terminalId || $chatMode?.machineId;
+				if (terminalChat && (!selector || selector !== $chatMode?.machineId))
+					throw new Error(CHAT_TERMINAL_UNAVAILABLE);
 				if (selector) {
 					const connection = resolveMachineTarget(selector, $machines ?? [], localStorage.token, { chatId: targetChatId });
 					if (!connection) throw new Error('文件所属的 Terminal 不可用');

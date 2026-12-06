@@ -275,7 +275,6 @@
 	$: if (!showChats) visibleChatCount = SIDEBAR_PAGE_SIZE;
 	$: if (!showChats || !showPinnedChats) visiblePinnedChatCount = SIDEBAR_PAGE_SIZE;
 
-	let showCreateFolderModal = false;
 	let showCreateProjectModal = false;
 
 	let showPinnedModels = true;
@@ -557,6 +556,7 @@
 			[tempId]: {
 				id: tempId,
 				name: name,
+				data,
 				parent_id: parent_id,
 				created_at: Date.now(),
 				updated_at: Date.now()
@@ -1255,17 +1255,6 @@
 	}}
 />
 
-{#if $config?.features?.enable_folders && ($user?.role === 'admin' || ($user?.permissions?.features?.folders ?? true))}
-	<FolderModal
-		bind:show={showCreateFolderModal}
-		onSubmit={async (folder) => {
-			const res = await createFolder(folder);
-			if (res) showCreateFolderModal = false;
-			return res;
-		}}
-	/>
-{/if}
-
 <svelte:document on:click|capture={sidebarLinkClickHandler} />
 
 <FolderModal
@@ -1504,7 +1493,6 @@
 		</div>
 	{/if}
 
-	<!-- {$i18n.t('New Folder')} -->
 	<!-- {$i18n.t('Pinned')} -->
 
 	{#if visible || !$mobile}
@@ -2159,15 +2147,11 @@
 						</div>
 					</SidebarSection>
 
-					{:else if section.id === 'folders' && canUseFolders}
+					{:else if section.id === 'folders' && canUseFolders && Object.keys(legacyFolders).length > 0}
 						<SidebarSection
 							id="sidebar-folders"
 							bind:open={showFolders}
-						name="助手(自定义工具)"
-							onAdd={() => {
-								showCreateFolderModal = true;
-							}}
-							onAddLabel={$i18n.t('New Folder')}
+							name="历史分组"
 							on:drop={async (e) => {
 								const { type, id, item } = e.detail;
 

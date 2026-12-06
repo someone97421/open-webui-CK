@@ -19,7 +19,7 @@ from open_webui.utils.projects import (
 _WORKSPACE_HEADERS = {'x-user-id', 'x-session-id', 'x-workspace-context', 'x-workspace-signature'}
 
 
-async def verify_terminal_chat_access(request, user, chat_id: str):
+async def verify_terminal_chat_access(request, user, chat_id: str, *, connection=None):
     if not isinstance(chat_id, str) or not chat_id.strip() or len(chat_id.encode('utf-8')) > 1024:
         raise HTTPException(status_code=400, detail='A valid terminal chat is required')
     if chat_id.startswith('project:'):
@@ -43,6 +43,16 @@ async def verify_terminal_chat_access(request, user, chat_id: str):
             project = await get_project_for_folder(chat.folder_id)
             if project:
                 await require_project_access(user, project)
+            elif (chat.meta or {}).get('workspace_engine') == 'terminal':
+                if chat.user_id != user.id:
+                    raise HTTPException(status_code=403, detail='普通聊天工作目录仅归创建者使用')
+                if connection is not None:
+                    terminal_id = chat.meta.get('workspace_terminal_id')
+                    if not terminal_id or connection.get('id') != terminal_id:
+                        raise HTTPException(status_code=409, detail='该聊天只能使用创建时绑定的 Terminal')
+                    await validate_project_terminal(request, user, terminal_id)
+                    if not chat.meta.get('workspace_active'):
+                        await Chats.activate_terminal_workspace(chat_id, user.id, terminal_id, chat.folder_id)
             return project
     elif chat_id.startswith('channel:'):
         from open_webui.models.access_grants import AccessGrants
@@ -73,7 +83,7 @@ async def prepare_terminal_identity(request, connection: dict, user, chat_id: st
     result['X-User-Id'] = user.id
     if not chat_id:
         return result.copy
-    project = await verify_terminal_chat_access(request, user, chat_id)
+    project = await verify_terminal_chat_access(request, user, chat_id, connection=connection)
     result['X-Session-Id'] = chat_id
     if project:
         config = project_config(project)

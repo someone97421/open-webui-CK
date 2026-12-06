@@ -5,6 +5,7 @@
 	import { formatFileSize, safeLinkUrl } from '$lib/utils';
 	import type { AppLayoutContext } from '$lib/types';
 	import { embed, settings, showEmbeds, showFileNavPath, showTabs, user } from '$lib/stores';
+	import { machineIdOf } from '$lib/utils/machines';
 
 	import FileItemModal from './FileItemModal.svelte';
 	import GarbageBin from '../icons/GarbageBin.svelte';
@@ -103,7 +104,7 @@
 				item?.type === 'filesystem' ? (item.path ?? item.url ?? item.id) : null;
 
 			if (filesystemPath) {
-				showFileNavPath.set(filesystemPath);
+			showFileNavPath.set({ path: filesystemPath, machineId: machineIdOf(item), chatId: item.session_id ?? chatId });
 			} else if (item?.type === 'collection' && openInTab()) {
 				// Browsed beside the chat
 			} else if (canOpenKnowledge()) {
