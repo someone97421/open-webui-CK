@@ -1,5 +1,6 @@
 """终端请求的会话归属验证和工作区签名。"""
 
+from collections.abc import Callable
 import base64
 import hashlib
 import hmac
@@ -63,10 +64,15 @@ async def verify_terminal_chat_access(request, user, chat_id: str):
 
 
 async def terminal_identity_headers(request, connection: dict, user, chat_id: str | None, headers: dict) -> dict:
+    issue = await prepare_terminal_identity(request, connection, user, chat_id, headers)
+    return issue()
+
+
+async def prepare_terminal_identity(request, connection: dict, user, chat_id: str | None, headers: dict) -> Callable[[], dict]:
     result = {key: value for key, value in headers.items() if key.lower() not in _WORKSPACE_HEADERS}
     result['X-User-Id'] = user.id
     if not chat_id:
-        return result
+        return result.copy
     project = await verify_terminal_chat_access(request, user, chat_id)
     result['X-Session-Id'] = chat_id
     if project:
@@ -75,23 +81,24 @@ async def terminal_identity_headers(request, connection: dict, user, chat_id: st
             raise HTTPException(status_code=409, detail='该会话只能使用项目绑定的 Terminal')
         connection = await validate_project_terminal(request, user, config['terminal_id'])
     if connection.get('server_type') == 'orchestrator' or connection.get('policy_id'):
-        return result
+        return result.copy
     if connection.get('auth_type', 'bearer') != 'bearer':
-        return result
+        return result.copy
     key = normalize_bearer_token(connection.get('key', ''))
     if not key:
-        return result
-    payload = {'v': 1, 'user': user.id, 'chat': chat_id, 'exp': int(time.time()) + 300}
+        return result.copy
+    payload = {'v': 1, 'user': user.id, 'chat': chat_id}
     protocol = 'open-terminal/workspace/v1'
     if project:
         payload.update(v=2, scope_type='project', scope_id=project.id, owner=project.user_id)
         if user.role == 'admin':
             payload['admin'] = True
         protocol = PROJECT_PROTOCOL
-    encoded = json.dumps(payload, ensure_ascii=False, separators=(',', ':')).encode('utf-8')
-    context = base64.urlsafe_b64encode(encoded).decode('ascii').rstrip('=')
-    result['X-Workspace-Context'] = context
-    result['X-Workspace-Signature'] = hmac.new(
-        key.encode('utf-8'), protocol.encode() + b'\0' + context.encode('ascii'), hashlib.sha256
-    ).hexdigest()
-    return result
+
+    def issue():
+        encoded = json.dumps({**payload, 'exp': int(time.time()) + 300}, ensure_ascii=False, separators=(',', ':')).encode('utf-8')
+        context = base64.urlsafe_b64encode(encoded).decode('ascii').rstrip('=')
+        signature = hmac.new(key.encode('utf-8'), protocol.encode() + b'\0' + context.encode('ascii'), hashlib.sha256).hexdigest()
+        return {**result, 'X-Workspace-Context': context, 'X-Workspace-Signature': signature}
+
+    return issue

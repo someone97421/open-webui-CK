@@ -1904,8 +1904,30 @@
 		});
 		openEmbeddedChatId = $chatId;
 	}
+	function applyFileHandoff(folder, id: string, draft: any[] = []) {
+		if (!folder?.file_handoff?.length) return;
+		const terminal = folder.data.project.terminal_id;
+		const update = (file) => {
+			if (file.type !== 'filesystem' || file.session_id !== id) return;
+			const item = folder.file_handoff.find((entry) => entry.machine_id === machineIdOf(file) && entry.source === (file.path || file.id));
+			if (!item) return;
+			if (item.error) {
+				file.handoff_error = item.error;
+				return;
+			}
+			Object.assign(file, { machine_id: terminal, id: item.path, url: item.path, path: item.path,
+				file: { ...file.file, path: item.path } });
+			if ('terminal_id' in file) file.terminal_id = terminal;
+		};
+		for (const message of Object.values(history.messages) as any[]) message.files?.forEach(update);
+		draft.forEach(update);
+		history = history;
+	}
+
 	const chatProjectHandler = ({ chat_id, folder }) => {
 		if (chat_id !== $chatId || !folder?.id) return;
+		applyFileHandoff(folder, chat_id, files);
+		files = files;
 		chatFolder = folder;
 		chatFolderChatId = chat_id;
 		chat = { user_id: $user.id, ...chat, id: chat_id, folder_id: folder.id };
@@ -3853,6 +3875,10 @@
 			usage
 		} = data;
 
+		if (data.meta?.input_context) {
+			message.meta = { ...message.meta, input_context: data.meta.input_context };
+		}
+
 		if (error) {
 			if (shared) message.error = error;
 			else handleOpenAIError(error, message);
@@ -3957,7 +3983,7 @@
 
 	// Chat functions
 
-	const maybePromoteQuickChat = async (parentId: string | null, modelIds: string[], content: string) => {
+	const maybePromoteQuickChat = async (parentId: string | null, modelIds: string[], content: string, draft: any[]) => {
 		const threshold = $config?.features?.auto_project_message_threshold ?? 0;
 		if (!threshold || !$config?.features?.enable_tool_servers || !$config?.features?.enable_folders ||
 			($user?.role !== 'admin' && $user?.permissions?.features?.folders === false) ||
@@ -3971,9 +3997,15 @@
 		if (!id || !isSavedChatId(id) || $chatId !== id) return;
 		const folder = await promoteQuickChat(localStorage.token, id, {
 			parent_id: parentId, prompt_excerpt: content, model_ids: modelIds, terminal_ids: terminals,
+			workspace_files: draft.flatMap((file) => {
+				const machine = machineIdOf(file);
+				return file.type === 'filesystem' && file.session_id === id && machine
+					? [{ machine_id: machine, path: file.path || file.id }] : [];
+			}),
 			params: { ...$settings?.params, ...Object.fromEntries(Object.entries(params).filter(([, value]) => value != null)) }
 		});
 		if (!folder || $chatId !== id) return id;
+		applyFileHandoff(folder, id, draft);
 		chatFolder = folder;
 		chatFolderChatId = id;
 		chat = { user_id: $user.id, ...chat, id, folder_id: folder.id };
@@ -3999,10 +4031,10 @@
 		const submissionHistory = history;
 		const currentId = history.currentId;
 		const overrideModel = atSelectedModel?.id;
-		const preparedId = await maybePromoteQuickChat(currentId, overrideModel ? [overrideModel] : selectedModels, inputContent);
+		const _files = structuredClone(inputFiles);
+		const preparedId = await maybePromoteQuickChat(currentId, overrideModel ? [overrideModel] : selectedModels, inputContent, _files);
 		if ($chatId !== (preparedId ?? submissionId) || history !== submissionHistory || history.currentId !== currentId)
 			return { status: 'rejected' as const };
-		const _files = structuredClone(inputFiles);
 
 		chatFiles.push(
 			..._files.filter(
@@ -4809,7 +4841,7 @@
 	) => {
 		const parent = _history.messages[parentId];
 		if (parent?.files?.some((file: any) => file.type === 'filesystem')) {
-			const attached = parent.files.filter((file: any) => file.type === 'filesystem');
+			const attached = parent.files.filter((file: any) => file.type === 'filesystem' && !file.handoff_error);
 			const machine = machineIdOf(attached.find((file: any) => machineIdOf(file)));
 			if (
 				attached.some(
@@ -5035,7 +5067,7 @@
 		const responseMessage = _history.messages[responseMessageId];
 		const userMessage = _history.messages[responseMessage.parentId];
 		const filesystemAttachment = userMessage?.files?.find(
-			(file: any) => file.type === 'filesystem'
+			(file: any) => file.type === 'filesystem' && !file.handoff_error
 		);
 		const requestMachineId = machineIdOf(filesystemAttachment) ?? project?.terminal_id ?? null;
 		const requestMachineCwd =

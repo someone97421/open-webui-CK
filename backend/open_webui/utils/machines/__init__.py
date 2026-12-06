@@ -16,7 +16,7 @@ from fastapi import HTTPException
 from open_webui.env import AIOHTTP_CLIENT_SESSION_SSL, AIOHTTP_CLIENT_TIMEOUT_MACHINE, ENABLE_TOOL_SERVERS
 from open_webui.utils.headers import bearer_auth_header
 from open_webui.utils.chat_id import is_saved_chat_id
-from open_webui.utils.terminal_identity import terminal_identity_headers
+from open_webui.utils.terminal_identity import prepare_terminal_identity, terminal_identity_headers
 from open_webui.utils.terminal_client import get_machine_client, get_machine_connections
 from open_webui.utils.skill_files import (
     SKILL_CONTENT_MAX_CHARS,
@@ -426,6 +426,14 @@ async def find_terminal_connection(user, terminal_id, metadata=None, request=Non
 
 
 async def resolve_terminal_connection(request, user, metadata):
+    prepared = await prepare_terminal_connection(request, user, metadata)
+    if prepared:
+        connection, headers, cookies = prepared
+        return connection, headers(), cookies
+    return None
+
+
+async def prepare_terminal_connection(request, user, metadata):
     """Resolve an authorized backend connection and trusted instance headers."""
     metadata = metadata or {}
     terminal_id = machine_id_of(metadata)
@@ -446,10 +454,9 @@ async def resolve_terminal_connection(request, user, metadata):
         )
         headers.update(terminal_headers(connection))
         headers['Accept'] = 'application/json'
-        headers = await terminal_identity_headers(request, connection, user_model, metadata.get('chat_id'), headers)
-        if connection.get('instance_user_id'):
-            headers['X-User-Id'] = connection['instance_user_id']
-        return connection, headers, cookies
+        issue = await prepare_terminal_identity(request, connection, user_model, metadata.get('chat_id'), headers)
+        instance = connection.get('instance_user_id')
+        return connection, (lambda: {**issue(), 'X-User-Id': instance}) if instance else issue, cookies
     return None
 
 
@@ -461,6 +468,7 @@ async def get_terminal_json(
     extra_params: dict | None = None,
     *,
     file: dict | None = None,
+    stream_file: tuple[str, object, str] | None = None,
     method: str = 'GET',
     body: dict | None = None,
 ):
@@ -492,6 +500,11 @@ async def get_terminal_json(
             body = aiohttp.FormData(quote_fields=False)
             upload = open(local_path, 'rb')
             headers = {key: value for key, value in headers.items() if key.lower() != 'content-type'}
+        elif stream_file is not None:
+            filename, stream, content_type = stream_file
+            body = aiohttp.FormData(quote_fields=False)
+            body.add_field('file', stream, filename=filename, content_type=content_type)
+            headers = {key: value for key, value in headers.items() if key.lower() != 'content-type'}
         timeout = aiohttp.ClientTimeout(total=AIOHTTP_CLIENT_TIMEOUT_MACHINE)
         try:
             if upload is not None:
@@ -507,15 +520,17 @@ async def get_terminal_json(
                 trust_env=True,
             ) as session:
                 async with session.request(
-                    'POST' if file else method,
+                    'POST' if file or stream_file else method,
                     f'{get_terminal_server_url(connection)}{path}',
                     headers=headers,
                     cookies=cookies,
                     data=body,
-                    json=None if file else json_body,
+                    json=None if file or stream_file else json_body,
                     ssl=AIOHTTP_CLIENT_SESSION_TOOL_SERVER_SSL,
                     allow_redirects=False,
                 ) as response:
+                    if stream_file is not None:
+                        response.raise_for_status()
                     return await response.json() if 200 <= response.status < 300 else None
         except TimeoutError as error:
             raise TimeoutError(
@@ -606,6 +621,33 @@ async def upload_files_to_terminal(request, user, files: list[dict], metadata: d
             entry['machine_error'] = entry['terminal_error'] = (
                 'File saved in Open WebUI, but the selected terminal is unavailable.'
             )
+
+
+async def copy_terminal_attachment(request, user, source, path: str, destination: dict, upload_url: str) -> str:
+    """使用转项目前取得的源连接读取原件，用当前项目身份写入，按块传输。"""
+    from open_webui.env import AIOHTTP_CLIENT_SESSION_TOOL_SERVER_SSL
+    from open_webui.utils.terminal_client import get_terminal_client
+
+    connection, headers, cookies = source
+    url = get_terminal_server_url(connection)
+    async with get_terminal_client(
+        url, connection.get('instance_user_id') or user.id, service=connection.get('service', 'open_terminal'),
+        timeout=aiohttp.ClientTimeout(total=AIOHTTP_CLIENT_TIMEOUT_MACHINE), trust_env=True,
+    ) as session:
+        async with session.get(
+            f'{url}/files/view', params={'path': path}, headers=headers(), cookies=cookies,
+            ssl=AIOHTTP_CLIENT_SESSION_TOOL_SERVER_SSL, allow_redirects=False,
+        ) as response:
+            if response.status != 200:
+                raise ValueError(f'原件读取失败（HTTP {response.status}）')
+            filename = posixpath.basename(path.replace('\\', '/')).replace('\r', '_').replace('\n', '_')
+            result = await get_terminal_json(
+                request, user, destination, upload_url,
+                stream_file=(filename, response.content.iter_chunked(65536), response.content_type),
+            )
+            if not result or not result.get('path'):
+                raise ValueError('项目 Terminal 未返回文件路径')
+            return result['path']
 
 
 async def get_terminal_file_with_meta(

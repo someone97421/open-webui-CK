@@ -1776,6 +1776,8 @@ async def get_machine_tools(
     machine_id: str,
     user: UserModel,
     extra_params: dict,
+    *,
+    context: dict[str, str] | None = None,
 ) -> dict[str, dict] | tuple[dict[str, dict], str | None]:
     """Resolve tools for a terminal server identified by machine_id.
 
@@ -1879,7 +1881,12 @@ async def get_machine_tools(
         'Prefer exact paths returned by tools; never assume /mnt/data exists.'
     )
     if machine_cwd:
-        directory_hint = f'Current session working directory: {json.dumps(machine_cwd, ensure_ascii=False)}. ' + directory_hint
+        current_directory = f'Current session working directory: {json.dumps(machine_cwd, ensure_ascii=False)}.'
+        if context is None:
+            directory_hint = f'{current_directory} {directory_hint}'
+        else:
+            context['terminal_working_directory'] = current_directory
+            directory_hint += ' Use the latest terminal_working_directory context for the current path.'
     tool_names = {spec['name'] for spec in specs}
     guidance = [directory_hint]
     if 'display_file' in tool_names:

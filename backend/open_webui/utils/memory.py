@@ -422,7 +422,7 @@ async def recall_memories(request, messages: list[dict], user, model: dict | Non
     return f'{MEMORY_CONTEXT_OPEN}\n{rendered}\n{MEMORY_CONTEXT_CLOSE}'
 
 
-async def add_memory_context(request, form_data: dict, user, model: dict | None = None):
+async def add_memory_context(request, form_data: dict, user, model: dict | None = None, *, snapshot: dict | None = None):
     context = await recall_memories(request, form_data.get('messages', []), user, model)
     target = get_last_user_message_item(form_data.get('messages', []))
     if context and target is not None:
@@ -430,6 +430,8 @@ async def add_memory_context(request, form_data: dict, user, model: dict | None 
         target['content'] = (
             [*content, {'type': 'text', 'text': context}] if isinstance(content, list) else f'{content}\n{context}'
         )
+        if snapshot is not None:
+            snapshot['memory'] = context
     return form_data
 
 

@@ -1164,6 +1164,13 @@ class ChatTable:
             for message_id, message in {**existing, **incoming}.items()
             if isinstance(message, dict)
         }
+        # 全量历史可能来自尚未收到最终回执的标签页；保留服务端已写入的回复上下文。
+        for mid in existing.keys() & incoming.keys() & merged.keys():
+            previous = existing[mid]
+            if previous.get('role') == merged[mid].get('role') == 'assistant':
+                meta = previous.get('meta') or {}
+                if 'input_context' in meta:
+                    merged[mid]['meta'] = {**(merged[mid].get('meta') or {}), 'input_context': meta['input_context']}
 
         for message_id, message in merged.items():
             parent_id = message.get('parentId')
@@ -1230,7 +1237,7 @@ class ChatTable:
             existing_meta = existing_meta if isinstance(existing_meta, dict) else {}
             incoming_meta = message.get('meta')
             if isinstance(incoming_meta, dict):
-                if set(incoming_meta) <= {'task_id', 'response_started_at', 'response_ended_at'}:
+                if set(incoming_meta) <= {'task_id', 'response_started_at', 'response_ended_at', 'input_context'}:
                     message = {**message, 'meta': {**existing_meta, **incoming_meta}}
                 else:
                     message = {
@@ -1238,7 +1245,7 @@ class ChatTable:
                         'meta': {
                             **{
                                 key: existing_meta[key]
-                                for key in ('voice', 'task_id', 'response_started_at', 'response_ended_at')
+                                for key in ('voice', 'task_id', 'response_started_at', 'response_ended_at', 'input_context')
                                 if key in existing_meta
                             },
                             **incoming_meta,

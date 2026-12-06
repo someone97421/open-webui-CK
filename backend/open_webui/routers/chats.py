@@ -63,7 +63,9 @@ from open_webui.utils.context_compaction import compact_chat_branch, get_chat_co
 from open_webui.utils.json_codec import JSONCodec
 from open_webui.utils.misc import get_message_list
 from open_webui.utils.models import get_all_models
-from open_webui.utils.project_chat import generate_project_details, unique_project_name
+from open_webui.utils.project_chat import (
+    WorkspaceFileTransfer, finish_workspace_handoff, generate_project_details, prepare_workspace_handoff, unique_project_name,
+)
 from open_webui.utils.projects import (
     get_project_for_folder,
     project_config,
@@ -2632,12 +2634,22 @@ async def mark_chat_unread_by_id(
     }
 
 
+class DraftWorkspaceFile(BaseModel):
+    machine_id: str
+    path: str
+
+
+class PromotedProject(FolderModel):
+    file_handoff: list[WorkspaceFileTransfer] = Field(default_factory=list)
+
+
 class QuickChatProjectForm(BaseModel):
     parent_id: str | None = None
     prompt_excerpt: str = ''
     model_ids: list[str] = Field(min_length=1)
     params: dict
     terminal_ids: list[str]
+    workspace_files: list[DraftWorkspaceFile] = Field(default_factory=list)
 
 
 class ContinueInProjectForm(BaseModel):
@@ -2648,11 +2660,13 @@ class ContinueInProjectForm(BaseModel):
 async def existing_chat_project(chat, user, db):
     folder = await db.get(Folder, chat.folder_id) if chat and chat.folder_id else None
     if folder and folder.user_id == user.id and project_config(folder):
-        return FolderModel.model_validate(folder)
+        saved = (chat.meta or {}).get('workspace_handoff') or {}
+        files = saved['files'] if saved.get('project_id') == folder.id else []
+        return PromotedProject(**FolderModel.model_validate(folder).model_dump(), file_handoff=files)
     raise HTTPException(status_code=409, detail='会话归属已变更，请刷新后继续。')
 
 
-@router.post('/{id}/auto-project', response_model=FolderModel | None)
+@router.post('/{id}/auto-project', response_model=PromotedProject | None)
 async def promote_quick_chat(
     id: str, form_data: QuickChatProjectForm, request: Request, background_tasks: BackgroundTasks,
     user=Depends(get_verified_user), db: AsyncSession = Depends(get_async_session),
@@ -2660,7 +2674,7 @@ async def promote_quick_chat(
     return await create_project_from_quick_chat(id, request, user, db, background_tasks.add_task, automatic=form_data)
 
 
-@router.post('/{id}/continue-in-project', response_model=FolderModel)
+@router.post('/{id}/continue-in-project', response_model=PromotedProject)
 async def continue_chat_in_project(
     id: str, form_data: ContinueInProjectForm, request: Request, background_tasks: BackgroundTasks,
     user=Depends(get_verified_user), db: AsyncSession = Depends(get_async_session),
@@ -2673,6 +2687,16 @@ async def continue_chat_in_project(
 async def create_project_from_quick_chat(
     id, request, user, db, schedule_details, *, automatic=None, parent_id=None, model_id=None, from_tool=False,
 ):
+    from open_webui.utils.project_chat import promotion_lock
+
+    async with promotion_lock(request.app.state.redis, id):
+        return await _promote_quick_chat(
+            id, request, user, db, schedule_details, automatic=automatic, parent_id=parent_id,
+            model_id=model_id, from_tool=from_tool,
+        )
+
+
+async def _promote_quick_chat(id, request, user, db, schedule_details, *, automatic, parent_id, model_id, from_tool):
     from open_webui.routers.folders import check_folders_permission
 
     def unavailable(detail):
@@ -2735,6 +2759,11 @@ async def create_project_from_quick_chat(
     else:
         return unavailable('没有可用的项目 Terminal。')
 
+    draft = [{'type': 'filesystem', 'session_id': id, **file.model_dump()} for file in automatic.workspace_files] if automatic else []
+    transfers, sources = await prepare_workspace_handoff(
+        request, user, id, model_ids[0], [*history, {'role': 'user', 'files': draft}],
+    )
+
     project_id = str(uuid4())
     # 先取得会话写锁，避免两个标签页各自创建一个项目。
     claimed = await db.scalar(
@@ -2764,16 +2793,22 @@ async def create_project_from_quick_chat(
     body = dict(claimed.chat)
     bind_project_chat(body, terminal_id)
     claimed.chat = body
+    if transfers:
+        claimed.meta = {**(claimed.meta or {}), 'workspace_handoff': {
+            'project_id': project_id,
+            'files': [item.model_dump() | {'error': '尚未收到项目文件回执'} for item in transfers.values()],
+        }}
     db.add(Folder(**project.model_dump()))
     await db.commit()
+    await finish_workspace_handoff(request, user, id, project_id, terminal_id, transfers, sources, db)
+    project = PromotedProject(**project.model_dump(), file_handoff=list(transfers.values()))
     await publish_event(request, EVENTS.FOLDER_CREATED, actor=user, subject_id=project_id,
                         data={'name': name, 'parent_id': None, 'owner_id': user.id})
     await publish_event(request, EVENTS.CHAT_FOLDER_UPDATED, actor=user, subject_id=id, data={'folder_id': project_id})
     schedule_details(generate_project_details, request, user, project_id, name, model_ids[0], defaults, history, prompt_excerpt)
-    if automatic is None:
-        from open_webui.socket.main import emit_to_users
+    from open_webui.socket.main import emit_to_users
 
-        await emit_to_users('chat:project', {'chat_id': id, 'folder': project.model_dump()}, [user.id])
+    await emit_to_users('chat:project', {'chat_id': id, 'folder': project.model_dump()}, [user.id])
     return project
 
 

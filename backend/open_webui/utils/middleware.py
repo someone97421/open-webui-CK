@@ -13,7 +13,7 @@ import sys
 import textwrap
 import time
 from concurrent.futures import ThreadPoolExecutor
-from typing import Any, Optional
+from typing import Any, Literal, Optional
 from urllib.parse import unquote
 from uuid import uuid4
 
@@ -707,6 +707,7 @@ async def apply_source_context_to_messages(
     source_ids: dict,
     user_message: str,
     include_content: bool = True,
+    snapshot: dict | None = None,
 ) -> list:
     """
     Build source context from citation sources and apply to messages.
@@ -725,18 +726,13 @@ async def apply_source_context_to_messages(
     if not context:
         return messages
 
+    rendered = await rag_template(await Config.get('rag.template'), context, user_message)
     if RAG_SYSTEM_CONTEXT:
-        return add_or_update_system_message(
-            await rag_template(await Config.get('rag.template'), context, user_message),
-            messages,
-            append=True,
-        )
+        return add_or_update_system_message(rendered, messages, append=True)
     else:
-        return add_or_update_user_message(
-            await rag_template(await Config.get('rag.template'), context, user_message),
-            messages,
-            append=False,
-        )
+        if snapshot is not None and messages and messages[-1].get('role') == 'user':
+            snapshot['rag'] = rendered
+        return add_or_update_user_message(rendered, messages, append=False)
 
 
 async def tool_result_with_citations(name, params, result, tool, model, source_ids, user_message, event_emitter) -> str:
@@ -2073,8 +2069,71 @@ async def convert_url_images_to_base64(form_data, user=None, *, skip_user=False)
 MESSAGE_REPLAY_KEYS = ('id', 'role', 'content', 'output', 'files', 'contextSummary', 'usage', 'model', 'meta')
 
 
+def saved_replay_message(message: dict, viewer_id: str) -> dict:
+    result = {k: v for k, v in message.items() if k in MESSAGE_REPLAY_KEYS}
+    meta = result.get('meta')
+    if message.get('user_id') != viewer_id and meta and 'input_context' in meta:
+        result['meta'] = {k: v for k, v in meta.items() if k != 'input_context'}
+    return result
+
+
+def input_context_user_text(message: dict) -> str:
+    text = get_content_from_message(message)
+    skill = (message.get('meta') or {}).get('skills_create')
+    return skill['original_text'] if skill and text == skill.get('expanded_text') else text
+
+
+def get_input_contexts(messages: list[dict]) -> dict[str, dict]:
+    contexts = {}
+    user_message = None
+    for message in messages:
+        if message.get('role') == 'user':
+            user_message = message
+        elif message.get('role') == 'assistant' and user_message is not None:
+            snapshot = (message.get('meta') or {}).get('input_context')
+            if (
+                isinstance(snapshot, dict)
+                and user_message.get('id')
+                and snapshot.get('user_message_id') == user_message.get('id')
+                and snapshot.get('original_text') == input_context_user_text(user_message)
+            ):
+                contexts[user_message['id']] = snapshot
+    return contexts
+
+
+def replay_input_context(
+    messages: list[dict], user_messages: dict[str, dict], contexts: dict[str, dict], field: Literal['memory', 'rag']
+) -> set[str]:
+    rebound = set()
+    candidates = [message for message in messages if message.get('role') == 'user']
+    for message_id, snapshot in contexts.items():
+        previous = user_messages.get(message_id)
+        matches = [message for message in candidates if message is previous]
+        if not matches:
+            if any(mid != message_id and other == previous for mid, other in user_messages.items()):
+                continue  # 深拷贝后无法区分同文的不同消息，不串用快照。
+            matches = [message for message in candidates if message == previous]
+        if len(matches) != 1:
+            continue
+        message = matches[0]
+        candidates = [candidate for candidate in candidates if candidate is not message]
+        user_messages[message_id] = message
+        rebound.add(message_id)
+        context = snapshot.get(field)
+        if not isinstance(context, str) or not context:
+            continue
+        if field == 'memory':
+            content = message.get('content') or ''
+            message['content'] = (
+                [*content, {'type': 'text', 'text': context}] if isinstance(content, list) else f'{content}\n{context}'
+            )
+        else:
+            add_or_update_user_message(context, [message], append=False)
+    return rebound
+
+
 async def load_messages_from_db(
-    chat_id: str, message_id: str, citation_source_ids: Optional[dict] = None
+    chat_id: str, message_id: str, viewer_id: str, citation_source_ids: Optional[dict] = None
 ) -> Optional[list[dict]]:
     """
     Load the message chain from DB up to message_id,
@@ -2104,7 +2163,7 @@ async def load_messages_from_db(
             set_last_user_message_content(skills_create['expanded_text'], [msg])
 
     return [
-        {k: v for k, v in msg.items() if k in MESSAGE_REPLAY_KEYS} for msg in db_messages if not is_empty_reply(msg)
+        saved_replay_message(msg, viewer_id) for msg in db_messages if not is_empty_reply(msg)
     ]
 
 
@@ -2172,6 +2231,8 @@ def process_messages_with_output(
     reasoning_format: str | None = None,
     include_file_context: bool = False,
     attachment_refs: dict[int, list] | None = None,
+    context_tools: dict[str, str] | None = None,
+    user_messages: dict[str, dict] | None = None,
 ) -> list[dict]:
     """
     Process messages with OR-aligned output items for LLM consumption.
@@ -2216,6 +2277,7 @@ def process_messages_with_output(
                 raw=True,
                 reasoning_format=reasoning_format,
                 flatten_tool_images=True,
+                context_tools=context_tools,
             )
             if output_messages:
                 processed.extend(output_messages)
@@ -2228,6 +2290,8 @@ def process_messages_with_output(
         for key in ('id', 'output', 'model', 'contextSummary', 'context_summary', 'usage', 'meta'):
             clean_message.pop(key, None)
         processed.append(clean_message)
+        if user_messages is not None and message.get('role') == 'user' and message.get('id'):
+            user_messages[message['id']] = clean_message
         processed.extend(speech)
 
     if include_file_context:
@@ -2301,7 +2365,7 @@ async def apply_project_continuation(request, form_data, user, metadata, extra_p
     ) if saved_chat else {}
     instructions = [
         'This conversation has moved to a project. Continue the current task with the project Terminal. '
-        'Previous quick-chat execution used Pyodide and does not share this filesystem.',
+        'Use the project paths for transferred attachments, not the original quick-chat paths.',
     ]
     if machine_prompt:
         instructions.append(machine_prompt)
@@ -2339,7 +2403,7 @@ async def process_chat_payload(request, form_data, user, metadata, model, *, bro
         routing_form_data = form_data
         # Saved chats send only the system prompt; route on the stored conversation.
         if is_saved_chat_id(metadata.get('chat_id')) and metadata.get('user_message_id'):
-            db_messages = await load_messages_from_db(metadata['chat_id'], metadata['user_message_id'])
+            db_messages = await load_messages_from_db(metadata['chat_id'], metadata['user_message_id'], user.id)
             if db_messages:
                 routing_form_data = {**form_data, 'messages': db_messages}
         selected_model_id, strategy = await resolve_router_model(model['id'], routing_form_data, user)
@@ -2368,6 +2432,7 @@ async def process_chat_payload(request, form_data, user, metadata, model, *, bro
     chat_id = metadata.get('chat_id')
     user_message_id = metadata.get('user_message_id')
     pending_assistant_message = None
+    continuation_sources = []
     chat = await Chats.get_chat_payload_state(chat_id) if is_saved_chat_id(chat_id) else None
     is_note_chat = bool(chat and (chat.meta or {}).get('internal') is True and (chat.meta or {}).get('type') == 'note')
     use_builtin_tools = is_note_chat or (
@@ -2382,7 +2447,7 @@ async def process_chat_payload(request, form_data, user, metadata, model, *, bro
     if is_saved_chat_id(chat_id) and user_message_id:
         # Earlier turns replay their <source> ids, so this turn's sources continue that numbering.
         metadata['citation_source_ids'] = {}
-        db_messages = await load_messages_from_db(chat_id, user_message_id, metadata['citation_source_ids'])
+        db_messages = await load_messages_from_db(chat_id, user_message_id, user.id, metadata['citation_source_ids'])
         if db_messages:
             # Continue: frontend sends assistant_message_id when continuing
             # an existing response. Load its content so the LLM sees prior output.
@@ -2401,7 +2466,8 @@ async def process_chat_payload(request, form_data, user, metadata, model, *, bro
                         and not pending_tool_calls(output)
                     ):
                         return form_data, metadata, [], True
-                    assistant_message = {k: v for k, v in assistant_message.items() if k in MESSAGE_REPLAY_KEYS}
+                    continuation_sources = assistant_message.get('sources') or []
+                    assistant_message = saved_replay_message(assistant_message, user.id)
                     db_messages.append(assistant_message)
                     output = assistant_message.get('output')
                     output = output if isinstance(output, list) else []
@@ -2413,7 +2479,7 @@ async def process_chat_payload(request, form_data, user, metadata, model, *, bro
             if regeneration_message_id:
                 regenerated_message = await Chats.get_message_by_id_and_message_id(chat_id, regeneration_message_id)
                 if regenerated_message and (regenerated_message.get('content') or regenerated_message.get('output')):
-                    db_messages.append({k: v for k, v in regenerated_message.items() if k in MESSAGE_REPLAY_KEYS})
+                    db_messages.append(saved_replay_message(regenerated_message, user.id))
 
             system_message = get_system_message(form_data.get('messages', []))
             form_data['messages'] = [system_message, *db_messages] if system_message else db_messages
@@ -2507,6 +2573,17 @@ async def process_chat_payload(request, form_data, user, metadata, model, *, bro
             compaction_messages = None
             log.exception('Context compaction failed; continuing with full chat history')
 
+
+    input_contexts = get_input_contexts(form_data.get('messages', []))
+    input_user = next(
+        (message for message in form_data.get('messages', []) if message.get('id') == user_message_id), None
+    )
+    input_snapshot = (
+        {'user_message_id': user_message_id, 'original_text': input_context_user_text(input_user)}
+        if user_message_id and input_user is not None and input_user is get_last_user_message_item(form_data['messages']) else None
+    )
+    context_user_messages = {}
+    metadata['context_tools'] = {}
     # Compact the full chain, but prepare history separately from the response being resumed.
     if pending_assistant_message is not None:
         form_data['messages'] = [
@@ -2530,6 +2607,8 @@ async def process_chat_payload(request, form_data, user, metadata, model, *, bro
         reasoning_format=get_reasoning_format(model),
         include_file_context=metadata['include_file_context'],
         attachment_refs=gemini_attachment_refs,
+        context_tools=metadata['context_tools'],
+        user_messages=context_user_messages,
     )
     form_data['messages'] = sanitize_tool_pairs(form_data['messages'])
     history_messages = [message for message in form_data['messages'] if message.get('role') != 'system']
@@ -2719,9 +2798,11 @@ async def process_chat_payload(request, form_data, user, metadata, model, *, bro
     form_data['machine_id'] = form_data['terminal_id'] = selected_machine_id
     metadata['machine_id'] = metadata['terminal_id'] = selected_machine_id
     if project_settings and selected_machine_id and harness_chat and attachment_messages and saved_chat:
-        from open_webui.utils.project_chat import import_project_chat_files
+        from open_webui.utils.project_chat import import_project_chat_files, workspace_handoff_notice
 
         imported_paths = await import_project_chat_files(request, user, project, saved_chat, metadata, attachment_messages)
+        if notice := workspace_handoff_notice(saved_chat, chat_id, project.id, selected_machine_id, attachment_messages):
+            form_data['messages'] = add_or_update_system_message(notice, form_data['messages'], append=True)
         if imported_paths:
             form_data['messages'] = add_or_update_system_message(
                 'Original attachments copied from this chat to the project workspace. '
@@ -2737,11 +2818,16 @@ async def process_chat_payload(request, form_data, user, metadata, model, *, bro
         )
         metadata['code_interpreter_engine'] = 'pyodide'
     extra_params['__features__'] = features
+    if input_snapshot is not None and context_user_messages.get(user_message_id) != get_last_user_message_item(form_data['messages']):
+        input_snapshot = None
+    replayed_context_ids = replay_input_context(form_data['messages'], context_user_messages, input_contexts, 'memory')
+    reuse_input_context = not regeneration_prompt and user_message_id in replayed_context_ids
+    replay_retrieval = reuse_input_context and not RAG_SYSTEM_CONTEXT and 'rag' in input_contexts[user_message_id]
     if features:
-        if not use_builtin_tools and await memory_context_enabled(user, features):
-            form_data = await add_memory_context(request, form_data, user, model)
+        if not reuse_input_context and not use_builtin_tools and await memory_context_enabled(user, features):
+            form_data = await add_memory_context(request, form_data, user, model, snapshot=input_snapshot)
 
-        if 'web_search' in features and features['web_search'] and await Config.get('web.search.enable'):
+        if not replay_retrieval and features.get('web_search') and await Config.get('web.search.enable'):
             # features is client-supplied; re-check the permission the native FC path enforces.
             if getattr(user, 'role', None) == 'admin' or await has_permission(
                 getattr(user, 'id', ''),
@@ -3186,6 +3272,7 @@ async def process_chat_payload(request, form_data, user, metadata, model, *, bro
                     machine_id,
                     user,
                     extra_params,
+                    context=manifests,
                 )
                 if isinstance(machine_result, tuple):
                     machine_tools, machine_system_prompt = machine_result
@@ -3276,7 +3363,12 @@ async def process_chat_payload(request, form_data, user, metadata, model, *, bro
                     metadata['project_continuation'] = {
                         'folder_id': folder.id, 'attachment_messages': attachment_messages,
                     }
-                    return {'project_id': folder.id, 'message': 'Continue the current task using the project Terminal in the next round.'}
+                    return {
+                        'project_id': folder.id,
+                        'file_handoff': [item.model_dump(exclude_none=True) for item in folder.file_handoff],
+                        'message': 'Continue the task in the project Terminal. Use the returned path for each transferred '
+                                   'file. If a required file failed, report only that file, not the successful ones.',
+                    }
 
                 builtin_tools['continue_in_project'] = {
                     'tool_id': 'builtin:continue_in_project',
@@ -3351,7 +3443,7 @@ async def process_chat_payload(request, form_data, user, metadata, model, *, bro
 
     file_context_enabled = is_file_context_enabled(model, metadata)
 
-    if file_context_enabled:
+    if file_context_enabled and not replay_retrieval:
         try:
             if gemini_media:
                 rag_files = [
@@ -3370,17 +3462,34 @@ async def process_chat_payload(request, form_data, user, metadata, model, *, bro
 
     # Compaction summarizes the user's text without injected retrieval context.
     metadata['base_user_prompt'] = get_last_user_message(form_data['messages'])
+    if replay_retrieval:
+        sources = continuation_sources
+        for source in sources:
+            get_citation_ids(source, metadata.setdefault('citation_source_ids', {}))
     metadata['sources'] = sources[:] if sources else []
 
     # If context is not empty, insert it into the messages
-    if sources and prompt:
+    if sources and prompt and not replay_retrieval:
         form_data['messages'] = await apply_source_context_to_messages(
             request,
             form_data['messages'],
             sources,
             metadata.setdefault('citation_source_ids', {}),
             prompt,
+            snapshot=input_snapshot,
         )
+    replay_input_context(form_data['messages'], context_user_messages, input_contexts, 'rag')
+    response_snapshot = input_snapshot if not reuse_input_context else None
+    if metadata.get('regeneration_message_id') and user_message_id in replayed_context_ids:
+        response_snapshot = input_contexts[user_message_id]
+    if response_snapshot and any(key in response_snapshot for key in ('memory', 'rag')):
+        message_meta = {'input_context': response_snapshot}
+        if is_saved_chat_id(chat_id) and metadata.get('message_id'):
+            await Chats.upsert_message_to_chat_by_id_and_message_id(
+                chat_id, metadata['message_id'], {'meta': message_meta}, touch=False,
+            )
+        if event_emitter:
+            await event_emitter({'type': 'chat:completion', 'data': {'meta': message_meta}})
 
     # If there are citations, add them to the data_items
     sources = [
@@ -3415,7 +3524,10 @@ async def process_chat_payload(request, form_data, user, metadata, model, *, bro
         if isinstance(assistant_message.get('output'), list):
             assistant_message['output'] = strip_tool_images(assistant_message['output'], model)
         form_data['messages'].extend(
-            process_messages_with_output([assistant_message], reasoning_format=get_reasoning_format(model))
+            process_messages_with_output(
+                [assistant_message], reasoning_format=get_reasoning_format(model),
+                context_tools=metadata['context_tools'],
+            )
         )
         await convert_url_images_to_base64(form_data, user=user, skip_user=gemini_media)
 
@@ -3473,6 +3585,8 @@ async def process_chat_payload(request, form_data, user, metadata, model, *, bro
     if use_builtin_tools and not metadata.get('assistant_message_id') and await memory_context_enabled(user, features):
         initial_output.extend(await preload_memory(request, form_data['messages'], user, model))
     for name, manifest in manifests.items():
+        if name == 'terminal_working_directory' and metadata.get('assistant_message_id'):
+            continue
         if get_last_tool_result(form_data['messages'], name) != manifest:
             initial_output.extend(hidden_tool_result(name, manifest))
     if skill_tools_enabled and not metadata.get('assistant_message_id'):
@@ -3485,7 +3599,10 @@ async def process_chat_payload(request, form_data, user, metadata, model, *, bro
         )
     if initial_output:
         form_data['messages'].extend(
-            convert_output_to_messages(initial_output, raw=True, reasoning_format=get_reasoning_format(model))
+            convert_output_to_messages(
+                initial_output, raw=True, reasoning_format=get_reasoning_format(model),
+                context_tools=metadata['context_tools'],
+            )
         )
     metadata['initial_output'] = initial_output
 
@@ -3726,7 +3843,10 @@ async def resume_tool_calls(request, form_data, user, model, metadata, message) 
         'messages': copy.deepcopy(
             [
                 *form_data['messages'],
-                *process_messages_with_output([assistant_message], reasoning_format=get_reasoning_format(model)),
+                *process_messages_with_output(
+                    [assistant_message], reasoning_format=get_reasoning_format(model),
+                    context_tools=metadata.setdefault('context_tools', {}),
+                ),
             ]
         ),
     }

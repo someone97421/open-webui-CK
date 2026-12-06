@@ -33,7 +33,7 @@
 | 手动 CI 与个人 Docker Hub 发布 | 保留个人验证与镜像分发 | 保留现有手动检查及 `docker-publish.yml`；不恢复上游通用发布、签名、Helm 派发、公共 Python 包发布或上游测试仓库调用，未经要求不触发 CI |
 | 本地镜像 `open-webui-ck:local` | 确保运行本地定制构建 | 不恢复默认拉取上游 WebUI 镜像 |
 | Chat 与项目工作区、文件交付 | 普通 Chat 的 Pyodide 按用户＋聊天隔离，同一账号的项目多聊天共用 Terminal 与 AGENTS.md，工具文件以正文附件交付，图片自动预览，可预览下载文件 | 保留项目归属、跨 scope 移动保护、归档、本人免审批删除和管理员管理权。上传前固定聊天 ID，新建文件按 Terminal 能力原子避让重名并使用返回路径，兼容旧版。保留浏览目录与 cwd 独立、图片调用来源、v2 签名与管理员声明、只读依赖。项目删除先清理工作区再清理记录，保留待删除重试。保留附件引用与图片预览、正文文件链接、文件库保存、HTML 聊天身份与 Range 转发，不恢复全站共用 /mnt |
-| 快速聊天自动转项目 | 所有用户（含管理员）按当前分支的用户消息数在原会话继续工作 | 管理员设置触发条数，默认第 6 条，0 关闭。发送前原子创建项目并绑定会话，沿用聊天标题、对话摘录、当前模型和参数。已有独立工作区文件、模型不支持 Terminal 或没有可用项目 Terminal 时继续快速聊天 |
+| 快速聊天转项目 | AI、手动或按当前分支消息数转入项目后，原会话继续使用附件 | 自动转换默认第 6 条，0 关闭；保留原子绑定、聊天摘录、模型与参数。当前分支引用的 Terminal 原件（含触发自动转换的草稿附件）按原聊天身份读取，按新项目身份避让重名写入，以返回路径更新引用，逐份报告失败。保留独立 Pyodide 工作区保护和普通文件库附件导入 |
 | 会话按需创建与空会话清理 | 避免浏览面板产生空记录，同时保留草稿和工作区文件 | 仅清理当前页面新建且离开时确认无内容的会话，不按年龄扫描历史记录；保留 `workspace_has_files` 写入前持久化、`empty_only` 删除及事务内消息检查，保护内部、定时及含关联内容的会话 |
 | 网页聊天原生 Anthropic Messages | 直接连接 Claude，保留思考签名与工具续聊 | 保留 `api_type=messages`、请求与流式适配及签名历史回传，不回退为仅入站 Messages 兼容 |
 | 连接显示名称与 Gemini 原生聊天 | 同地址的不同协议可独立命名，Gemini 可使用思考摘要、工具续聊及音视频原件 | 保留按连接索引保存的 `name` / `api_type=gemini`、原生模型发现与流式转换、按模型回放的签名和并行工具结果。优先使用新型号思考级别，已知旧型号适配预算。保留附件权限检查、18 MiB 请求体上限与媒体失败回退 |
@@ -48,6 +48,7 @@
 | 运行中消息排队与补充输入 | 支持逐条排队、调整顺序和不中断当前任务的补充要求 | 保留按会话排队、逐轮自动发送、按任务及消息绑定的交付确认与失败保留，以及过程中的补充消息展示 |
 | 模型轮次有限重试与断流判定 | 断流、超时、限流、5xx 或模型回空时自动恢复，避免任务卡死或静默停止 | 保留 `utils/upstream_retry.py` 的 `RetryBudget`（每轮共享 `UPSTREAM_MAX_ATTEMPTS` 默认 5 次，指数退避 `UPSTREAM_RETRY_BASE_DELAY`/`UPSTREAM_RETRY_MAX_DELAY`，遵守 Retry-After）、首轮在 `main.py` 经 `request_with_retry` 发起并通过 `ctx['retry_budget']` 交给流式处理、`stream_round` 统一处理断流与空回合（仅思考也算空，第二次空回复起追加催促），重试前清空本轮输出并 flush；`interrupted` 断流标记、可重试流异常转断流、Anthropic 缺少 message_stop 抛 `StreamInterruptedError`；流式空闲超时 `AIOHTTP_CLIENT_STREAM_IDLE_TIMEOUT` 默认 120 秒；直连模型不重试；提示统一在循环结束后经 `round_notice` 发出 |
 | 模型原生音视频开关与 Terminal 任意文件获取 | 管理员按模型显式控制原生音频/视频输入（默认关闭），打通终端小体积音视频原生读取及主代理从终端获取任意格式文件，同时保证 API Key 不离开主程序 | 保留 `DEFAULT_CAPABILITIES` 与 `Capabilities.svelte` 中的 `native_audio` / `native_video` 默认关闭开关及可见性配置；保留 `files.py` 能力门控、`read_file` 透传 `X-Model-Media-Capabilities` 与工具音视频入库回放；保留 `builtin.py` 的 `fetch_terminal_file` 及 `tools.py` 自定义工具透明拉取终端文件桥接（不向终端同步工具与密钥） |
+| LLM 请求前缀稳定性 | 减少跨轮上下文格式漂移和动态目录导致的缓存损失，不改变中转协议参数 | 保留历史与本轮内部上下文的 `context_tools` 映射，区分带 `tool_id` 的真实隐藏工具；Terminal 目录按变化追加隐藏上下文；函数工具定义稳定排序且不移动供应商工具；回答 `meta.input_context` 保存检索／旧版记忆文本并按原阶段回放，绑定用户消息与原文，兼容旧记录、分支和临时聊天。不自动添加上游缓存参数；保留时间变量与系统级 RAG 的原有语义，以及 `backend/tests/test_prompt_cache*.py` 离线回归。 |
 
 后续魔改在此表持续登记核心功能、保留原因及同步注意事项。
 
@@ -73,5 +74,5 @@
 - 后端开发：在 `backend/` 执行 `python -m uvicorn open_webui.main:app --host 127.0.0.1 --port 8080 --reload`，或 WSL 中 `bash dev.sh`。
 - 前端构建：根目录 `npm run build`（先校验已提交的加密 WASM，再准备 Pyodide，输出 `build/`）。
 - 容器构建：根目录 `docker build -t open-webui-ck:local .`，或 `docker compose build open-webui`；启动前先完成本地构建。
-- 按需检查：`npm run check`；`npm run lint:frontend` 会改写文件；`ruff format --check backend`；前端测试一次性运行 `npm run test:frontend -- --run`，仓库未提供本地后端测试套件。
+- 按需检查：`npm run check`；`npm run lint:frontend` 会改写文件；`ruff format --check backend`；前端测试一次性运行 `npm run test:frontend -- --run`；缓存兼容离线回归使用 Python 3.12 执行 `python -B -m unittest discover -s backend/tests -p 'test_prompt_cache*.py' -v`，通过 AST 加载实际函数与请求组装片段，不替代完整服务集成测试。
 - 核心目录：`src/routes/` 页面与路由；`src/lib/` 组件、API、状态与加密；`backend/open_webui/` FastAPI、模型及检索；`backend/data/` 运行数据；`static/` 静态资源；`crypto/` 加密源码；`scripts/` 工程脚本；`docs/` 个人文档与同步记录。

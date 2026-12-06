@@ -1475,6 +1475,22 @@ def convert_responses_result(response: dict) -> dict:
     }
 
 
+def _sort_function_tool_definitions(tools: list) -> list:
+    """Sort standard function definitions by name without moving provider-specific tools."""
+    names_by_index = {
+        index: function['name']
+        for index, tool in enumerate(tools)
+        if isinstance(tool, dict)
+        and tool.get('type') == 'function'
+        and isinstance(function := tool.get('function'), dict)
+        and isinstance(function.get('name'), str)
+    }
+    ordered = list(tools)
+    for index, source_index in zip(names_by_index, sorted(names_by_index, key=names_by_index.__getitem__)):
+        ordered[index] = tools[source_index]
+    return ordered
+
+
 @router.post('/chat/completions')
 async def generate_chat_completion(
     request: Request,
@@ -1640,6 +1656,8 @@ async def generate_chat_completion_with_lookup(request, form_data, user, get_mod
         payload['add_generation_prompt'] = False
 
     omit_reasoning = omit_reasoning_params(payload)
+    if isinstance(payload.get('tools'), list):
+        payload['tools'] = _sort_function_tool_definitions(payload['tools'])
 
     requested_model = payload.get('model')
     is_streaming_request = bool(payload.get('stream', False))
@@ -1673,11 +1691,13 @@ async def generate_chat_completion_with_lookup(request, form_data, user, get_mod
                 request_url = f'{request_url}/chat/completions?api-version={api_version}'
     else:
         if is_messages or is_gemini:
-            context_tools = {
-                item['call_id']: item.get('name', '')
+            context_tools = dict((metadata or {}).get('context_tools', {}))
+            context_tools.update(
+                (item['call_id'], item.get('name', ''))
                 for item in (metadata or {}).get('initial_output', [])
                 if item.get('type') == 'function_call' and item.get('hidden') and item.get('call_id')
-            }
+                and not item.get('tool_id')
+            )
         if is_messages:
             try:
                 payload = convert_chat_completions_to_anthropic(payload, context_tools=context_tools)

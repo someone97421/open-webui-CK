@@ -476,6 +476,8 @@ def convert_output_to_messages(
     raw: bool = False,
     reasoning_format: str | None = None,
     flatten_tool_images: bool = False,
+    *,
+    context_tools: dict[str, str] | None = None,
 ) -> list[dict]:
     """
     Convert OR-aligned output items to OpenAI Chat Completion-format messages.
@@ -500,6 +502,8 @@ def convert_output_to_messages(
               (for vLLM and OpenRouter).
         flatten_tool_images: Move tool output images into a following user
             message for Chat Completions providers.
+        context_tools: If provided, collect synthetic hidden tool call IDs and
+            names separately from the returned messages.
     """
     if not output or not isinstance(output, list):
         return []
@@ -706,13 +710,17 @@ def convert_output_to_messages(
                 pending_content.append(text)
 
         elif item_type == 'function_call':
-            if not item.get('call_id') or item.get('status') not in {'completed', 'failed', 'rejected'}:
+            call_id = item.get('call_id')
+            # A model tool with a tool_id may be hidden in the UI, but is not synthetic context.
+            if context_tools is not None and item.get('hidden') is True and call_id and not item.get('tool_id'):
+                context_tools[call_id] = item.get('name', '')
+            if not call_id or item.get('status') not in {'completed', 'failed', 'rejected'}:
                 continue
 
             # Collect tool calls to batch into assistant message
             pending_tool_calls.append(
                 {
-                    'id': item.get('call_id', ''),
+                    'id': call_id,
                     'type': 'function',
                     'function': get_provider_function(item),
                 }
@@ -904,12 +912,13 @@ def merge_system_messages(messages: list[dict]) -> list[dict]:
 
 def update_message_content(message: dict, content: str, append: bool = True) -> dict:
     if isinstance(message['content'], list):
-        for item in message['content']:
+        parts = message['content']
+        for item in reversed(parts) if append else parts:
             if item['type'] == 'text':
-                if append:
-                    item['text'] = f'{item["text"]}\n{content}'
-                else:
-                    item['text'] = f'{content}\n{item["text"]}'
+                item['text'] = f'{item["text"]}\n{content}' if append else f'{content}\n{item["text"]}'
+                break
+        else:
+            parts.insert(len(parts) if append else 0, {'type': 'text', 'text': content})
     else:
         if append:
             message['content'] = f'{message["content"]}\n{content}'
