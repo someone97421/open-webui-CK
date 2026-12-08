@@ -102,18 +102,18 @@
 		return chatText.trim();
 	};
 
-	const downloadTxt = async () => {
+	const downloadText = async (format: 'txt' | 'md') => {
 		const chat = await getChatById(localStorage.token, chatId);
 		if (!chat) {
 			return;
 		}
 
 		const chatText = await getChatAsText(chat);
-		let blob = new Blob([chatText], {
-			type: 'text/plain'
+		const blob = new Blob([chatText], {
+			type: format === 'md' ? 'text/markdown;charset=utf-8' : 'text/plain'
 		});
 
-		saveAs(blob, `chat-${chat.chat.title}.txt`);
+		saveAs(blob, `chat-${chat.chat.title}.${format}`);
 	};
 
 	const downloadPdf = async () => {
@@ -247,11 +247,18 @@
 						role="menuitem"
 						draggable="false"
 						class="flex h-[1.6875rem] gap-2 items-center rounded-xl px-2 text-[0.8125rem] cursor-pointer hover:bg-base-100 dark:hover:bg-base-900 w-full"
-						on:click={() => {
-							downloadTxt();
-						}}
+						on:click={() => downloadText('txt')}
 					>
 						<div class="flex items-center line-clamp-1">{$i18n.t('Plain text (.txt)')}</div>
+					</button>
+
+					<button
+						role="menuitem"
+						draggable="false"
+						class="flex h-[1.6875rem] gap-2 items-center rounded-xl px-2 text-[0.8125rem] cursor-pointer hover:bg-base-100 dark:hover:bg-base-900 w-full"
+						on:click={() => downloadText('md')}
+					>
+						<div class="flex items-center line-clamp-1">Markdown (.md)</div>
 					</button>
 
 					<button
