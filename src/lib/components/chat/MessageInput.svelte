@@ -70,6 +70,7 @@
 		getWeekday,
 		isRasterImageContentType
 	} from '$lib/utils';
+	import { chatAttachmentImageUrl } from '$lib/utils/chatAttachmentImage';
 	import { uploadFile } from '$lib/apis/files';
 	import { filesystemFile, getCwd, templatesApi, uploadNewFileToMachine } from '$lib/apis/machines';
 	import { isSavedChatId } from '$lib/utils/chatId';
@@ -2184,6 +2185,7 @@
 							>
 								{#each messageQueue as queuedMessage, queueIndex (queuedMessage.id)}
 									<QueuedMessageItem
+										{chatId}
 										id={queuedMessage.id}
 										content={queuedMessage.prompt}
 										chips={queuedMessage.chips}
@@ -2280,11 +2282,8 @@
 									dir={$settings?.chatDirection ?? 'auto'}
 								>
 									{#each files as file, fileIdx}
-										{#if file.type === 'image' || isRasterImageContentType(file?.content_type)}
-											{@const fileUrl =
-												file.url.startsWith('data') || file.url.startsWith('http')
-													? file.url
-													: `${WEBUI_API_BASE_URL}/files/${file.url}${file?.content_type ? '/content' : ''}`}
+										{@const fileUrl = chatAttachmentImageUrl(file, chatId)}
+										{#if fileUrl}
 											<div class=" relative group">
 												<div class="relative flex items-center">
 													<Image

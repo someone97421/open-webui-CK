@@ -6,14 +6,14 @@
 	import GarbageBin from '$lib/components/icons/GarbageBin.svelte';
 	import EditPencil from '$lib/components/icons/EditPencil.svelte';
 	import ArrowForward from '$lib/components/icons/ArrowForward.svelte';
-	import { WEBUI_API_BASE_URL } from '$lib/constants';
-	import { isRasterImageContentType } from '$lib/utils';
+	import { chatAttachmentImageUrl } from '$lib/utils/chatAttachmentImage';
 	import ChipContent from '../Messages/ChipContent.svelte';
 	import type { InlineChipRange } from '$lib/utils/inlineChips';
 
 	const i18n = getContext<any>('i18n');
 
 	export let id: string;
+	export let chatId: string;
 	export let content: string;
 	export let chips: InlineChipRange[] | undefined = undefined;
 	export let files: any[] = [];
@@ -43,9 +43,8 @@
 		{#if files.length > 0}
 			<div class="flex items-center gap-1 shrink-0">
 				{#each files as file}
-					{#if file.type === 'image' || isRasterImageContentType(file?.content_type)}
-						{@const fileUrl = file.url?.startsWith('data') || file.url?.startsWith('http')
-							? file.url : `${WEBUI_API_BASE_URL}/files/${file.url}${file?.content_type ? '/content' : ''}`}
+					{@const fileUrl = chatAttachmentImageUrl(file, chatId)}
+					{#if fileUrl}
 						<div class="relative size-6 shrink-0 overflow-hidden rounded-lg border border-gray-100/60 bg-white/60 dark:border-white/[0.06] dark:bg-white/[0.025]">
 							<Image src={fileUrl} alt="" imageClassName="size-full object-cover" />
 							{#if file.status === 'uploading'}<Spinner className="size-3" />{/if}

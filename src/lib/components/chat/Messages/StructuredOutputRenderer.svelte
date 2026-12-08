@@ -4,8 +4,7 @@
 	import Collapsible from '$lib/components/common/Collapsible.svelte';
 	import Image from '$lib/components/common/Image.svelte';
 	import FileItem from '$lib/components/common/FileItem.svelte';
-	import { WEBUI_API_BASE_URL } from '$lib/constants';
-	import { isRasterImageContentType } from '$lib/utils';
+	import { chatAttachmentImageUrl } from '$lib/utils/chatAttachmentImage';
 	import ToolCallDisplay from '$lib/components/common/ToolCallDisplay.svelte';
 	import ToolOutputFile from './ToolOutputFile.svelte';
 	import VisualizationToolCall from './VisualizationToolCall.svelte';
@@ -145,9 +144,8 @@
 				</div>
 			{/if}
 			{#each displayItem.files as file}
-				{#if file.type === 'image' || isRasterImageContentType(file?.content_type)}
-					{@const fileUrl = file.url?.startsWith('data') || file.url?.startsWith('http')
-						? file.url : `${WEBUI_API_BASE_URL}/files/${file.url}${file?.content_type ? '/content' : ''}`}
+				{@const fileUrl = chatAttachmentImageUrl(file, chatId)}
+				{#if fileUrl}
 					<Image src={fileUrl} imageClassName="max-h-96 rounded-lg" />
 				{:else}
 					<FileItem item={file} url={file.url} name={file.name} type={file.type} size={file?.size} small={true} />
