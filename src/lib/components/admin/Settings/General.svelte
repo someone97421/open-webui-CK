@@ -339,8 +339,12 @@
 					<Switch bind:state={adminConfig.ENABLE_MESSAGE_RATING} ariaLabelledbyId={labelId} />
 				</AdminSettingRow>
 				<AdminSettingRow label={settingLabels.CHAT_WORKSPACE_ENGINE} let:labelId>
-					<SettingsSelect id={`${labelId}-control`} bind:value={adminConfig.CHAT_WORKSPACE_ENGINE} aria-labelledby={labelId}
-						placeholder={$i18n.t('settings.admin.general.chatWorkspaceEngine.hint')}>
+					<SettingsSelect
+						id={`${labelId}-control`}
+						bind:value={adminConfig.CHAT_WORKSPACE_ENGINE}
+						aria-labelledby={labelId}
+						placeholder={$i18n.t('settings.admin.general.chatWorkspaceEngine.hint')}
+					>
 						<option value="pyodide">Pyodide</option>
 						<option value="terminal">Terminal</option>
 					</SettingsSelect>
@@ -353,7 +357,7 @@
 					<Switch bind:state={adminConfig.ENABLE_FOLDERS} ariaLabelledbyId={labelId} />
 				</AdminSettingRow>
 
-				{#if adminConfig.ENABLE_FOLDERS && adminConfig.CHAT_WORKSPACE_ENGINE === 'pyodide'}
+				{#if adminConfig.ENABLE_FOLDERS}
 					<AdminSettingField
 						label={settingLabels.AUTO_PROJECT_MESSAGE_THRESHOLD}
 						forId="auto-project-message-threshold"
@@ -366,8 +370,6 @@
 							bind:value={adminConfig.AUTO_PROJECT_MESSAGE_THRESHOLD}
 						/>
 					</AdminSettingField>
-				{/if}
-				{#if adminConfig.ENABLE_FOLDERS}
 					<AdminSettingField
 						label={$i18n.t('settings.admin.general.folderMaxFileCount.label')}
 						description={$i18n.t('settings.admin.general.folderMaxFileCount.description')}

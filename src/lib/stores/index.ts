@@ -335,9 +335,12 @@ type OllamaModelDetails = {
 	quantization_level: string;
 };
 
+export type ChatWorkspaceEngine = 'pyodide' | 'terminal';
+
 type Settings = {
 	pinnedModels?: string[];
 	temporaryChatByDefault?: boolean;
+	chatWorkspaceEngine?: ChatWorkspaceEngine | null;
 	detectArtifacts?: boolean;
 	showUpdateToast?: boolean;
 	showChangelog?: boolean;
@@ -502,6 +505,7 @@ type Config = {
 		enable_tags_generation: boolean;
 		enable_version_update_check: boolean;
 		enable_pyodide_file_persistence?: boolean;
+		chat_workspace_engine?: ChatWorkspaceEngine;
 		folder_max_file_count?: number;
 		auto_project_message_threshold?: number;
 		websocket_heartbeat_interval?: number | null;

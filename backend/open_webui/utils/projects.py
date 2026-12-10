@@ -112,7 +112,10 @@ async def validate_project_terminal(request, user, terminal_id: str) -> dict:
 
 async def new_chat_workspace(request, user, folder_id=None, preferred=None):
     """固定普通聊天的连接；在线能力在首次实际使用时校验。"""
-    if await Config.get('chat.workspace_engine') != 'terminal' or (folder_id and await get_project_for_folder(folder_id)):
+    engine = (user.settings.ui or {}).get('chatWorkspaceEngine') if user.settings else None
+    if engine is None:
+        engine = await Config.get('chat.workspace_engine')
+    if engine != 'terminal' or (folder_id and await get_project_for_folder(folder_id)):
         return {}
     connections = await Config.get('machines.connections', []) or []
     group_ids = {group.id for group in await Groups.get_groups_by_member_id(user.id, include_inherited=True)}

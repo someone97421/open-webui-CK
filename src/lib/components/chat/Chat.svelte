@@ -664,7 +664,7 @@
 		($user?.role === 'admin' || $user?.role === 'user') &&
 		($chatId
 			? chat?.id === $chatId && chat.user_id === $user?.id && !chat.meta?.internal && chat.meta?.workspace_engine === 'terminal'
-			: $config?.features?.chat_workspace_engine === 'terminal');
+			: ($settings?.chatWorkspaceEngine ?? $config?.features?.chat_workspace_engine) === 'terminal');
 	$: accessibleChatMachines = $config?.features?.enable_tool_servers
 		? (($machines as MachineServer[] | null) ?? []).filter((machine) =>
 			!machine.template_id && machine.scope !== 'model' && machine.contexts?.chat !== false)

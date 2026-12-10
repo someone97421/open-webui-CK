@@ -7,7 +7,7 @@
 	import { getLanguages, changeLanguage } from '$lib/i18n';
 	const dispatch = createEventDispatcher();
 
-	import { config, models, settings, theme, user } from '$lib/stores';
+	import { config, models, settings, theme, user, type ChatWorkspaceEngine } from '$lib/stores';
 	import { DEFAULT_THEME_COLORS, getThemeColors, setTheme, setThemeColors } from '$lib/utils/theme';
 
 	const i18n: any = getContext('i18n');
@@ -40,6 +40,9 @@
 	let languages: Awaited<ReturnType<typeof getLanguages>> = [];
 	let lang = $i18n.language;
 	let system = '';
+	let chatWorkspaceEngine: ChatWorkspaceEngine | '' = $settings.chatWorkspaceEngine ?? '';
+	$: siteWorkspaceEngine =
+		$config?.features?.chat_workspace_engine === 'terminal' ? 'Terminal' : 'Pyodide';
 
 	let showAdvanced = false;
 
@@ -88,7 +91,7 @@
 	$: canEditParams = canEditParameters({ user: $user, config: $config });
 
 	const saveHandler = async () => {
-		const updated: Record<string, any> = {};
+		const updated: Record<string, any> = { chatWorkspaceEngine: chatWorkspaceEngine || null };
 		if (canEditSystemPrompt) {
 			updated.system = system !== '' ? system : null;
 		}
@@ -250,6 +253,25 @@
 					</a>
 				</div>
 			{/if}
+
+			<UserSettingRow
+				label={$i18n.t('settings.personal.general.chatWorkspaceEngine.label')}
+				let:labelId
+			>
+				<SettingsSelect
+					id={`${labelId}-control`}
+					bind:value={chatWorkspaceEngine}
+					placeholder={$i18n.t('settings.personal.general.chatWorkspaceEngine.hint')}
+				>
+					<option value="">
+						{$i18n.t('settings.personal.general.chatWorkspaceEngine.siteDefault', {
+							engine: siteWorkspaceEngine
+						})}
+					</option>
+					<option value="pyodide">Pyodide</option>
+					<option value="terminal">Terminal</option>
+				</SettingsSelect>
+			</UserSettingRow>
 		</UserSettingSection>
 
 		{#if canEditSystemPrompt}
