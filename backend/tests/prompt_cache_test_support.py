@@ -79,7 +79,7 @@ headers = _load(
 omit_reasoning_params = _load('utils/payload.py', 'omit_reasoning_params').omit_reasoning_params
 responses = _load(
     'routers/openai.py',
-    'is_openai_new_model RESPONSES_ALLOWED_FIELDS _normalize_stored_item convert_to_responses_payload '
+    'is_openai_new_model RESPONSES_ALLOWED_FIELDS _normalize_stored_item openai_media_part convert_to_responses_payload '
     '_sort_function_tool_definitions',
     **vars(misc), omit_reasoning_params=omit_reasoning_params,
 )
@@ -113,6 +113,7 @@ def route_payload(form_data, api_type):
         'convert_chat_completions_to_anthropic': anthropic.convert_chat_completions_to_anthropic,
         'convert_chat_completions_to_gemini': gemini.convert_chat_completions_to_gemini,
         'convert_to_responses_payload': responses.convert_to_responses_payload,
+        'openai_media_part': responses.openai_media_part,
         'prepare_anthropic_headers': headers.prepare_anthropic_headers,
         'gemini_transport': gemini_transport,
         'quote': quote,

@@ -32,7 +32,8 @@ from open_webui.routers.images import (
     upload_image,
 )
 from open_webui.storage.provider import Storage
-from open_webui.utils.gemini_transport import MAX_REQUEST_BYTES, is_valid_media_base64
+from open_webui.utils.gemini_transport import is_valid_media_base64
+from open_webui.utils.media_limits import media_limits
 from open_webui.utils.json_codec import dumps_bytes
 from open_webui.utils.misc import get_audio_content_type
 
@@ -301,8 +302,6 @@ async def get_image_base64_from_file_id(id: str, user=None) -> Optional[str]:
 
 
 GEMINI_MEDIA_FILE_LIMIT = 12 * 1024 * 1024
-# 预留至少 1 MiB 给文本、工具和 JSON 包装，最终按完整请求的实际字节数检查。
-GEMINI_MEDIA_REQUEST_BUDGET = MAX_REQUEST_BYTES - 1024 * 1024
 _GEMINI_MEDIA_ALIASES = {
     'audio/x-wav': 'audio/wav', 'audio/wave': 'audio/wav', 'audio/mp3': 'audio/mpeg',
     'audio/x-aiff': 'audio/aiff', 'audio/x-flac': 'audio/flac', 'audio/x-m4a': 'audio/mp4',
@@ -353,21 +352,36 @@ def _gemini_media_mime(content_type, filename: str = '') -> str:
     return _GEMINI_MEDIA_ALIASES.get(mime, mime)
 
 
-def model_native_media_capabilities(model: dict | None) -> dict[str, bool]:
+def model_media_protocol(request, model: dict) -> str | None:
+    if not model or model.get('pipe'):
+        return None
+    base_id = (model.get('info') or {}).get('base_model_id') or model.get('id')
+    connection = (
+        (getattr(request.app.state, 'OPENAI_MODELS', None) or {}).get(base_id)
+        or (getattr(request.app.state, 'MODELS', None) or {}).get(base_id, model)
+    )
+    if connection.get('owned_by') == 'ollama' or connection.get('pipe'):
+        return None
+    protocol = connection.get('api_type')
+    return protocol if protocol in ('gemini', 'responses', 'chat') else None
+
+
+def model_native_media_capabilities(model: dict | None, protocol: str | None) -> dict[str, bool]:
     caps = ((model or {}).get('info') or {}).get('meta', {}).get('capabilities') or {}
+    native = protocol is not None or bool(model and model.get('pipe'))
     return {
         'image': caps.get('vision', True) is not False,
-        'audio': caps.get('native_audio', False) is True,
-        'video': caps.get('native_video', False) is True,
+        'audio': native and caps.get('native_audio') is True,
+        'video': native and protocol != 'responses' and caps.get('native_video') is True,
     }
 
 
-def is_media_allowed_for_model(mime: str, model: dict | None) -> bool:
+def is_media_allowed_for_model(mime: str, model: dict, protocol: str) -> bool:
     if not _is_gemini_media(mime):
         return False
     if mime == 'application/pdf':
         return True
-    caps = model_native_media_capabilities(model)
+    caps = model_native_media_capabilities(model, protocol)
     kind = mime.split('/', 1)[0]
     return bool(caps.get(kind, False))
 
@@ -376,18 +390,27 @@ def _is_gemini_media(mime: str) -> bool:
     return mime == 'application/pdf' or (mime != 'image/svg+xml' and mime.startswith(('audio/', 'video/', 'image/')))
 
 
-def is_gemini_media_attachment(file: dict, model: dict | None = None) -> bool:
-    if file.get('type', 'file') not in ('file', 'doc', 'image'):
+def is_native_attachment(file: dict, protocol: str, model: dict | None = None) -> bool:
+    if file.get('type', 'file') not in ('file', 'doc', 'image', 'filesystem'):
         return False
     name = file.get('name')
     if file.get('type') == 'image':
-        return model_native_media_capabilities(model)['image'] if model is not None else True
+        return protocol == 'gemini' and (model is None or model_native_media_capabilities(model, protocol)['image'])
     mime = _gemini_media_mime(file.get('content_type'), name if isinstance(name, str) else '')
-    return is_media_allowed_for_model(mime, model) if model is not None else _is_gemini_media(mime)
+    if protocol != 'gemini' or file.get('type') == 'filesystem':
+        if not mime.startswith(('audio/', 'video/')):
+            return False
+    return is_media_allowed_for_model(mime, model, protocol) if model is not None else _is_gemini_media(mime)
 
 
 def _gemini_media_url(part: dict):
     kind = part.get('type')
+    audio = part.get('input_audio')
+    if kind == 'input_audio' and isinstance(audio, dict):
+        fmt, data = audio.get('format'), audio.get('data')
+        if isinstance(fmt, str) and isinstance(data, str):
+            return f'data:audio/{fmt};base64,{data}'
+        return None
     field = {
         'input_image': 'image_url',
         'input_audio': 'audio_url',
@@ -398,6 +421,7 @@ def _gemini_media_url(part: dict):
         return payload.get('url') or payload.get('file_data') or payload.get('file_id')
     return payload
 
+
 def _read_inline_media(path: str, mime: str, limit: int) -> str | None:
     with open(Storage.get_file(path), 'rb') as stream:
         raw = stream.read(limit + 1)
@@ -406,24 +430,29 @@ def _read_inline_media(path: str, mime: str, limit: int) -> str | None:
     return f'data:{mime};base64,{base64.b64encode(raw).decode("ascii")}'
 
 
-def _gemini_attachment_refs(files: list) -> list[dict]:
-    return [file for file in files if isinstance(file, dict) and file.get('type', 'file') in ('file', 'doc', 'image')]
+def _attachment_refs(files: list, protocol: str) -> list[dict]:
+    return [file for file in files if isinstance(file, dict) and (
+        is_native_attachment(file, protocol)
+        or (protocol == 'gemini' and file.get('type', 'file') in ('file', 'doc'))
+    )]
 
 
-def _gemini_attachment_id(file: dict) -> str | None:
+def _attachment_id(file: dict) -> str | None:
+    if file.get('type') == 'filesystem':
+        return file.get('path') or file.get('id')
     return _uploaded_file_id(file.get('id')) or _uploaded_file_id(file.get('url'))
 
 
-def merge_gemini_request_attachments(messages: list, files: list) -> None:
+def merge_native_request_attachments(messages: list, files: list, protocol: str) -> None:
     users = [message for message in messages if message.get('role') == 'user']
     if not users or not files:
         return
     existing_ids = {
-        _gemini_attachment_id(file) for message in users for file in _gemini_attachment_refs(message.get('files') or [])
+        _attachment_id(file) for message in users for file in _attachment_refs(message.get('files') or [], protocol)
     }
     attachments = list(users[-1].get('files') or [])
-    for file in _gemini_attachment_refs(files):
-        file_id = _gemini_attachment_id(file)
+    for file in _attachment_refs(files, protocol):
+        file_id = _attachment_id(file)
         if file_id and file_id not in existing_ids:
             attachments.append(file)
             existing_ids.add(file_id)
@@ -431,16 +460,23 @@ def merge_gemini_request_attachments(messages: list, files: list) -> None:
         users[-1]['files'] = attachments
 
 
-async def inline_gemini_attachments(
+async def inline_native_attachments(
     messages: list,
     user,
     attachment_refs: dict[int, list],
     *,
+    model: dict,
+    protocol: str,
+    request,
+    metadata: dict,
+    event_emitter=None,
     continuation_payload: dict | None = None,
-    model: dict | None = None,
 ) -> None:
-    remaining = GEMINI_MEDIA_REQUEST_BUDGET
-    if continuation_payload is not None:
+    limits = media_limits((model.get('info') or {}).get('meta'))
+    gemini = protocol == 'gemini'
+    # Gemini 为文本和工具预留空间，最终仍检查实际请求字节数。
+    remaining = limits['gemini'] - min(1024 ** 2, limits['gemini'] // 8) if gemini else None
+    if gemini and continuation_payload is not None:
         existing_media = 0
         for message in messages:
             content = message.get('content')
@@ -451,14 +487,35 @@ async def inline_gemini_attachments(
                         existing_media += len(url) + 128
         body = {key: value for key, value in continuation_payload.items() if key != 'metadata'}
         body_size = len(await asyncio.to_thread(dumps_bytes, body))
-        # The router measures the converted body. Reserve room for conversion and any late additions.
-        remaining = max(0, min(remaining - existing_media, MAX_REQUEST_BYTES - 1024 * 1024 - body_size))
+        remaining = max(0, remaining - max(existing_media, body_size))
     cache = {}
 
-    def raw_limit():
-        return min(GEMINI_MEDIA_FILE_LIMIT, max(0, remaining - 192) // 4 * 3)
+    def file_limit(mime):
+        return limits.get(mime.split('/', 1)[0], GEMINI_MEDIA_FILE_LIMIT)
 
-    def media_part(url, *, charge: bool = True):
+    def raw_limit(mime):
+        limit = file_limit(mime)
+        return limit if remaining is None else min(limit, max(0, remaining - 192) // 4 * 3)
+
+    warnings = set()
+
+    def omitted(name, reason, text=''):
+        notice = f'附件 {name[:200]} 未发送原件：{reason}'
+        if current_turn:
+            warnings.add(notice)
+        return {'type': 'text', 'text': f'[{notice}]' + (f'\n已有文本（可能截断）：\n{text}' if text else '')}
+
+    def unavailable(name, mime, size=None, text='', *, charge=True):
+        if protocol == 'responses' and mime.startswith('video/'):
+            return omitted(name, 'Responses 未启用视频整文件内联', text)
+        if not is_media_allowed_for_model(mime, model, protocol):
+            return skipped_disabled(name, mime, text)
+        if isinstance(size, int) and size > file_limit(mime):
+            return omitted(name, f'文件超过单文件上限 {file_limit(mime) / 1_000_000:g} MB', text)
+        if charge and gemini and (not raw_limit(mime) or (isinstance(size, int) and size > raw_limit(mime))):
+            return omitted(name, f'Gemini 请求剩余空间不足（整包上限 {limits["gemini"] / 1024 ** 2:g} MiB）', text)
+
+    def media_part(url, name, *, charge: bool = True):
         nonlocal remaining
         match = _GEMINI_DATA_URL.match(url)
         if not match or match.end() == len(url):
@@ -466,15 +523,14 @@ async def inline_gemini_attachments(
         mime = _gemini_media_mime(match[1])
         encoded_length = len(url) - match.end()
         padding = 2 if url.endswith('==') else 1 if url.endswith('=') else 0
-        if (
-            not _is_gemini_media(mime)
-            or not is_media_allowed_for_model(mime, model)
-            or encoded_length // 4 * 3 - padding > GEMINI_MEDIA_FILE_LIMIT
-            or not is_valid_media_base64(url, match.end())
-        ):
+        if not _is_gemini_media(mime) or not is_valid_media_base64(url, match.end()):
             return None
+        if not gemini and not mime.startswith(('audio/', 'video/')):
+            return None
+        if notice := unavailable(name, mime, encoded_length // 4 * 3 - padding, charge=charge):
+            return notice
         prefix = f'data:{mime};base64,'
-        if charge:
+        if charge and remaining is not None:
             cost = len(prefix) + encoded_length + 128
             if cost > remaining:
                 return None
@@ -504,10 +560,12 @@ async def inline_gemini_attachments(
                             '',
                         )
                     size = meta.get('size')
-                    limit = raw_limit()
-                    if is_media_allowed_for_model(mime, model) and file.path and limit and (
-                        0 < size <= limit if isinstance(size, int) else '://' not in file.path
-                    ):
+                    limit = raw_limit(mime)
+                    if not _is_gemini_media(mime) or (not gemini and not mime.startswith(('audio/', 'video/'))):
+                        return skipped(name) if hinted else None
+                    if notice := unavailable(name, mime, size, text):
+                        return notice
+                    if file.path and limit and (isinstance(size, int) or '://' not in file.path):
                         url = await asyncio.to_thread(_read_inline_media, file.path, mime, limit)
             except Exception:
                 pass
@@ -515,10 +573,31 @@ async def inline_gemini_attachments(
         mime, text, url = cache[file_id]
         if not hinted and not _is_gemini_media(mime):
             return None
-        if _is_gemini_media(mime) and not is_media_allowed_for_model(mime, model):
-            return skipped_disabled(name, mime, text)
-        part = media_part(url) if url else None
+        part = media_part(url, name) if url else None
         return part or skipped(name, text)
+
+    async def terminal_part(file, path, name, mime):
+        from open_webui.utils.machines import get_terminal_file_with_meta, machine_id_of
+
+        terminal = machine_id_of(metadata)
+        if (not terminal or not path or file.get('handoff_error') or machine_id_of(file) not in (None, terminal)
+                or file.get('session_id') not in (None, metadata.get('chat_id'))):
+            return skipped(name)
+        if notice := unavailable(name, mime, file.get('size')):
+            return notice
+        try:
+            raw, resolved, content_type = await get_terminal_file_with_meta(
+                request, user, metadata, path, max_bytes=raw_limit(mime), search_by_name=False,
+            )
+        except Exception:
+            return skipped(name)
+        actual = _gemini_media_mime(content_type, resolved)
+        if not actual.startswith(('audio/', 'video/')) or not raw:
+            return skipped(name)
+        if notice := unavailable(name, actual, len(raw)):
+            return notice
+        data = await asyncio.to_thread(base64.b64encode, raw)
+        return media_part(f'data:{actual};base64,{data.decode("ascii")}', name) or skipped(name)
 
     def skipped_disabled(name, mime='', text=''):
         kind_label = '音频' if mime.startswith('audio/') else '视频' if mime.startswith('video/') else '图像'
@@ -529,36 +608,30 @@ async def inline_gemini_attachments(
         return {'type': 'text', 'text': notice}
 
     def skipped(name, text=''):
-        notice = f'[附件 {name[:200]} 的原件未随本次请求发送。原件不可读取、格式不支持或超出媒体大小限额。]'
-        if text:
-            notice += '\n已有文本（可能截断）：\n' + text
-        return {'type': 'text', 'text': notice}
+        return omitted(name, '原件不可读取、格式不支持或超出媒体大小限额', text)
 
     # Prefer the latest user turn over earlier mentions of the same media.
-    media_part_types = (
-        'image_url', 'input_image', 'audio_url', 'input_audio', 'video_url', 'input_video', 'file', 'input_file'
-    )
+    media_part_types = ('audio_url', 'input_audio', 'video_url', 'input_video')
+    if gemini:
+        media_part_types += ('image_url', 'input_image', 'file', 'input_file')
+    current_turn = True
     for message in reversed(messages):
+        if message.get('role') == 'assistant':
+            current_turn = False
         if message.get('role') != 'user':
             continue
-        refs = _gemini_attachment_refs(attachment_refs.get(id(message), []))
+        refs = _attachment_refs(attachment_refs.get(id(message), []), protocol)
         content = message.get('content')
-        has_uninline_media = isinstance(content, list) and any(
-            isinstance(part, dict)
-            and part.get('type') in media_part_types
-            and not (isinstance(_gemini_media_url(part), str) and _gemini_media_url(part).startswith('data:'))
-            for part in content
-        )
-        if continuation_payload is not None and not refs and not has_uninline_media:
-            continue
-        if not refs and not isinstance(content, list):
+        if not refs and not (isinstance(content, list) and any(
+            isinstance(part, dict) and part.get('type') in media_part_types for part in content
+        )):
             continue
         parts = list(content) if isinstance(content, list) else [{'type': 'text', 'text': content}] if content else []
         ref_names = {
             key: file['name']
             for file in refs
             if isinstance(file.get('name'), str) and file['name']
-            for key in (_gemini_attachment_id(file), file.get('url'))
+            for key in (_attachment_id(file), file.get('url'))
             if isinstance(key, str) and key
         }
         seen = set()
@@ -568,33 +641,37 @@ async def inline_gemini_attachments(
             kind = part.get('type')
             if kind not in media_part_types:
                 continue
+            if kind == 'input_audio' and 'file_id' in part and 'input_audio' not in part:
+                continue
             url = _gemini_media_url(part)
             if not isinstance(url, str) or not url:
                 parts[index] = skipped('媒体')
                 continue
             file_id = _uploaded_file_id(url)
+            if not gemini and not file_id and url.startswith(('http://', 'https://')):
+                continue
             name = ref_names.get(file_id) or ref_names.get(url) or '媒体'
             seen.add(file_id or url)
             if file_id:
                 parts[index] = await uploaded_part(file_id, True, name)
             else:
                 already_inlined = continuation_payload is not None and url.startswith('data:')
+                if already_inlined and kind in ('image_url', 'input_image', 'file', 'input_file'):
+                    continue
+                if protocol == 'responses' and kind == 'input_audio' and part.get('format') and url.startswith('data:audio/'):
+                    checked = media_part(url, name, charge=not already_inlined)
+                    if not checked or checked['type'] != 'audio_url':
+                        parts[index] = checked or skipped(name)
+                    continue
                 data_url = url
                 if kind in ('image_url', 'input_image') and url.startswith(('http://', 'https://')):
-                    limit = raw_limit()
+                    limit = raw_limit('image')
                     data_url = await get_image_base64_from_url(url, user=user, max_bytes=limit) if limit else None
-                inlined_mime = ''
-                if isinstance(data_url, str) and data_url.startswith('data:'):
-                    m = _GEMINI_DATA_URL.match(data_url)
-                    inlined_mime = _gemini_media_mime(m[1]) if m else ''
-                if inlined_mime and _is_gemini_media(inlined_mime) and not is_media_allowed_for_model(inlined_mime, model):
-                    parts[index] = skipped_disabled(name, inlined_mime)
-                else:
-                    parts[index] = (
-                        media_part(data_url, charge=not already_inlined) if data_url else None
-                    ) or skipped(name)
+                parts[index] = (
+                    media_part(data_url, name, charge=not already_inlined) if data_url else None
+                ) or skipped(name)
         for file in refs:
-            file_id = _gemini_attachment_id(file)
+            file_id = _attachment_id(file)
             url = file.get('url')
             key = file_id or (url if isinstance(url, str) else None)
             if key and key in seen:
@@ -602,20 +679,18 @@ async def inline_gemini_attachments(
             seen.add(key)
             name = file.get('name')
             name = name if isinstance(name, str) and name else '媒体'
-            hinted = is_gemini_media_attachment(file)
+            hinted = is_native_attachment(file, protocol)
             hinted_mime = _gemini_media_mime(file.get('content_type'), name)
-            if file_id:
+            if file.get('type') == 'filesystem':
+                part = await terminal_part(file, file_id, name, hinted_mime)
+            elif file_id:
                 part = await uploaded_part(file_id, hinted, name)
             elif hinted and isinstance(url, str) and url.startswith('data:'):
-                if hinted_mime and not is_media_allowed_for_model(hinted_mime, model):
-                    part = skipped_disabled(name, hinted_mime)
-                else:
-                    part = media_part(url) or skipped(name)
+                part = media_part(url, name) or skipped(name)
+            elif hinted:
+                part = unavailable(name, hinted_mime, file.get('size')) or skipped(name)
             else:
-                if hinted and hinted_mime and not is_media_allowed_for_model(hinted_mime, model):
-                    part = skipped_disabled(name, hinted_mime)
-                else:
-                    part = skipped(name) if hinted else None
+                continue
             if part:
                 if part.get('type') in ('audio_url', 'video_url', 'file'):
                     cached_mime = cache[file_id][0] if file_id and file_id in cache else ''
@@ -628,3 +703,7 @@ async def inline_gemini_attachments(
                 parts.append(part)
         if parts:
             message['content'] = parts
+    if warnings and event_emitter:
+        await event_emitter({'type': 'notification', 'data': {
+            'type': 'warning', 'content': f'{model["id"]}：' + '；'.join(sorted(warnings)),
+        }})

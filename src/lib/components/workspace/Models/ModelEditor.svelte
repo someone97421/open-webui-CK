@@ -53,7 +53,9 @@
 	import SkillsSelector from '$lib/components/workspace/Models/SkillsSelector.svelte';
 	import FiltersSelector from '$lib/components/workspace/Models/FiltersSelector.svelte';
 	import ActionsSelector from '$lib/components/workspace/Models/ActionsSelector.svelte';
-	import Capabilities from '$lib/components/workspace/Models/Capabilities.svelte';
+	import Capabilities, {
+		type MediaLimits
+	} from '$lib/components/workspace/Models/Capabilities.svelte';
 	import Textarea from '$lib/components/common/Textarea.svelte';
 	import AccessControl from '../common/AccessControl.svelte';
 	import Spinner from '$lib/components/common/Spinner.svelte';
@@ -205,6 +207,7 @@
 			profile_image_url: `${WEBUI_BASE_URL}/static/favicon.png`,
 			background_image_url: null as string | null,
 			subagents: undefined as { model_ids: string[] } | undefined,
+			media_limits: undefined as MediaLimits | undefined,
 			description: '',
 			i18n: {} as Record<string, Record<string, any>>,
 			tags: []
@@ -217,10 +220,24 @@
 	let params: Record<string, any> = {
 		system: ''
 	};
-	$: reportedModel =
-		providerModel ??
-		$baseModels.find((entry) => entry.id === (info.base_model_id || id)) ??
-		(info.base_model_id ? null : model);
+	$: selectedBase = $baseModels.find((entry) => entry.id === (info.base_model_id || id));
+	$: reportedModel = providerModel ?? selectedBase ?? (info.base_model_id ? null : model);
+
+	// 预设只看所选基础模型；Pipe 和未标明协议的连接保留手动配置。
+	const getMediaProtocol = (source: unknown) => {
+		if (!source || typeof source !== 'object' || ('pipe' in source && source.pipe)) return null;
+		if ('owned_by' in source && source.owned_by === 'ollama') return 'ollama';
+		const protocol = 'api_type' in source ? source.api_type : null;
+		return protocol === 'chat' ||
+			protocol === 'responses' ||
+			protocol === 'messages' ||
+			protocol === 'gemini'
+			? protocol
+			: null;
+	};
+	$: mediaProtocol = getMediaProtocol(
+		info.base_model_id ? selectedBase : preset ? null : reportedModel
+	);
 
 	$: modifiedParamCount = Object.entries(params).reduce((count, [key, value]) => {
 		if (key === 'system' || key === 'model_controls') return count;
@@ -240,6 +257,7 @@
 	let defaultFilterIds = [];
 
 	let capabilities = { ...DEFAULT_CAPABILITIES };
+	let mediaLimits: MediaLimits = {};
 	let defaultFeatureIds = [];
 	let builtinTools: Record<string, boolean> = {};
 
@@ -407,6 +425,8 @@
 		if (edit) delete modelInfo.access_grants;
 		else modelInfo.access_grants = accessGrants;
 		modelInfo.meta.capabilities = capabilities;
+		if (Object.keys(mediaLimits).length) modelInfo.meta.media_limits = mediaLimits;
+		else delete modelInfo.meta.media_limits;
 		if (subagents.model_ids.length > 0) {
 			modelInfo.meta.subagents = { model_ids: subagents.model_ids };
 		} else {
@@ -617,6 +637,7 @@
 
 	const loadModel = async (value: any) => {
 		model = value ? structuredClone(value) : null;
+		mediaLimits = { ...model?.meta?.media_limits };
 		backgroundFile = null;
 		commitMessage = '';
 		editingLocale = '';
@@ -1612,6 +1633,8 @@
 									<div class="space-y-0.5">
 										<Capabilities
 											bind:capabilities
+											bind:mediaLimits
+											{mediaProtocol}
 											functionCalling={params.function_calling ?? defaultFunctionCalling}
 											bind:defaultFeatureIds
 											bind:builtinTools

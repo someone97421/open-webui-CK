@@ -1,13 +1,26 @@
+<script module lang="ts">
+	export type MediaLimits = {
+		audio_mb?: number;
+		video_mb?: number;
+		gemini_request_mib?: number;
+	};
+</script>
+
 <script lang="ts">
 	import { getContext } from 'svelte';
 	import type { Writable } from 'svelte/store';
 	import type { i18n as i18nType } from 'i18next';
 	import { config, visibleControls } from '$lib/stores';
 	import ModelSettingsSection from './ModelSettingsSection.svelte';
+	import ModelSettingsLabel from './ModelSettingsLabel.svelte';
 	import ModelSettingToggle from './ModelSettingToggle.svelte';
 	import BuiltinTools from './BuiltinTools.svelte';
 
 	const i18n: Writable<i18nType> = getContext('i18n');
+
+	export let mediaProtocol: 'chat' | 'responses' | 'messages' | 'gemini' | 'ollama' | null = null;
+	$: supportsAudio = mediaProtocol !== 'messages' && mediaProtocol !== 'ollama';
+	$: supportsVideo = supportsAudio && mediaProtocol !== 'responses';
 
 	let capabilityLabels;
 	$: capabilityLabels = {
@@ -17,11 +30,13 @@
 		},
 		native_audio: {
 			label: $i18n.t('settings.admin.models.capabilities.nativeAudio.label'),
-			description: $i18n.t('settings.admin.models.capabilities.nativeAudio.description')
+			description: $i18n.t('settings.admin.models.capabilities.nativeAudio.description'),
+			enabled: supportsAudio
 		},
 		native_video: {
 			label: $i18n.t('settings.admin.models.capabilities.nativeVideo.label'),
-			description: $i18n.t('settings.admin.models.capabilities.nativeVideo.description')
+			description: $i18n.t('settings.admin.models.capabilities.nativeVideo.description'),
+			enabled: supportsVideo
 		},
 		file_upload: {
 			label: $i18n.t('settings.admin.models.capabilities.fileUpload.label'),
@@ -81,6 +96,7 @@
 	type Capability = keyof typeof capabilityLabels;
 
 	export let capabilities: Partial<Record<Capability, boolean>> = {};
+	export let mediaLimits: MediaLimits | null = null;
 	export let functionCalling: string | null = null;
 	$: effectiveCapabilities = {
 		...capabilities,
@@ -108,6 +124,40 @@
 	$: visibleCapabilities = availableCapabilities.filter(
 		(key) => $visibleControls[`model_editor.capabilities.${key}`]
 	);
+	$: audioEnabled = visibleCapabilities.includes('native_audio') && effectiveCapabilities.native_audio;
+	$: videoEnabled = visibleCapabilities.includes('native_video') && effectiveCapabilities.native_video;
+	$: mediaFields = [
+		{
+			key: 'audio_mb',
+			visible: audioEnabled,
+			label: $i18n.t('settings.admin.models.mediaLimits.audio'),
+			placeholder: 10,
+			unit: 'MB'
+		},
+		{
+			key: 'video_mb',
+			visible: videoEnabled,
+			label: $i18n.t('settings.admin.models.mediaLimits.video'),
+			placeholder: 20,
+			unit: 'MB'
+		},
+		{
+			key: 'gemini_request_mib',
+			visible: mediaProtocol === 'gemini' || mediaProtocol === null,
+			label: $i18n.t('settings.admin.models.mediaLimits.gemini'),
+			placeholder: 18,
+			unit: 'MiB'
+		}
+	] as const;
+
+	const updateLimit = (key: keyof MediaLimits, input: HTMLInputElement) => {
+		if (!input.validity.valid || input.valueAsNumber === mediaLimits?.[key]) return;
+		const next = { ...mediaLimits };
+		if (input.value === '') delete next[key];
+		else next[key] = input.valueAsNumber;
+		mediaLimits = next;
+	};
+
 	$: visibleDefaults = availableFeatures.filter(
 		(key) => $visibleControls[`model_editor.defaults.${key}`]
 	);
@@ -160,6 +210,35 @@
 						/>
 					{/each}
 				</div>
+				{#if mediaLimits && (audioEnabled || videoEnabled)}
+					<div class="mt-2 grid grid-cols-1 gap-x-6 gap-y-2 sm:grid-cols-2 lg:grid-cols-3">
+						{#each mediaFields as field (field.key)}
+							{#if field.visible}
+								<label class="flex items-center justify-between gap-2 px-1 text-xs">
+									<ModelSettingsLabel
+										label={field.label}
+										description={field.key === 'gemini_request_mib'
+											? $i18n.t('settings.admin.models.mediaLimits.geminiDescription')
+											: $i18n.t('settings.admin.models.mediaLimits.fileDescription')}
+									/>
+									<span class="flex shrink-0 items-center gap-1">
+										<input
+											type="number"
+											min={Number.MIN_VALUE}
+											step="any"
+											placeholder={String(field.placeholder)}
+											value={mediaLimits[field.key]}
+											on:input={(event) => updateLimit(field.key, event.currentTarget)}
+											{disabled}
+											class="w-20 rounded-md bg-base-100 px-2 py-1 text-xs invalid:ring-1 invalid:ring-red-500 focus-visible:outline focus-visible:outline-2 disabled:opacity-50 dark:bg-base-800"
+										/>
+										<span class="text-base-500 dark:text-base-400">{field.unit}</span>
+									</span>
+								</label>
+							{/if}
+						{/each}
+					</div>
+				{/if}
 			{/if}
 			{#if visibleDefaults.length > 0}
 				<p

@@ -646,10 +646,7 @@ def convert_output_to_messages(
                     pending_tool_image_parts.extend([
                         {
                             'type': 'text',
-                            'text': (
-                                f'[以下为工具 {source["tool"] or "read_file"} 读取的原始'
-                                f'{"音频" if kind == "audio" else "视频"}内容 {label}，可直接原生理解]'
-                            ),
+                            'text': f'[工具 {source["tool"] or "read_file"} 已读取{"音频" if kind == "audio" else "视频"}：{label}]',
                         },
                         {'type': part_key, part_key: {'url': url}},
                     ])

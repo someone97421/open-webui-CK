@@ -36,7 +36,7 @@
 | 快速聊天转项目 | 快速聊天遇环境限制可主动转项目；保留工作区文件和会话参数 | 普通 Terminal 聊天不按条数转项目；主动迁移须在同一 Terminal 上整目录复制，使用回执映射文件、确认后修改归属、凭源快照清理并支持重试。Pyodide 聊天保留按分支条数自动转换（默认第 6 条，0 关闭）、文件库导入及独立浏览器文件保护。旧 Terminal 附件按返回路径逐份交接。保留聊天摘录、模型与参数；内置转项目工具不延迟加载 |
 | 会话按需创建与空会话清理 | 避免浏览面板产生空记录，同时保留草稿和工作区文件 | 仅清理当前页面新建且离开时确认无内容的会话，不按年龄扫描历史记录；保留 `workspace_has_files` 写入前持久化、`empty_only` 删除及事务内消息检查，保护内部、定时及含关联内容的会话 |
 | 网页聊天原生 Anthropic Messages | 直接连接 Claude，保留思考签名与工具续聊 | 保留 `api_type=messages`、请求与流式适配及签名历史回传，不回退为仅入站 Messages 兼容 |
-| 连接显示名称与 Gemini 原生聊天 | 同地址的不同协议可独立命名，Gemini 可使用思考摘要、工具续聊及音视频原件 | 保留按连接索引保存的 `name` / `api_type=gemini`、原生模型发现与流式转换、按模型回放的签名和并行工具结果。优先使用新型号思考级别，已知旧型号适配预算。保留附件权限检查、18 MiB 请求体上限与媒体失败回退 |
+| 连接显示名称与 Gemini 原生聊天 | 同地址的不同协议可独立命名，Gemini 可使用思考摘要、工具续聊及音视频原件 | 保留按连接索引保存的 `name` / `api_type=gemini`、原生模型发现与流式转换、按模型回放的签名和并行工具结果。优先使用新型号思考级别，已知旧型号适配预算。保留附件权限检查、按模型设置的 `gemini_request_mib` 整包上限（默认 18 MiB，含重试）与媒体失败回退 |
 | Responses 推理摘要与历史续聊 | 原生摘要展示及加密推理回传 | 保留 effort/summary 参数映射、非流式 output、详情桥接与完成事件回填；切换模型时剥离绑定数据 |
 | 管理员站点显示配置 | 网站名称与 LOGO 可在界面设置中保存，支持上传图片及直链 | 保留持久化配置、公开站点资源及登录页/侧栏同步；保留原始版权、许可证和默认资源，README 与提交说明仅作通用项目说明 |
 | 聊天边栏操作 | 项目、聊天和工作区文件可右键打开已有更多菜单 | 文件菜单的「添加到对话」将原件加入当前草稿。保留 Terminal 与 Pyodide 的会话隔离和普通附件的权限、大小与数量检查 |
@@ -47,7 +47,7 @@
 | 音频作为普通媒体附件 | 保留上传、原生预览、下载及历史转写文本 | 同步时保留普通媒体附件路径，不恢复自动转写、朗读、语音模型或录音通话入口；通知音独立保留 |
 | 运行中消息排队与补充输入 | 支持逐条排队、调整顺序和不中断当前任务的补充要求 | 保留按会话排队、逐轮自动发送、按任务及消息绑定的交付确认与失败保留，以及过程中的补充消息展示 |
 | 模型轮次有限重试与断流判定 | 断流、超时、限流、5xx 或模型回空时自动恢复，避免任务卡死或静默停止 | 保留 `utils/upstream_retry.py` 的 `RetryBudget`（每轮共享 `UPSTREAM_MAX_ATTEMPTS` 默认 5 次，指数退避 `UPSTREAM_RETRY_BASE_DELAY`/`UPSTREAM_RETRY_MAX_DELAY`，遵守 Retry-After）、首轮在 `main.py` 经 `request_with_retry` 发起并通过 `ctx['retry_budget']` 交给流式处理、`stream_round` 统一处理断流与空回合（仅思考也算空，第二次空回复起追加催促），重试前清空本轮输出并 flush；`interrupted` 断流标记、可重试流异常转断流、Anthropic 缺少 message_stop 抛 `StreamInterruptedError`；流式空闲超时 `AIOHTTP_CLIENT_STREAM_IDLE_TIMEOUT` 默认 120 秒；直连模型不重试；提示统一在循环结束后经 `round_notice` 发出 |
-| 模型原生音视频开关与 Terminal 任意文件获取 | 管理员按模型显式控制原生音频/视频输入（默认关闭），打通终端小体积音视频原生读取及主代理从终端获取任意格式文件，同时保证 API Key 不离开主程序 | 保留 `DEFAULT_CAPABILITIES` 与 `Capabilities.svelte` 中的 `native_audio` / `native_video` 默认关闭开关及可见性配置；保留 `files.py` 能力门控、`read_file` 透传 `X-Model-Media-Capabilities` 与工具音视频入库回放；保留 `builtin.py` 的 `fetch_terminal_file` 及 `tools.py` 自定义工具透明拉取终端文件桥接（不向终端同步工具与密钥） |
+| 模型原生音视频与 Terminal 文件获取 | 兼容中转，不绑定供应商文件 ID，模型密钥留在主程序 | `native_audio` / `native_video` 默认关闭，按连接协议显示且隐藏时保留设置；`meta.media_limits` 按原文件限制 `audio_mb` / `video_mb`（默认 10 / 20 MB）。Chat 使用 `input_audio` 和 `video_url`，Responses 只内联音频，Gemini 用 `inlineData`。保留 Pipe 自定义处理、过滤器前后附件归属、附件授权、工作区隔离及审批续聊媒体回放；`read_file` 按有效能力透传字节上限，`fetch_terminal_file` 和自定义工具桥接不向终端同步工具与密钥 |
 | LLM 请求前缀稳定性 | 减少跨轮上下文格式漂移和动态目录导致的缓存损失，不改变中转协议参数 | 保留历史与本轮内部上下文的 `context_tools` 映射，区分带 `tool_id` 的真实隐藏工具；Terminal 目录按变化追加隐藏上下文；函数工具定义稳定排序且不移动供应商工具；回答 `meta.input_context` 保存检索／旧版记忆文本并按原阶段回放，绑定用户消息与原文，兼容旧记录、分支和临时聊天。不自动添加上游缓存参数；保留时间变量与系统级 RAG 的原有语义，以及 `backend/tests/test_prompt_cache*.py` 离线回归。 |
 
 后续魔改在此表持续登记核心功能、保留原因及同步注意事项。

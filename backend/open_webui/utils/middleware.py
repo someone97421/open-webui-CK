@@ -97,9 +97,10 @@ from open_webui.utils.files import (
     get_image_base64_from_url,
     get_image_url_from_base64,
     get_media_base64_from_url,
-    inline_gemini_attachments,
-    is_gemini_media_attachment,
-    merge_gemini_request_attachments,
+    model_media_protocol,
+    inline_native_attachments,
+    is_native_attachment,
+    merge_native_request_attachments,
     model_native_media_capabilities,
     store_media_from_base64,
 )
@@ -933,7 +934,7 @@ async def process_tool_result(
         mime_type = tool_result[5:].split(';', 1)[0].strip().lower()
         tool_result_files.append({'type': media_kind, 'url': tool_result, 'mime_type': mime_type})
         kind_label = '音频' if media_kind == 'audio' else '视频'
-        tool_result = f'{tool_function_name}: {kind_label}已读取并加载到模型原生上下文，可直接理解其内容。'
+        tool_result = f'{tool_function_name}: {kind_label}已读取。'
     if isinstance(tool_result, list):
         if tool_type in ('mcp', 'browse'):
             tool_response = []
@@ -1983,11 +1984,11 @@ async def chat_completion_files_handler(
     return body, {'sources': sources}
 
 
-async def convert_url_images_to_base64(form_data, user=None, *, skip_user=False):
+async def convert_url_images_to_base64(form_data, user=None, *, media_protocol=None):
     messages = form_data.get('messages', [])
 
     for message in messages:
-        if skip_user and message.get('role') == 'user':
+        if media_protocol == 'gemini' and message.get('role') == 'user':
             continue
         content = message.get('content')
         if not isinstance(content, list):
@@ -2001,6 +2002,9 @@ async def convert_url_images_to_base64(form_data, user=None, *, skip_user=False)
                 continue
             item_type = item.get('type')
             if item_type in ('audio_url', 'input_audio', 'video_url', 'input_video'):
+                if (media_protocol and message.get('role') == 'user') or 'input_audio' in item or 'file_id' in item:
+                    new_content.append(item)
+                    continue
                 field = 'audio_url' if item_type in ('audio_url', 'input_audio') else 'video_url'
                 raw_val = item.get(field, {})
                 media_url = raw_val.get('url') if isinstance(raw_val, dict) else raw_val if isinstance(raw_val, str) else ''
@@ -2203,9 +2207,9 @@ def strip_reasoning_details(output: list) -> list:
     ]
 
 
-def strip_tool_images(output: list, model: dict) -> list:
-    """Replace tool result media with text notes when the model has the matching capability turned off."""
-    caps = model_native_media_capabilities(model)
+def strip_tool_images(output: list, model: dict, protocol: str | None) -> list:
+    """只回放当前连接和模型都支持的工具媒体。"""
+    caps = model_native_media_capabilities(model, protocol)
     if caps['image'] and caps['audio'] and caps['video']:
         return output
     stripped_output = []
@@ -2304,6 +2308,31 @@ def process_messages_with_output(
     return processed
 
 
+def mark_filter_attachments(messages: list[dict], refs: dict[int, list]) -> dict[str, tuple[dict, list]]:
+    # 过滤器可能往返 JSON、重排或删除同文消息；只传临时标记，不传附件本身。
+    marked = {}
+    for message in messages:
+        if files := refs.get(id(message)):
+            key = uuid4().hex
+            message['_owui_media_ref'] = key
+            marked[key] = (message, files)
+    return marked
+
+
+def restore_filter_attachments(messages: list[dict], marked: dict[str, tuple[dict, list]]) -> dict[int, list]:
+    refs = {}
+    for index, message in enumerate(messages):
+        key = message.pop('_owui_media_ref', None)
+        if not isinstance(key, str) or key not in marked or message.get('role') != 'user':
+            continue
+        original, files = marked.pop(key)
+        original.pop('_owui_media_ref', None)
+        if message == original:
+            messages[index] = original
+        refs[id(messages[index])] = files
+    return refs
+
+
 def sanitize_tool_pairs(messages: list[dict]) -> list[dict]:
     paired_ids_by_message = get_paired_tool_call_ids(messages)
 
@@ -2378,13 +2407,25 @@ async def apply_project_continuation(request, form_data, user, metadata, extra_p
     return True
 
 
-def uses_gemini_attachments(request, model: dict) -> bool:
-    base_model_id = (model.get('info') or {}).get('base_model_id') or model['id']
-    connection_model = (
-        (getattr(request.app.state, 'OPENAI_MODELS', None) or {}).get(base_model_id)
-        or (getattr(request.app.state, 'MODELS', None) or {}).get(base_model_id, model)
-    )
-    return not model.get('pipe') and connection_model.get('api_type') == 'gemini'
+def responses_tool_media(outputs: list[dict]) -> list[dict]:
+    """有状态续聊只回传工具结果，音视频仍需放在紧随其后的用户消息。"""
+    results, media = [], []
+    for item in outputs:
+        parts = item.get('output')
+        if isinstance(parts, list):
+            kept = []
+            for part in parts:
+                if part.get('type') in ('input_audio', 'input_video'):
+                    media.append({'type': 'text', 'text': f'工具 {item["call_id"]} 返回的媒体：'})
+                    media.append(part)
+                else:
+                    kept.append(part)
+            item = {**item, 'output': kept or ''}
+        results.append(item)
+    messages = [{'role': 'assistant', 'output': results}] if results else []
+    if media:
+        messages.append({'role': 'user', 'content': media})
+    return messages
 
 
 async def process_chat_payload(request, form_data, user, metadata, model, *, browser_tools=None):
@@ -2418,7 +2459,7 @@ async def process_chat_payload(request, form_data, user, metadata, model, *, bro
         metadata['selected_model_id'] = selected_model_id
         metadata['strategy'] = strategy
 
-    gemini_media = uses_gemini_attachments(request, model)
+    media_protocol = model_media_protocol(request, model)
 
     payload_tools = form_data.get('tools', None)  # snapshot before filters
     form_data = apply_params_to_form_data(form_data, model)
@@ -2484,9 +2525,9 @@ async def process_chat_payload(request, form_data, user, metadata, model, *, bro
             system_message = get_system_message(form_data.get('messages', []))
             form_data['messages'] = [system_message, *db_messages] if system_message else db_messages
 
-    if gemini_media:
-        merge_gemini_request_attachments(form_data.get('messages', []), form_data.get('files') or [])
-    else:
+    if media_protocol:
+        merge_native_request_attachments(form_data.get('messages', []), form_data.get('files') or [], media_protocol)
+    if media_protocol != 'gemini':
         for message in form_data.get('messages', []):
             if message.get('role') != 'user' or not isinstance(message.get('content'), str):
                 continue
@@ -2590,7 +2631,7 @@ async def process_chat_payload(request, form_data, user, metadata, model, *, bro
             message for message in form_data['messages'] if message.get('id') != pending_assistant_message.get('id')
         ]
 
-    gemini_attachment_refs = {} if gemini_media else None
+    media_refs = {} if media_protocol else None
 
     # Process messages with OR-aligned output items for clean LLM messages
     for message in form_data.get('messages', []):
@@ -2600,13 +2641,13 @@ async def process_chat_payload(request, form_data, user, metadata, model, *, bro
         if message.get('role') == 'assistant' and message.get('model') != model['id'] and isinstance(output, list):
             message['output'] = strip_reasoning_details(output)
         if message.get('role') == 'assistant' and isinstance(output, list):
-            message['output'] = strip_tool_images(message['output'], model)
+            message['output'] = strip_tool_images(message['output'], model, media_protocol)
 
     form_data['messages'] = process_messages_with_output(
         form_data.get('messages', []),
         reasoning_format=get_reasoning_format(model),
         include_file_context=metadata['include_file_context'],
-        attachment_refs=gemini_attachment_refs,
+        attachment_refs=media_refs,
         context_tools=metadata['context_tools'],
         user_messages=context_user_messages,
     )
@@ -2622,10 +2663,7 @@ async def process_chat_payload(request, form_data, user, metadata, model, *, bro
         except Exception:
             pass
 
-    form_data = await convert_url_images_to_base64(form_data, user=user, skip_user=gemini_media)
-    if gemini_attachment_refs is not None and compaction_messages is None:
-        await inline_gemini_attachments(form_data['messages'], user, gemini_attachment_refs, model=model)
-        gemini_attachment_refs = None
+    form_data = await convert_url_images_to_base64(form_data, user=user, media_protocol=media_protocol)
 
     event_caller = await get_event_call(metadata)
 
@@ -2764,6 +2802,7 @@ async def process_chat_payload(request, form_data, user, metadata, model, *, bro
         form_data['files'] = files
 
     variables = form_data.pop('variables', None)
+    marked_attachments = mark_filter_attachments(form_data['messages'], media_refs) if media_refs else None
 
     # Process the form_data through the pipeline
     try:
@@ -2785,6 +2824,9 @@ async def process_chat_payload(request, form_data, user, metadata, model, *, bro
         except Exception as e:
             raise Exception(f'{e}')
 
+    if marked_attachments:
+        media_refs = restore_filter_attachments(form_data['messages'], marked_attachments)
+
     features = form_data.pop('features', None) or {}
     harness_chat = bool(chat_id and not metadata.get('automation_id') and not metadata.get('internal') and not chat_id.startswith('channel:'))
     terminal_chat = bool(harness_chat and not project and saved_chat and (saved_chat.meta or {}).get('workspace_engine') == 'terminal')
@@ -2802,6 +2844,12 @@ async def process_chat_payload(request, form_data, user, metadata, model, *, bro
         selected_machine_id = None
     form_data['machine_id'] = form_data['terminal_id'] = selected_machine_id
     metadata['machine_id'] = metadata['terminal_id'] = selected_machine_id
+    if media_refs is not None and compaction_messages is None:
+        await inline_native_attachments(
+            form_data['messages'], user, media_refs, model=model, protocol=media_protocol,
+            request=request, metadata=metadata, event_emitter=event_emitter,
+        )
+        media_refs = None
     if project_settings and selected_machine_id and harness_chat and attachment_messages and saved_chat:
         from open_webui.utils.project_chat import import_project_chat_files, workspace_handoff_notice
 
@@ -3463,11 +3511,11 @@ async def process_chat_payload(request, form_data, user, metadata, model, *, bro
 
     if file_context_enabled and not replay_retrieval:
         try:
-            if gemini_media:
+            if media_protocol:
                 rag_files = [
                     item
                     for item in (metadata.get('files') or [])
-                    if not (isinstance(item, dict) and is_gemini_media_attachment(item, model=model))
+                    if not (isinstance(item, dict) and is_native_attachment(item, media_protocol, model=model))
                 ]
                 _, flags = await chat_completion_files_handler(
                     request, {**form_data, 'metadata': {**metadata, 'files': rag_files}}, extra_params, user
@@ -3536,18 +3584,9 @@ async def process_chat_payload(request, form_data, user, metadata, model, *, bro
         if await resume_tool_calls(request, form_data, user, model, metadata, pending_assistant_message):
             return form_data, metadata, events, True
         await apply_project_continuation(request, form_data, user, metadata, extra_params)
-        assistant_message = dict(pending_assistant_message)
-        if assistant_message.get('model') != model['id'] and isinstance(assistant_message.get('output'), list):
-            assistant_message['output'] = strip_reasoning_details(assistant_message['output'])
-        if isinstance(assistant_message.get('output'), list):
-            assistant_message['output'] = strip_tool_images(assistant_message['output'], model)
-        form_data['messages'].extend(
-            process_messages_with_output(
-                [assistant_message], reasoning_format=get_reasoning_format(model),
-                context_tools=metadata['context_tools'],
-            )
+        await append_resumed_tool_messages(
+            request, form_data, user, model, metadata, pending_assistant_message, media_protocol, event_emitter,
         )
-        await convert_url_images_to_base64(form_data, user=user, skip_user=gemini_media)
 
     if ENABLE_FUNCTIONS:
         try:
@@ -3624,8 +3663,11 @@ async def process_chat_payload(request, form_data, user, metadata, model, *, bro
         )
     metadata['initial_output'] = initial_output
 
-    if gemini_attachment_refs is not None:
-        await inline_gemini_attachments(form_data['messages'], user, gemini_attachment_refs, model=model)
+    if media_refs is not None:
+        await inline_native_attachments(
+            form_data['messages'], user, media_refs, model=model, protocol=media_protocol,
+            request=request, metadata=metadata, event_emitter=event_emitter,
+        )
 
     return form_data, metadata, events, False
 
@@ -3837,6 +3879,26 @@ async def execute_tool_call(form_data, metadata, event_caller, tool_call, histor
     return params, result, tool, tool_type
 
 
+async def append_resumed_tool_messages(request, form_data, user, model, metadata, message, protocol, event_emitter=None):
+    assistant = dict(message)
+    output = assistant.get('output')
+    if isinstance(output, list):
+        if assistant.get('model') != model['id']:
+            output = strip_reasoning_details(output)
+        assistant['output'] = strip_tool_images(output, model, protocol)
+    resumed = process_messages_with_output(
+        [assistant], reasoning_format=get_reasoning_format(model), context_tools=metadata.setdefault('context_tools', {}),
+    )
+    form_data['messages'].extend(resumed)
+    await convert_url_images_to_base64({'messages': resumed}, user=user, media_protocol=protocol)
+    if protocol:
+        # 历史已做过内联，只在计算 Gemini 整包大小时计入。
+        await inline_native_attachments(
+            resumed, user, {}, model=model, protocol=protocol, request=request, metadata=metadata,
+            event_emitter=event_emitter, continuation_payload=form_data,
+        )
+
+
 async def resume_tool_calls(request, form_data, user, model, metadata, message) -> bool:
     """Execute approved calls in the supplied response without rebuilding prepared history."""
     chat_id = metadata.get('chat_id')
@@ -3853,22 +3915,10 @@ async def resume_tool_calls(request, form_data, user, model, metadata, message) 
 
     # Request filters must be able to reject the complete request before tool side effects.
     # Give tools their filtered view without letting it overwrite the prepared history.
-    assistant_message = dict(message)
-    if assistant_message.get('model') != model['id']:
-        assistant_message['output'] = strip_reasoning_details(output)
-    form_data = {
-        **form_data,
-        'messages': copy.deepcopy(
-            [
-                *form_data['messages'],
-                *process_messages_with_output(
-                    [assistant_message], reasoning_format=get_reasoning_format(model),
-                    context_tools=metadata.setdefault('context_tools', {}),
-                ),
-            ]
-        ),
-    }
-    await convert_url_images_to_base64(form_data, user=user)
+    form_data = {**form_data, 'messages': copy.deepcopy(form_data['messages'])}
+    await append_resumed_tool_messages(
+        request, form_data, user, model, metadata, copy.deepcopy(message), model_media_protocol(request, model),
+    )
     if ENABLE_FUNCTIONS:
         filter_functions = await get_filter_functions(request, model, metadata.get('filter_ids', []))
         if filter_functions:
@@ -6571,17 +6621,18 @@ async def streaming_chat_response_handler(response, ctx):
                         return []
 
                 task_model = request.app.state.MODELS.get(form_data['model'], model)
-                gemini_task_input = uses_gemini_attachments(request, task_model)
+                task_protocol = model_media_protocol(request, task_model)
 
                 async def prepare_task_request(payload, attachment_refs):
-                    await convert_url_images_to_base64(payload, user=user, skip_user=attachment_refs is not None)
+                    await convert_url_images_to_base64(payload, user=user, media_protocol=task_protocol)
                     if attachment_refs is not None:
-                        await inline_gemini_attachments(
+                        await inline_native_attachments(
                             payload['messages'],
                             user,
                             attachment_refs,
                             continuation_payload=payload,
                             model=task_model,
+                            protocol=task_protocol, request=request, metadata=metadata, event_emitter=event_emitter,
                         )
                 async def prepare_task_inputs(items):
                     input_context = {}
@@ -6600,7 +6651,7 @@ async def streaming_chat_response_handler(response, ctx):
                                 file for file in attached
                                 if file.get('type') not in ('image', 'filesystem')
                                 and not is_raster_image_content_type(file.get('content_type'))
-                                and not (gemini_task_input and is_gemini_media_attachment(file, model=task_model))
+                                and not (task_protocol and is_native_attachment(file, task_protocol, model=task_model))
                             ]
                             if documents and is_file_context_enabled(model, metadata):
                                 file_request = {
@@ -6956,19 +7007,19 @@ async def streaming_chat_response_handler(response, ctx):
                             'stream': True,
                             'metadata': metadata,
                         }
-                        task_attachment_refs = {} if gemini_task_input else None
+                        task_attachment_refs = {} if task_protocol else None
 
                         if ENABLE_RESPONSES_API_STATEFUL and last_response_id:
                             system_message = get_system_message(form_data['messages'])
                             tool_outputs = [
-                                item for item in strip_tool_images(output, model)
+                                item for item in strip_tool_images(output, task_model, task_protocol)
                                 if item.get('type') == 'function_call_output'
                             ]
                             input_messages = convert_output_to_messages(input_output, raw=True, flatten_tool_images=True)
                             add_input_context(input_messages, pending_inputs, input_context)
                             new_form_data['messages'] = (
                                 ([system_message] if system_message else [])
-                                + ([{'role': 'assistant', 'output': tool_outputs}] if tool_outputs else [])
+                                + responses_tool_media(tool_outputs)
                                 + process_messages_with_output(
                                     input_messages, include_file_context=bool(metadata.get('include_file_context')),
                                     attachment_refs=task_attachment_refs,
@@ -6977,7 +7028,7 @@ async def streaming_chat_response_handler(response, ctx):
                             new_form_data['previous_response_id'] = last_response_id
                         else:
                             tool_messages = convert_output_to_messages(
-                                strip_tool_images(output, model),
+                                strip_tool_images(output, task_model, task_protocol),
                                 raw=True,
                                 reasoning_format=get_reasoning_format(model),
                                 flatten_tool_images=True,
@@ -7026,7 +7077,7 @@ async def streaming_chat_response_handler(response, ctx):
                                 summary_form_data = None
                                 if not filter_functions and not task_attachment_refs:
                                     summary_form_data = normalize_messages_for_model(
-                                        await convert_url_images_to_base64({**new_form_data}, user=user)
+                                        await convert_url_images_to_base64({**new_form_data}, user=user, media_protocol=task_protocol)
                                     )
                                 try:
                                     # Summarize the user's text, then restore source context for the model.
@@ -7323,16 +7374,16 @@ async def streaming_chat_response_handler(response, ctx):
 
                         try:
                             ci_messages = convert_output_to_messages(
-                                strip_tool_images(output, model),
+                                strip_tool_images(output, task_model, task_protocol),
                                 raw=True,
                                 reasoning_format=get_reasoning_format(model),
                                 flatten_tool_images=True,
                             )
                             add_input_context(ci_messages, pending_inputs, input_context)
                             ci_request_messages = [*messages, *ci_messages]
-                            task_attachment_refs = {} if gemini_task_input else None
+                            task_attachment_refs = {} if task_protocol else None
                             if pending_inputs or (
-                                gemini_task_input and any(message.get('files') for message in ci_request_messages)
+                                task_protocol and any(message.get('files') for message in ci_request_messages)
                             ):
                                 ci_request_messages = process_messages_with_output(
                                     ci_request_messages,

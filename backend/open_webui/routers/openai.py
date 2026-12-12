@@ -48,6 +48,7 @@ from open_webui.utils.audit import set_audit_model
 from open_webui.utils.auth import get_admin_user, get_verified_user
 from open_webui.utils.aws import sign_aws_request
 from open_webui.utils import gemini_transport
+from open_webui.utils.media_limits import media_limits
 from open_webui.utils.gemini import (
     convert_chat_completions_to_gemini,
     convert_gemini_stream_to_chat_completions,
@@ -654,8 +655,9 @@ async def get_all_models_responses(request: Request, user: UserModel) -> list:
                 model_list = []
 
             for model in model_list:
-                if api_config.get('api_type') == 'gemini':
-                    model['api_type'] = 'gemini'
+                model['api_type'] = 'messages' if uses_anthropic_messages(url, api_config) else (
+                    api_config.get('api_type') if api_config.get('api_type') in ('gemini', 'responses') else 'chat'
+                )
                 # Remove name key if its value is None #16689
                 if 'name' in model and model['name'] is None:
                     del model['name']
@@ -1208,6 +1210,47 @@ def _normalize_stored_item(item: dict) -> dict:
     return {k: v for k, v in item.items() if k in allowed}
 
 
+def openai_media_part(part: dict, *, responses: bool = False) -> dict:
+    kind = part.get('type')
+    if kind in ('video_url', 'input_video'):
+        if responses:
+            return {'type': 'input_text', 'text': '[Responses 未发送视频原件：当前连接不支持内联视频。]'}
+        video = part.get('video_url')
+        if isinstance(video, str):
+            video = {'url': video}
+        return {**part, 'type': 'video_url', 'video_url': video} if video else part
+    if kind not in ('audio_url', 'input_audio'):
+        return part
+
+    audio = part.get('input_audio')
+    if isinstance(audio, dict):
+        if not responses or not isinstance(audio.get('format'), str) or not isinstance(audio.get('data'), str):
+            return part
+        fmt = audio.get('format')
+        subtype = {'mp3': 'mpeg', 'm4a': 'mp4'}.get(fmt, fmt)
+        converted = dict(part)
+        converted.pop('input_audio')
+        converted['audio_url'] = f'data:audio/{subtype};base64,{audio["data"]}'
+        return converted
+
+    value = part.get('audio_url')
+    url = value.get('url') if isinstance(value, dict) else value
+    if not isinstance(url, str) or not url.startswith('data:audio/'):
+        return part
+    header, sep, data = url.partition(';base64,')
+    if not sep:
+        return part
+    subtype = header.removeprefix('data:audio/').split(';', 1)[0]
+    if responses:
+        if subtype == 'm4a':
+            url = f'data:audio/mp4;base64,{data}'
+        return {**part, 'type': 'input_audio', 'audio_url': url}
+    fmt = {'mpeg': 'mp3', 'mp4': 'm4a', 'x-wav': 'wav'}.get(subtype, subtype)
+    converted = dict(part)
+    converted.pop('audio_url')
+    return {**converted, 'type': 'input_audio', 'input_audio': {'data': data, 'format': fmt}}
+
+
 def convert_to_responses_payload(payload: dict, *, omit_reasoning: bool = False) -> dict:
     """
     Convert Chat Completions payload to Responses API format.
@@ -1318,6 +1361,8 @@ def convert_to_responses_payload(payload: dict, *, omit_reasoning: bool = False)
                         url = url_data if isinstance(url_data, str) else ''
                         detail = 'auto'
                     content_parts.append({'type': 'input_image', 'image_url': url, 'detail': detail})
+                elif role == 'user' and part.get('type') in ('audio_url', 'input_audio', 'video_url', 'input_video'):
+                    content_parts.append(openai_media_part(part, responses=True))
                 elif part.get('type') == 'file':
                     # OpenAI-compatible proxy path only. Open WebUI attachments are handled
                     # separately via metadata.files/RAG and must not be converted here.
@@ -1589,6 +1634,8 @@ async def generate_chat_completion_with_lookup(request, form_data, user, get_mod
 
     # Check if model is a reasoning model that needs special handling
     is_gemini = api_config.get('api_type') == 'gemini'
+    if is_gemini:
+        gemini_limit = media_limits(model_info.meta.model_dump() if model_info else None)['gemini']
     if not is_gemini and not uses_anthropic_messages(url, api_config) and is_openai_new_model(payload['model']):
         payload = openai_reasoning_model_handler(payload)
     elif 'api.openai.com' not in url:
@@ -1727,6 +1774,8 @@ async def generate_chat_completion_with_lookup(request, form_data, user, get_mod
         for message in payload['messages']:
             # Responses reasoning items mean nothing to a Chat Completions provider.
             message.pop('reasoning_items', None)
+            if message.get('role') == 'user' and isinstance(message.get('content'), list):
+                message['content'] = [openai_media_part(part) for part in message['content']]
             if message.get('role') == 'tool' and isinstance(message.get('content'), list):
                 parts = message['content']
                 text = ''.join(part.get('text', '') for part in parts if part.get('type') in ('input_text', 'text'))
@@ -1741,7 +1790,7 @@ async def generate_chat_completion_with_lookup(request, form_data, user, get_mod
     if not is_streaming_request:
         payload.pop('stream_options', None)
 
-    body = gemini_transport.encode_request(payload) if is_gemini else JSONCodec.dumps(payload)
+    body = gemini_transport.encode_request(payload, gemini_limit) if is_gemini else JSONCodec.dumps(payload)
 
     r = None
     streaming = False
@@ -1771,7 +1820,7 @@ async def generate_chat_completion_with_lookup(request, form_data, user, get_mod
             if retry:
                 r.release()
                 r = None
-                r = await post(gemini_transport.encode_request(payload))
+                r = await post(gemini_transport.encode_request(payload, gemini_limit))
 
         # Check if response is SSE
         if 'text/event-stream' in r.headers.get('Content-Type', ''):

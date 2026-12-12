@@ -1907,16 +1907,19 @@ async def get_machine_tools(
         guidance.append(
             'Check command -v before optional shell tools; confirm exit_code and expected outputs before reporting success.'
         )
-    from open_webui.utils.files import model_native_media_capabilities
+    from open_webui.utils.files import model_media_protocol, model_native_media_capabilities
+    from open_webui.utils.media_limits import media_limits
 
-    media_caps = model_native_media_capabilities(extra_params.get('__model__'))
+    media_model = extra_params.get('__model__') or {}
+    media_caps = model_native_media_capabilities(media_model, model_media_protocol(request, media_model))
+    limits = media_limits((media_model.get('info') or {}).get('meta'))
     enabled_media = [kind for kind in ('audio', 'video') if media_caps.get(kind)]
     media_caps_header = ','.join(enabled_media)
     if 'read_file' in tool_names and enabled_media:
-        kinds_cn = '/'.join('音频' if k == 'audio' else '视频' for k in enabled_media)
+        kinds_cn = '、'.join(f'{"音频" if k == "audio" else "视频"} {limits[k] / 1_000_000:g} MB' for k in enabled_media)
         guidance.append(
-            f'This model supports native {kinds_cn} input: you can call read_file directly on small {kinds_cn} files '
-            '(<= 12 MiB) in the workspace to understand them natively; compress or slice larger media with ffmpeg first.'
+            f'可直接用 read_file 原生理解工作区媒体（模型单文件上限：{kinds_cn}，仍受终端和请求总量限制）。'
+            '文件超限时可先用 ffmpeg 分段或压缩。'
         )
     guidance.append(
         'Workspace files of any format can also be passed directly by path to custom tools or pulled into Open WebUI '
@@ -1948,6 +1951,8 @@ async def get_machine_tools(
                     params.pop('page', None)
                 if fn_name == 'read_file':
                     call_headers['X-Model-Media-Capabilities'] = media_caps_header
+                    for kind in enabled_media:
+                        call_headers[f'X-Model-{kind.title()}-Max-Bytes'] = str(limits[kind])
                 return await execute_tool_server(
                     url=srv_data['url'],
                     headers=call_headers,

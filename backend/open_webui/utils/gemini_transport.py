@@ -90,23 +90,24 @@ def omit_media(part, reason):
     part['text'] = f'[{mime} 附件未发送：{reason}]'
 
 
-def encode_request(payload):
+def encode_request(payload, max_bytes=MAX_REQUEST_BYTES):
     body = dumps_bytes(payload)
-    if len(body) > MAX_REQUEST_BYTES:
+    if len(body) > max_bytes:
+        limit = f'{max_bytes / 1024 ** 2:g} MiB'
         # 优先保留最近的媒体，先裁剪音视频与 PDF，仍超限时再裁剪旧图片。
         estimated = len(body)
         for include_images in (False, True):
             for part in media_parts(payload, include_images=include_images):
                 estimated -= len(part['inlineData'].get('data', ''))
-                omit_media(part, '请求体超出 18 MiB')
-                if estimated <= MAX_REQUEST_BYTES:
+                omit_media(part, f'请求体超出 {limit}')
+                if estimated <= max_bytes:
                     body = dumps_bytes(payload)
                     estimated = len(body)
-                    if estimated <= MAX_REQUEST_BYTES:
+                    if estimated <= max_bytes:
                         return body
         body = dumps_bytes(payload)
-        if len(body) > MAX_REQUEST_BYTES:
-            raise HTTPException(413, 'Gemini 请求体超过 18 MiB，请缩短上下文或减少附件')
+        if len(body) > max_bytes:
+            raise HTTPException(413, f'Gemini 请求体超过 {limit}，请缩短上下文或减少附件')
     return body
 
 
