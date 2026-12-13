@@ -6,10 +6,11 @@ from typing import Literal, Optional
 
 from open_webui.internal.db import Base, get_async_db_context
 from open_webui.models.comments import delete_resource_comments
-from open_webui.models.folders import Folder
+from open_webui.models.folders import Folder, FolderModel
 from open_webui.models.notifications import emit_changes
 from open_webui.models.tags import Tags, delete_resource_tags, get_tag_id, resource_tag_filter
 from open_webui.models.users import User
+from open_webui.utils.access_control.folders import has_folder_access
 from pydantic import BaseModel, ConfigDict, Field, field_validator
 from sqlalchemy import (
     JSON,
@@ -341,15 +342,31 @@ async def history_rows(
     ]
 
 
+class TaskFolderUnavailable(ValueError):
+    pass
+
+
+async def check_task_folder(folder: Folder | None, user_id: str, db: AsyncSession) -> Folder:
+    # 普通文件夹沿用入口授权；项目可能在预检后归档或开始删除。
+    if folder is None or (
+        (folder.data or {}).get('project') is not None
+        and not await has_folder_access(user_id, FolderModel.model_validate(folder), 'write', db)
+    ):
+        raise TaskFolderUnavailable('任务文件夹不存在或不可写')
+    return folder
+
+
 class TasksTable:
-    async def next_number(self, folder_id: str, db: AsyncSession) -> int:
-        """Take the folder's next task number; the caller's transaction keeps it."""
-        return await db.scalar(
+    async def next_number(self, folder_id: str, user_id: str, db: AsyncSession) -> int:
+        # 复用编号更新的写锁，检查实际写入的行，而非预检时的会话缓存。
+        folder = await db.scalar(
             update(Folder)
             .where(Folder.id == folder_id)
             .values(task_counter=Folder.task_counter + 1)
-            .returning(Folder.task_counter)
+            .returning(Folder)
+            .execution_options(populate_existing=True)
         )
+        return (await check_task_folder(folder, user_id, db)).task_counter
 
     async def insert_new_task(
         self, user_id: str, form: TaskForm, statuses: list[dict], db: Optional[AsyncSession] = None
@@ -359,7 +376,7 @@ class TasksTable:
             task = Task(
                 id=str(uuid.uuid4()),
                 folder_id=form.folder_id,
-                number=await self.next_number(form.folder_id, db),
+                number=await self.next_number(form.folder_id, user_id, db),
                 user_id=user_id,
                 title=form.title,
                 description=form.description,
@@ -517,18 +534,28 @@ class TasksTable:
         folder_id: str,
         statuses: list[dict],
         keep_assignee: bool,
+        source_folder_id: str,
         db: Optional[AsyncSession] = None,
-    ) -> Optional[TaskModel]:
+    ) -> TaskModel:
         """Move a task to another folder, with that folder's next number and its matching status."""
         async with get_async_db_context(db) as db:
-            task = await db.get(Task, id)
-            if task is None or task.folder_id == folder_id:
-                return TaskModel.model_validate(task) if task else None
+            # 双向移动按相同顺序锁目录；SQLite 由编号更新取得写锁后再读来源。
+            await db.execute(
+                select(Folder.id)
+                .where(Folder.id.in_([source_folder_id, folder_id]))
+                .order_by(Folder.id)
+                .with_for_update()
+            )
+            number = await self.next_number(folder_id, user_id, db)
+            task = await db.get(Task, id, populate_existing=True, with_for_update=True)
+            if task is None or task.folder_id != source_folder_id:
+                raise TaskFolderUnavailable('任务不存在或已移动')
+            old_folder = await check_task_folder(
+                await db.get(Folder, source_folder_id, populate_existing=True), user_id, db
+            )
             now = int(time.time())
-            old_folder = await db.get(Folder, task.folder_id)
-            old_statuses = task_statuses(old_folder.meta if old_folder else None)
+            old_statuses = task_statuses(old_folder.meta)
             recorded = {'folder_id': [task.folder_id, folder_id]}
-            number = await self.next_number(folder_id, db)
             if number != task.number:
                 recorded['number'] = [task.number, number]
             task.folder_id = folder_id
@@ -552,7 +579,7 @@ class TasksTable:
             db.add_all(await history_rows(db, id, user_id, recorded, statuses, now, old_statuses))
             await db.commit()
             new_folder = await db.get(Folder, folder_id)
-            if old_folder and new_folder and old_folder.user_id != new_folder.user_id:
+            if new_folder and old_folder.user_id != new_folder.user_id:
                 # Tags are the folder owner's, so a task moving to someone else's folder takes its tags into theirs.
                 tags = (await Tags.get_tags_by_resources('task', [id], db=db)).get(id, [])
                 await delete_resource_tags('task', [id], db)

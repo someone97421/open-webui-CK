@@ -16,6 +16,7 @@ from open_webui.models.tasks import (
     TASK_SORT_KEYS,
     STATUS_GLYPHS,
     Task,
+    TaskFolderUnavailable,
     TaskForm,
     TaskHistoryModel,
     TaskModel,
@@ -297,7 +298,10 @@ async def create_task(
     check_status(statuses, form_data.status)
     await check_assignee(folder, form_data.assignee_id, db)
 
-    task = await Tasks.insert_new_task(user.id, form_data, statuses, db=db)
+    try:
+        task = await Tasks.insert_new_task(user.id, form_data, statuses, db=db)
+    except TaskFolderUnavailable as exc:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=ERROR_MESSAGES.NOT_FOUND) from exc
     if form_data.tags:
         await Tags.set_resource_tags('task', task.id, form_data.tags, folder.user_id, db=db)
     await publish_event(
@@ -422,9 +426,14 @@ async def update_task_by_id(
         else:
             writers = await folder_user_ids(folder, 'write', db)
             keep = task.assignee_id is not None and (writers is None or task.assignee_id in writers)
-        task = await Tasks.move_task(id, user.id, folder_id, statuses, keep, db=db)
+        try:
+            task = await Tasks.move_task(id, user.id, folder_id, statuses, keep, source_folder_id=task.folder_id, db=db)
+        except TaskFolderUnavailable as exc:
+            raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=ERROR_MESSAGES.NOT_FOUND) from exc
 
     task = await Tasks.update_task(id, user.id, changes, statuses, db=db)
+    if task is None:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=ERROR_MESSAGES.NOT_FOUND)
     await publish_event(
         request,
         EVENTS.TASK_UPDATED,

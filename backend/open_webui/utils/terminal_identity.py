@@ -73,17 +73,29 @@ async def verify_terminal_chat_access(request, user, chat_id: str, *, connection
     raise HTTPException(status_code=404, detail='Chat expired or unavailable')
 
 
-async def terminal_identity_headers(request, connection: dict, user, chat_id: str | None, headers: dict) -> dict:
-    issue = await prepare_terminal_identity(request, connection, user, chat_id, headers)
+async def terminal_identity_headers(
+    request, connection: dict, user, chat_id: str | None, headers: dict, *, automation_project_id: str | None = None
+) -> dict:
+    issue = await prepare_terminal_identity(
+        request, connection, user, chat_id, headers, automation_project_id=automation_project_id
+    )
     return issue()
 
 
-async def prepare_terminal_identity(request, connection: dict, user, chat_id: str | None, headers: dict) -> Callable[[], dict]:
+async def prepare_terminal_identity(
+    request, connection: dict, user, chat_id: str | None, headers: dict, *, automation_project_id: str | None = None
+) -> Callable[[], dict]:
     result = {key: value for key, value in headers.items() if key.lower() not in _WORKSPACE_HEADERS}
     result['X-User-Id'] = user.id
-    if not chat_id:
+    if automation_project_id:
+        # 自动化脚本可先于首条消息运行，按项目本身签名，不借用设置页的归档读取权限。
+        project = await Folders.get_folder_by_id(automation_project_id)
+        await require_project_access(user, project)
+        chat_id = f'project:{automation_project_id}'
+    elif chat_id:
+        project = await verify_terminal_chat_access(request, user, chat_id, connection=connection)
+    else:
         return result.copy
-    project = await verify_terminal_chat_access(request, user, chat_id, connection=connection)
     result['X-Session-Id'] = chat_id
     if project:
         config = project_config(project)

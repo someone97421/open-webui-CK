@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import time
 import uuid
+from contextlib import nullcontext
 from typing import Literal
 
 from open_webui.internal.db import Base, get_async_db_context
@@ -177,7 +178,7 @@ class MemoriesTable:
         self, folder_ids: list[str], db: AsyncSession | None = None, *, commit: bool = True
     ) -> dict[str, list[str]]:
         """Delete everyone's memories for these folders. Returns the deleted ids by user, for the vector store."""
-        async with get_async_db_context(db) as db:
+        async with nullcontext(db) if db is not None else get_async_db_context() as db:
             result = await db.execute(select(Memory.user_id, Memory.id).filter(Memory.folder_id.in_(folder_ids)))
             deleted: dict[str, list[str]] = {}
             for user_id, memory_id in result.all():

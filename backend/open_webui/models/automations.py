@@ -365,7 +365,6 @@ class AutomationTable:
             if not row:
                 return None
             row.name = form.name
-            row.folder_id = form.folder_id
             previous = row.data or {}
             previous_webhook = next((t for t in previous.get('triggers', []) if t['type'] == 'webhook'), None)
             data = form.data.model_dump()
@@ -375,6 +374,10 @@ class AutomationTable:
             data['action']['target'] = keep_target_refs(
                 data['action'].get('target'), (previous.get('action') or {}).get('target')
             )
+            target = data['action']['target']
+            if row.folder_id != form.folder_id and target and target.get('type', 'chat') == 'chat':
+                target['chat_id'] = None
+            row.folder_id = form.folder_id
             # Old state may not fit new code.
             if data['action'].get('code') != (previous.get('action') or {}).get('code'):
                 row.state = None

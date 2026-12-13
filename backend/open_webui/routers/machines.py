@@ -296,7 +296,7 @@ async def prepare_terminal_chat(request: Request, form_data: dict, user=Depends(
             chat_id,
             user.id,
             session_id,
-            get_user_id_from_session_pool(session_id),
+            await get_user_id_from_session_pool(session_id),
             create=True,
         ):
             raise HTTPException(status_code=404, detail='Temporary chat expired or unavailable')

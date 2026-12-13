@@ -161,8 +161,6 @@ async def delete_project(request, user, project, db):
         if task_ids:
             recipients.update(await Tasks.delete_task_records(task_ids, db))
         memories = await Memories.delete_memories_by_folder_ids([project.id], db=db, commit=False)
-        for user_id, memory_ids in memories.items():
-            await ASYNC_VECTOR_DB_CLIENT.delete(collection_name=f'user-memory-{user_id}', ids=memory_ids)
         await db.execute(update(AutomationRun).where(AutomationRun.chat_id.in_(chat_ids)).values(chat_id=None))
         await db.execute(delete(ChatMessage).where(ChatMessage.chat_id.in_(chat_ids)))
         await db.execute(delete(ChatFile).where(ChatFile.chat_id.in_(chat_ids)))
@@ -176,6 +174,9 @@ async def delete_project(request, user, project, db):
         await db.execute(update(Automation).where(Automation.folder_id == project.id).values(folder_id=None, updated_at=int(time.time_ns())))
         await db.execute(delete(FolderViewState).where(FolderViewState.folder_id == project.id))
         await db.execute(delete(Folder).where(Folder.id == project.id, Folder.user_id == project_owner_id))
+        # 外部索引最后清理；失败回滚后仍能从删除中的项目取回记忆 ID 重试。
+        for user_id, memory_ids in memories.items():
+            await ASYNC_VECTOR_DB_CLIENT.delete(collection_name=f'user-memory-{user_id}', ids=memory_ids)
         await db.commit()
     except HTTPException:
         await db.rollback()

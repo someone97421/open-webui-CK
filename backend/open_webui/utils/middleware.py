@@ -2275,6 +2275,18 @@ async def get_resolved_image_parts(parts: list, user: Optional[UserModel]) -> li
     return resolved_parts
 
 
+def attach_message_images(message: dict) -> None:
+    if message.get('role') != 'user' or not isinstance(message.get('content'), str):
+        return
+    images = [
+        {'type': 'image_url', 'image_url': {'url': file['url']}}
+        for file in message.get('files') or []
+        if file.get('url') and (file.get('type') == 'image' or is_raster_image_content_type(file.get('content_type')))
+    ]
+    if images:
+        message['content'] = [{'type': 'text', 'text': message['content']}, *images]
+
+
 async def apply_message_user_access(messages: list[dict], user: UserModel) -> None:
     """Strip user_id, resolve other users' images with their access and drop their files."""
     other_messages = []
@@ -2285,12 +2297,14 @@ async def apply_message_user_access(messages: list[dict], user: UserModel) -> No
     if not other_messages:
         return
 
-    message_user_ids = list({message_user_id for _, message_user_id in other_messages})
+    message_user_ids = list({author for _, author in other_messages if author})
     message_users = {
         message_user.id: message_user for message_user in await Users.get_users_by_user_ids(message_user_ids)
     }
     for message, message_user_id in other_messages:
         message_user = message_users.get(message_user_id)
+        # 共享历史先按作者权限解析图片，不能把文件引用交给当前查看者。
+        attach_message_images(message)
         message.pop('files', None)
         if isinstance(message.get('content'), list):
             message['content'] = await get_resolved_image_parts(message['content'], message_user) or ''
@@ -2314,10 +2328,12 @@ MESSAGE_REPLAY_KEYS = (
 )
 
 
-def saved_replay_message(message: dict, viewer_id: str) -> dict:
+def saved_replay_message(message: dict, viewer_id: str, owner_id: str | None = None) -> dict:
     result = {k: v for k, v in message.items() if k in MESSAGE_REPLAY_KEYS}
+    if not result.get('user_id') and owner_id:
+        result['user_id'] = owner_id
     meta = result.get('meta')
-    if message.get('user_id') != viewer_id and meta and 'input_context' in meta:
+    if result.get('user_id') != viewer_id and meta and 'input_context' in meta:
         result['meta'] = {k: v for k, v in meta.items() if k != 'input_context'}
     return result
 
@@ -2378,7 +2394,7 @@ def replay_input_context(
 
 
 async def load_messages_from_db(
-    chat_id: str, message_id: str, viewer_id: str, citation_source_ids: Optional[dict] = None
+    chat_id: str, message_id: str, viewer_id: str, citation_source_ids: Optional[dict] = None, *, owner_id: str | None = None
 ) -> Optional[list[dict]]:
     """
     Load the message chain from DB up to message_id,
@@ -2408,7 +2424,7 @@ async def load_messages_from_db(
             set_last_user_message_content(skills_create['expanded_text'], [msg])
 
     return [
-        saved_replay_message(msg, viewer_id) for msg in db_messages if not is_empty_reply(msg)
+        saved_replay_message(msg, viewer_id, owner_id) for msg in db_messages if not is_empty_reply(msg)
     ]
 
 
@@ -2682,6 +2698,7 @@ async def process_chat_payload(request, form_data, user, metadata, model, *, bro
     # Ensure chat_id is always a string — external API clients may omit it.
     if not isinstance(metadata.get('chat_id'), str):
         metadata['chat_id'] = ''
+    owner_id = metadata.get('chat_owner_id')
 
     # Pipeline Inlet -> Filter Inlet -> Chat Memory -> Chat Web Search -> Chat Image Generation
     # -> Chat Code Interpreter (Form Data Update) -> (Default) Chat Tools Function Calling
@@ -2694,7 +2711,9 @@ async def process_chat_payload(request, form_data, user, metadata, model, *, bro
         routing_form_data = form_data
         # Saved chats send only the system prompt; route on the stored conversation.
         if is_saved_chat_id(metadata.get('chat_id')) and metadata.get('user_message_id'):
-            db_messages = await load_messages_from_db(metadata['chat_id'], metadata['user_message_id'], user.id)
+            db_messages = await load_messages_from_db(
+                metadata['chat_id'], metadata['user_message_id'], user.id, owner_id=owner_id
+            )
             if db_messages:
                 routing_form_data = {**form_data, 'messages': db_messages}
         selected_model_id, strategy = await resolve_router_model(request, model['id'], routing_form_data, user)
@@ -2738,7 +2757,9 @@ async def process_chat_payload(request, form_data, user, metadata, model, *, bro
     if is_saved_chat_id(chat_id) and user_message_id:
         # Earlier turns replay their <source> ids, so this turn's sources continue that numbering.
         metadata['citation_source_ids'] = {}
-        db_messages = await load_messages_from_db(chat_id, user_message_id, user.id, metadata['citation_source_ids'])
+        db_messages = await load_messages_from_db(
+            chat_id, user_message_id, user.id, metadata['citation_source_ids'], owner_id=owner_id
+        )
         if db_messages:
             # Continue: frontend sends assistant_message_id when continuing
             # an existing response. Load its content so the LLM sees prior output.
@@ -2758,7 +2779,7 @@ async def process_chat_payload(request, form_data, user, metadata, model, *, bro
                     ):
                         return form_data, metadata, [], True
                     continuation_sources = assistant_message.get('sources') or []
-                    assistant_message = saved_replay_message(assistant_message, user.id)
+                    assistant_message = saved_replay_message(assistant_message, user.id, owner_id)
                     db_messages.append(assistant_message)
                     output = assistant_message.get('output')
                     output = output if isinstance(output, list) else []
@@ -2770,7 +2791,7 @@ async def process_chat_payload(request, form_data, user, metadata, model, *, bro
             if regeneration_message_id:
                 regenerated_message = await Chats.get_message_by_id_and_message_id(chat_id, regeneration_message_id)
                 if regenerated_message and (regenerated_message.get('content') or regenerated_message.get('output')):
-                    db_messages.append(saved_replay_message(regenerated_message, user.id))
+                    db_messages.append(saved_replay_message(regenerated_message, user.id, owner_id))
 
             system_message = get_system_message(form_data.get('messages', []))
             await apply_message_user_access(db_messages, user)
@@ -2780,18 +2801,7 @@ async def process_chat_payload(request, form_data, user, metadata, model, *, bro
         merge_native_request_attachments(form_data.get('messages', []), form_data.get('files') or [], media_protocol)
     if media_protocol != 'gemini':
         for message in form_data.get('messages', []):
-            if message.get('role') != 'user' or not isinstance(message.get('content'), str):
-                continue
-            image_urls = [
-                file['url']
-                for file in message.get('files') or []
-                if file.get('url') and (file.get('type') == 'image' or is_raster_image_content_type(file.get('content_type')))
-            ]
-            if image_urls:
-                message['content'] = [
-                    {'type': 'text', 'text': message['content']},
-                    *[{'type': 'image_url', 'image_url': {'url': url}} for url in image_urls],
-                ]
+            attach_message_images(message)
 
     attachment_messages = [
         {'role': 'user', 'files': message['files']}
@@ -7097,7 +7107,7 @@ async def streaming_chat_response_handler(response, ctx):
                     ]
 
                 pending_inputs = []
-                while finish_reason != 'failed':
+                while not round_notice and finish_reason != 'failed':
                     had_tool_calls = bool(tool_calls)
                     if not had_tool_calls:
                         if DETECT_CODE_INTERPRETER and output and output[-1].get('type') == 'open_webui:code_interpreter':
@@ -7773,6 +7783,8 @@ async def streaming_chat_response_handler(response, ctx):
                                 user,
                                 bypass_system_prompt=True,
                             )
+                            if isinstance(res, StreamingResponse):
+                                pending_background = res.background
 
                             if pending_inputs and isinstance(res, StreamingResponse) and getattr(res, 'status_code', 200) < 400:
                                 await finish_task_inputs(request.app.state.redis, response_stream_run_id, pending_inputs, True)
@@ -7793,8 +7805,9 @@ async def streaming_chat_response_handler(response, ctx):
                                     current_usage = await stream_body_handler(res, new_form_data)
                                 finally:
                                     log_model_usage(request, user, form_data['model'], current_usage)
-                                    if res.background:
-                                        await res.background()
+                                    if pending_background:
+                                        release, pending_background = pending_background, None
+                                        await release()
                             elif getattr(res, 'status_code', 200) >= 400:
                                 await emit_message_error(get_message_error_content(get_response_error_detail(res)))
                                 break

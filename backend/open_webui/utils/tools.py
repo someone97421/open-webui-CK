@@ -1819,6 +1819,7 @@ async def get_machine_tools(
     extra_params: dict,
     *,
     context: dict[str, str] | None = None,
+    automation_project_id: str | None = None,
 ) -> dict[str, dict] | tuple[dict[str, dict], str | None]:
     """Resolve tools for a terminal server identified by machine_id.
 
@@ -1898,7 +1899,9 @@ async def get_machine_tools(
     headers.update(machine_headers(connection))
     idle = metadata.get('idle_chat_workspace', False)
     if not idle:
-        headers = await terminal_identity_headers(request, connection, user, session_id, headers)
+        headers = await terminal_identity_headers(
+            request, connection, user, session_id, headers, automation_project_id=automation_project_id
+        )
     if connection.get('instance_user_id'):
         headers['X-User-Id'] = connection['instance_user_id']
 
@@ -1985,7 +1988,9 @@ async def get_machine_tools(
                     if current is None:
                         raise HTTPException(403, 'Terminal access revoked')
                     call_headers.update(machine_headers(current))
-                call_headers = await terminal_identity_headers(request, connection, user, session_id, call_headers)
+                call_headers = await terminal_identity_headers(
+                    request, connection, user, session_id, call_headers, automation_project_id=automation_project_id
+                )
                 if connection.get('instance_user_id'):
                     call_headers['X-User-Id'] = connection['instance_user_id']
                 params = dict(kwargs)

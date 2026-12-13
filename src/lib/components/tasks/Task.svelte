@@ -114,7 +114,7 @@
 		const prompt = [`#${task.number} ${task.title}`, task.description ?? '']
 			.filter(Boolean)
 			.join('\n\n');
-		const query = new URLSearchParams({ q: prompt, task: task.id });
+		const query = new URLSearchParams({ q: prompt, task: task.id, 'new-chat': 'true' });
 		void goto(`/folders/${task.folder_id}?${query}`);
 	};
 

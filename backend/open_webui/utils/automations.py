@@ -52,12 +52,8 @@ from open_webui.utils.recurrence import (
 )
 from open_webui.utils.prompt_variables import fill_variables
 from open_webui.utils.task import prompt_template
-from open_webui.utils.machines import (
-    can_use_machine,
-    get_folder_machine,
-    get_folder_machine_mismatch,
-    resolve_terminal_connection,
-)
+from open_webui.utils.machines import resolve_terminal_connection
+from open_webui.utils.projects import get_project_for_folder, project_config
 from pydantic_monty import AsyncMonty
 from open_webui.socket.main import get_event_emitter
 from open_webui.utils.tool_approval import pending_tool_calls
@@ -475,6 +471,9 @@ async def _execute_automation(
             await get_all_models(_build_request(app, token=token), user=user)
 
         request = _build_request(app, token=token)
+        folder_id = automation.folder_id
+        if folder_id and not await has_folder_write_access(automation.user_id, folder_id):
+            raise ValueError('自动化目标文件夹已不可写，请检查项目归档状态及归属')
         await validate_automation_machine(request, user, action, automation.id)
 
         if action['type'] == 'code':
@@ -527,23 +526,14 @@ async def _execute_automation(
             await _execute_channel_automation(app, automation, user, prompt, model_id, token, code_output)
             return
 
-        # Runs land in the automation's folder while its creator can still write there.
-        folder_id = automation.folder_id
-        if folder_id and not await has_folder_write_access(automation.user_id, folder_id):
-            await Automations.clear_folder_ids(automation.user_id, [folder_id])
-            folder_id = None
-
         # Generate proper UUIDs for messages (same as frontend)
         user_msg_id = str(uuid4())
         assistant_msg_id = str(uuid4())
         parent_id = None
         defaults = await _resolve_model_defaults(app, model_id)
         machine = automation_machine_of(action)
-        if folder_id and await get_folder_machine_mismatch(folder_id, machine.get('server_id')):
-            folder_machine = await get_folder_machine(folder_id)
-            if machine.get('server_id') or await can_use_machine(user, folder_machine['machine_id']):
-                machine = {'server_id': folder_machine['machine_id'], 'cwd': folder_machine['working_directory']}
-        machine_id = machine.get('server_id') or defaults.get('machine_id')
+        project = await get_project_for_folder(folder_id)
+        machine_id = project_config(project)['terminal_id'] if project else machine.get('server_id') or defaults.get('machine_id')
 
         # An ongoing chat gets this run at its end; the first run, or a run after the chat was deleted, starts it.
         ongoing = target.get('new_chat', True) is False
@@ -557,9 +547,15 @@ async def _execute_automation(
 
         if chat is None:
             parent_id = None
-            chat = await _insert_run_chat(
-                automation, folder_id, prompt, model_id, machine_id, user_msg_id, assistant_msg_id
-            )
+            async with get_async_db() as db:
+                if project:
+                    from open_webui.routers.chats import require_writable_project_terminal
+
+                    machine_id = await require_writable_project_terminal(request, user, project, db)
+                chat = await _insert_run_chat(
+                    automation, folder_id, prompt, model_id, machine_id, user_msg_id, assistant_msg_id,
+                    db=db, project=project,
+                )
             if chat and ongoing:
                 await Automations.set_target_ref(automation.id, 'chat_id', chat.id)
 
@@ -805,6 +801,12 @@ async def execute_automation_code(
     action = automation.data['action']
     approved = {f'{t["namespace"]}.{t["name"]}': t['source'] for t in action.get('tools', [])}
     machine = automation_machine_of(action)
+    project = await get_project_for_folder(automation.folder_id)
+    chat_id = (action.get('target') or {}).get('chat_id')
+    if chat_id:
+        chat = await Chats.get_chat_metadata_by_id(chat_id)
+        if not chat or chat.user_id != user.id or chat.folder_id != automation.folder_id:
+            chat_id = None
     extra_params = {
         '__user__': user.model_dump(),
         '__request__': request,
@@ -812,7 +814,7 @@ async def execute_automation_code(
             'automation_id': automation.id,
             'model_id': action['model_id'],
             'machine_id': machine.get('server_id'),
-            'chat_id': (action.get('target') or {}).get('chat_id'),
+            'chat_id': chat_id,
         },
         '__event_emitter__': None,
         '__event_call__': None,
@@ -845,7 +847,12 @@ async def execute_automation_code(
             if source['type'] == 'machine':
                 if not machine.get('server_id'):
                     raise ValueError(f'Tool "{path}" needs a machine; choose one in the automation\'s Machine row.')
-                tools = await get_machine_tools(request, machine.get('server_id'), user, extra_params)
+                if project and machine['server_id'] != project_config(project)['terminal_id']:
+                    raise ValueError('自动化机器与当前项目绑定的 Terminal 不一致')
+                tools = await get_machine_tools(
+                    request, machine['server_id'], user, extra_params,
+                    automation_project_id=project.id if project else None,
+                )
                 tools = tools[0] if isinstance(tools, tuple) else tools
             else:
                 tools = await get_tools(request, [source['tool_id']], user, extra_params)
@@ -908,6 +915,9 @@ async def _insert_run_chat(
     machine_id: str | None,
     user_msg_id: str,
     assistant_msg_id: str,
+    *,
+    db,
+    project,
 ):
     """A new chat holding this run's prompt and its pending reply."""
     return await Chats.insert_new_chat(
@@ -919,6 +929,7 @@ async def _insert_run_chat(
                 'title': automation.name,
                 'models': [model_id],
                 'machine_id': machine_id,
+                **({'params': {'terminal_id': machine_id}} if project else {}),
                 'history': {
                     'currentId': assistant_msg_id,
                     'messages': {
@@ -949,6 +960,7 @@ async def _insert_run_chat(
                 'meta': {'automation_id': automation.id},
             },
         ),
+        db=db,
         internal_meta={'automation_id': automation.id},
     )
 
@@ -972,11 +984,11 @@ async def _append_run_to_chat(
     from open_webui.utils.subagents import _parent_locks
 
     async with _parent_locks.setdefault(chat_id, asyncio.Lock()):
-        if await has_active_runs(app.state.redis, chat_id):
-            raise ValueError('Automation chat already has an active reply')
         async with Chats._chat_transaction(chat_id) as (session, chat):
-            if not chat or chat.user_id != automation.user_id:
+            if not chat or chat.user_id != automation.user_id or chat.folder_id != automation.folder_id:
                 return False
+            if await has_active_runs(app.state.redis, chat_id):
+                raise ValueError('Automation chat already has an active reply')
             chat_data = copy.deepcopy(chat.chat or {})
             # The chat must name the machine the run uses; a directory belongs to the machine it was set on.
             if machine_id and machine_id_of(chat_data) != machine_id:

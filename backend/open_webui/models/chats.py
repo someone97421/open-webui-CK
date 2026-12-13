@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from contextlib import asynccontextmanager
+from contextlib import asynccontextmanager, nullcontext
 from copy import deepcopy
 from dataclasses import dataclass
 import logging
@@ -783,7 +783,8 @@ class ChatTable:
         timer_at: int | None = None,
     ) -> ChatModel | None:
         await self.require_chat_creation_permission(user_id, db=db)
-        async with get_async_db_context(db) as session:
+        # 项目校验与聊天插入必须使用同一事务，不能在持有目录锁时另开写会话。
+        async with nullcontext(db) if db is not None else get_async_db_context() as session:
             chat = ChatModel(
                 **{
                     'id': id,
@@ -928,7 +929,7 @@ class ChatTable:
         db: AsyncSession | None = None,
     ) -> list[ChatModel]:
         await self.require_chat_creation_permission(user_id, db=db)
-        async with get_async_db_context(db) as session:
+        async with nullcontext(db) if db is not None else get_async_db_context() as session:
             from open_webui.utils.access_control.folders import has_folder_write_access
 
             # Validate folder_id references — clear any that don't exist

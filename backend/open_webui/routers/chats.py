@@ -411,7 +411,12 @@ async def require_writable_project_terminal(request: Request, user, project, db:
     if not await has_folder_write_access(user.id, project.id, db=db):
         raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail=ERROR_MESSAGES.ACCESS_PROHIBITED)
     locked = await db.scalar(
-        select(Folder).where(Folder.id == project.id).with_for_update().execution_options(populate_existing=True)
+        # SQLite 忽略 FOR UPDATE；原值更新让项目状态复核和建聊共用写锁。
+        update(Folder)
+        .where(Folder.id == project.id, Folder.user_id == user.id)
+        .values(updated_at=Folder.updated_at)
+        .returning(Folder)
+        .execution_options(populate_existing=True)
     )
     config = project_config(locked)
     if not config:

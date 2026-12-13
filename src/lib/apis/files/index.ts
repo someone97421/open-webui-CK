@@ -50,40 +50,45 @@ export const uploadFile = async (
 		onUploaded?.(res);
 	}
 
-	if (res?.data?.status && stream) {
+	if (stream && res?.data?.status && !['completed', 'failed'].includes(res.data.status)) {
 		const connection = get(socket);
-		res.data = await new Promise((resolve) => {
-			const finish = (data: { status: string; error?: string }) => {
+		type FileStatus = { status: string; error?: string };
+		res.data = await new Promise<FileStatus>((resolve, reject) => {
+			let timer: ReturnType<typeof setTimeout>;
+			let settled = false;
+			const cleanup = () => {
+				settled = true;
+				clearTimeout(timer);
 				connection?.off('file:status', onStatus);
-				connection?.off('connect', checkStatus);
+			};
+			const finish = (data: FileStatus) => {
+				if (data.status !== 'completed' && data.status !== 'failed') return;
+				cleanup();
 				resolve(data);
 			};
-
-			const onStatus = (event: { file_id: string; status: string; error?: string }) => {
-				if (event.file_id === res.id) {
-					finish({ status: event.status, error: event.error });
-				}
+			const onStatus = (event: FileStatus & { file_id: string }) => {
+				if (event.file_id === res.id) finish({ status: event.status, error: event.error });
 			};
-
-			// Status may have landed before the listener was attached or while the socket was down.
 			const checkStatus = async () => {
-				const data = await getFileProcessStatus(token, res.id).catch(() => null);
-				if (!data || data.status === 'completed' || data.status === 'failed') {
-					finish(data ?? res.data);
+				try {
+					const data = await getFileProcessStatus(token, res.id);
+					if (settled) return;
+					finish(data);
+					// 有实时连接时只低频核对漏掉的事件，断线时依靠状态接口。
+					if (!settled) timer = setTimeout(checkStatus, connection?.connected ? 10000 : 1000);
+				} catch (err) {
+					cleanup();
+					reject(err);
 				}
 			};
-
 			connection?.on('file:status', onStatus);
-			connection?.on('connect', checkStatus);
-			checkStatus();
+			void checkStatus();
 		});
+	}
+	if (stream && res?.data?.status) {
 		if (res.data.error) {
 			res.error = res.data.error;
 		}
-	}
-
-	if (error) {
-		throw error;
 	}
 
 	return res;
@@ -106,7 +111,7 @@ export const getFileProcessStatus = async (token: string, id: string) => {
 			return res.json();
 		})
 		.catch((err) => {
-			error = err.detail;
+			error = err.detail ?? err.message ?? err;
 			console.error(err);
 			return null;
 		});

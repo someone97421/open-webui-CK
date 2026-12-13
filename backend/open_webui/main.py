@@ -1226,6 +1226,7 @@ async def chat_completion(
             'client_ip': request.client.host if request.client else '',
             'internal': getattr(request.state, 'internal', False) is True,
             'chat_id': chat_id,
+            'chat_owner_id': existing_chat.user_id if existing_chat else user.id,
             'user_message': user_message,
             'user_message_id': user_message.get('id') if user_message else None,
             'assistant_message_id': form_data.pop('assistant_message_id', None),
