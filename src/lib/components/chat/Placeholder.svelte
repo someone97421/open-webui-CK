@@ -1,16 +1,18 @@
 <script lang="ts">
 	import type { FolderDetails } from '$lib/stores/folderStates';
 	import type { MachineContext } from '$lib/types';
+	import type { FolderSection } from '$lib/utils/folders';
 	import type { Writable } from 'svelte/store';
 	import { marked } from 'marked';
 	import DOMPurify from 'dompurify';
 
-	import { getContext, createEventDispatcher } from 'svelte';
+	import { getContext, createEventDispatcher, onMount } from 'svelte';
 	import { blur, fade } from 'svelte/transition';
 
 	const dispatch = createEventDispatcher();
 
-	import { config, user, type Model } from '$lib/stores';
+	import { activity, activityView, refreshActivity, config, user, type Model } from '$lib/stores';
+	import Activity from './Activity.svelte';
 	import { sanitizeResponseContent } from '$lib/utils';
 	import { isArchivedProject } from '$lib/utils/projects';
 	import {
@@ -33,8 +35,6 @@
 	export let stopResponse: Function;
 
 	export let autoScroll = false;
-	export let callActive = false;
-	export let callEnabled = true;
 	export let browserSidebarEnabled = false;
 	export let machineSelectionEnabled = true;
 	export let disabled = false;
@@ -59,6 +59,7 @@
 	export let selectedMachineId: Pick<Writable<string | null>, 'subscribe' | 'set'>;
 	export let machineSkills: Writable<any[]>;
 	export let messageInput = null;
+	export let autofocus = true;
 
 	export let selectedToolIds = [];
 	export let selectedSkillIds = [];
@@ -102,8 +103,8 @@
 
 	// Height of the floating folder composer, so lists can scroll clear of it.
 	let composerHeight = 0;
-	// The composer only belongs with the folder's chats, not its automations.
-	let folderSection: 'chats' | 'automations' | 'knowledge' = 'chats';
+	export let folderSection: FolderSection = 'overview';
+	$: folderComposer = folderSection === 'overview' || folderSection === 'chats';
 
 	let models = [];
 	export let selectedModelIdx = 0;
@@ -123,10 +124,14 @@
 		$selectedFolder != null &&
 		(isArchivedProject($selectedFolder) ||
 			($user?.role !== 'admin' && $selectedFolder.user_id !== $user?.id && !$selectedFolder.write_access));
+	onMount(() => {
+		if (!$selectedFolder) void refreshActivity(localStorage.token);
+	});
 </script>
 
 {#snippet composer(hint = '')}
 	<MessageInput
+		{autofocus}
 		{browserSidebarEnabled}
 		{machineSelectionEnabled}
 		{disabled}
@@ -135,8 +140,6 @@
 		{chatId}
 		{onTemporaryChange}
 		bind:machineContext
-		{callActive}
-		{callEnabled}
 		bind:this={messageInput}
 		{history}
 		bind:selectedModels
@@ -206,9 +209,7 @@
 	{#if showFolderOverview && $selectedFolder}
 		<div
 			class="relative min-h-0 w-full flex-1"
-			style="--folder-composer-space: {folderReadOnly || folderSection !== 'chats'
-				? 0
-				: composerHeight}px"
+			style="--folder-composer-space: {folderReadOnly || !folderComposer ? 0 : composerHeight}px"
 		>
 			<FolderPlaceholder
 				folder={$selectedFolder}
@@ -224,7 +225,7 @@
 					class="pointer-events-none absolute inset-x-0 bottom-0 bg-linear-to-t from-white from-40% to-transparent pt-8 pb-2 text-left dark:from-gray-900 {dragged
 						? 'z-0'
 						: 'z-10'}"
-					class:hidden={folderSection !== 'chats'}
+					class:hidden={!folderComposer}
 					bind:clientHeight={composerHeight}
 				>
 					<div class="pointer-events-auto">
@@ -359,5 +360,8 @@
 				</div>
 			{/if}
 		</div>
+		{#if !$selectedFolder && ($activity?.length || $activityView.show || $activityView.actor)}
+			<Activity items={$activity ?? []} showIdentifier />
+		{/if}
 	{/if}
 </div>

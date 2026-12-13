@@ -52,7 +52,7 @@
 		: compact
 			? 'grid-cols-[1.25rem_minmax(0,1fr)]'
 			: 'grid-cols-[1.75rem_minmax(0,1fr)]';
-	$: numberClass = `px-[0.5ch] text-right select-none before:content-[attr(data-line-number)] ${
+	$: numberClass = `px-[0.5ch] text-end select-none before:content-[attr(data-line-number)] ${
 		compact
 			? 'text-base-400 dark:text-base-500'
 			: 'text-[#6e7781] dark:text-[#8b949e] border-e border-[#80808020]'

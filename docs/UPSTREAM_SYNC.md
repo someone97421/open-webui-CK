@@ -4,9 +4,23 @@
 
 - 个人仓库：`https://github.com/someone97421/open-webui-CK.git`，唯一远端 `origin`；当前分支 `main`。
 - 上游临时地址：`https://github.com/open-webui/open-webui.git`，目标分支 `main`；不配置常驻上游远端。
-- 初始分叉基线 `c38885a1a737da4968f157092f304f3b5481d0bf`（0.13.0）。最后正式合入和最后核对目标均为 `926f826eaef6179c092a936eede6c7363e425975`（`v0.13.5`，与核对时的上游 `main` 相同）。
-- 本轮合并前 HEAD：`e914589f224ca609988e81862da962a7aa8867db`；合并基点：`0666e59d26a4d056e0bacee41742486badd71cf8`（0.13.4）。上游独有 358 个提交，本地独有 40 个提交。
-- 本轮真实合并节点 `259cdbae43237e7c6e5f9ebcab56ebb4a92ee18a`，已核验双父节点及上游目标祖先关系。
+- 初始分叉基线 `c38885a1a737da4968f157092f304f3b5481d0bf`（0.13.0）。最后核对目标 `f8e9e6cef585b4bb83029d717ac4bef47ddb2a28`（`v0.14.0`，与核对时上游 `main` 相同）。
+- 本轮合并前 HEAD `4430c9ae825f38c292b7aacee5a4653c9495dd6a`；基点为上次正式合入的 `926f826eaef6179c092a936eede6c7363e425975`。上游独有 635 个提交，本地独有 69 个提交。
+
+## 2026-12-13 吸收与适配（0.14.0）
+
+| 范围 | 本地结果 |
+| --- | --- |
+| 聊天 | 采用 Runs、System Model、流式恢复和长会话优化；补充输入沿用 `/api/tasks/{运行号}/input` 及回执，内部使用 `run_id`，历史兼容 `task_id`。保留逐条排队、重试预算、缓存回放、原生协议和媒体、分组挂载、会话参数与通用 chip。工具输出默认不截断 |
+| 项目 | 接入概览、任务、个人记忆与 Git 面板更新；沿用 Terminal 签名和独立工作区，项目删除在工作区清理成功后同事务清理任务与记忆记录。归档项目不接受任务写入 |
+| 自动化与协作 | 接入触发器、脚本动作、到期时间、团队、日历及新事件名。自动化不打断正在回复的聊天。保留个人界面、遥测禁用和手动镜像发布 |
+| 兼容 | 后台生成原 `/api/v1/tasks` 改为 `/api/v1/system_model`，项目任务使用 `/api/v1/tasks`。外部调用需同步更新 Runs、事件名、内置工具名和自动化 `data.action` / `data.triggers`；检查自定义 Python 工具异步兼容。旧 `.doc`、`.ppt` 需转新版格式或外部解析器；Her 主题随上游移除 |
+
+本轮暂缓来源 `f8e9e6cef585b4bb83029d717ac4bef47ddb2a28`。复查后继续排除下表的编码代理、Tether、设备授权、SSH、宿主机执行、公开模板和服务端队列，不恢复语音通话。`utils/machines/tunnel.py`、`routers/mcp.py` 及 `main.py` 新独立 MCP 服务暂缓，待可沿用本地身份与工具审批再接入；聊天 MCP 连接器保留。`Sidebar/Folders/OpenDirectoryModal.svelte`、`chat/MachineSessionsModal.svelte`、`chat/Placeholder/FolderPlaceholder.svelte` 中无绑定会话的机器浏览、跨会话管理及文件直取，待支持签名和文件交接后再接入。连接目录搜索和侧栏重排未整体采用，后续复查 `AddConnectionModal.svelte`、`layout/Sidebar.svelte` 与多协议、项目菜单兼容性。
+
+新增 9 个 Alembic 迁移：`5e7a2c9d4b13` → `c4e1a7f9b2d3` → `68fed817af47` → `7a0951ce0fe5` → `59d393357c0c` → `96798982c779` → `b7e4c2a9d1f3` → `d8f2a6c41e7b` → `8c91f49f5dfb` → `3b7e1c9a5f20`。站点用户 API Key 改为不可逆摘要，旧 Key 可用但不能再查明文，新 Key 只展示一次；不改模型供应商密钥。部署前停写并备份数据库与持久化卷，先用副本验证，再统一更新全部实例，不混用新旧版本。回退须恢复升级前备份和原镜像。
+
+本轮只做静态检查：冲突与暂存差异、Python 3.12 语法及内部导入、Ruff 未定义名称、迁移头、Svelte 和 TypeScript 语法、JSON/TOML 与关键接口。不是完整类型检查；未执行回归测试、构建、服务、迁移或部署。
 
 ## 2026-11-29 吸收与适配（0.13.5）
 

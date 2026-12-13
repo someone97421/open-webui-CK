@@ -3,7 +3,8 @@
 	import { marked } from 'marked';
 	import DOMPurify from 'dompurify';
 
-	import { config, user, recentChats, refreshRecentChats } from '$lib/stores';
+	import { config, user, activity, activityView, refreshActivity } from '$lib/stores';
+	import Activity from './Activity.svelte';
 	import { onMount, getContext } from 'svelte';
 
 	import { blur, fade } from 'svelte/transition';
@@ -49,7 +50,7 @@
 
 	onMount(() => {
 		mounted = true;
-		refreshRecentChats(localStorage.token);
+		refreshActivity(localStorage.token);
 	});
 </script>
 
@@ -79,14 +80,15 @@
 						>
 							<img
 								src={`${WEBUI_API_BASE_URL}/models/model/profile/image?id=${model?.id}&lang=${$i18n.language}&v=${model?.info?.updated_at}`}
-								class=" size-[2.7rem] rounded-2xl"
+								class=" size-[2.7rem] rounded-xl"
 								alt=""
 								draggable="false"
 								on:error={(e) => {
 									// LICENSE covers this Open WebUI fallback logo.
 									// Do not alter, remove, obscure, or replace it except as LICENSE permits:
 									// https://docs.openwebui.com/license.
-									e.currentTarget.src = '/favicon.png';
+									if (!e.currentTarget.src.endsWith('/favicon.png'))
+										e.currentTarget.src = '/favicon.png';
 								}}
 							/>
 						</Tooltip>
@@ -108,7 +110,7 @@
 		{/if}
 
 		<div
-			class=" mt-2 mb-4 text-3xl text-base-800 dark:text-base-100 text-left flex items-center gap-4"
+			class=" mt-2 mb-4 text-3xl text-base-800 dark:text-base-100 text-start flex items-center gap-4"
 		>
 			<div>
 				<h2 class="line-clamp-1" class:capitalize={!showGreeting} in:fade={{ duration: 200 }}>
@@ -157,5 +159,8 @@
 			</div>
 		</div>
 
+		{#if $activity?.length || $activityView.show || $activityView.actor}
+			<Activity items={$activity ?? []} showIdentifier />
+		{/if}
 	</div>
 {/key}

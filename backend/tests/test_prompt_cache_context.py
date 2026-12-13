@@ -49,7 +49,8 @@ def middleware_statements():
     nodes = function.body[start:stop]
     nodes += ast.parse("form_data = filter_messages(form_data)").body
     memory_start = names.index('replayed_context_ids') - 1
-    feature_index = next(i for i, node in enumerate(function.body) if isinstance(node, ast.If) and ast.unparse(node.test) == 'features')
+    feature_index = next(i for i in range(memory_start, len(names)) if isinstance(function.body[i], ast.If)
+                         and ast.unparse(function.body[i].test) == 'features')
     nodes += function.body[memory_start:feature_index] + [function.body[feature_index].body[0]]
     rag_start = next(i for i, node in enumerate(function.body) if isinstance(node, ast.If) and ast.unparse(node.test).startswith('sources and prompt and'))
     rag_stop = next(i for i in range(rag_start + 1, len(names)) if names[i] == 'sources')
@@ -69,14 +70,16 @@ class PromptCacheContextTests(unittest.IsolatedAsyncioTestCase):
         recall = AsyncMock(return_value=memory)
         memory_fn = _load(
             'utils/memory.py', 'add_memory_context',
-            recall_memories=recall, get_last_user_message_item=message_utils.get_last_user_message_item,
+            FolderModel=object, recall_memories=recall, get_last_user_message_item=message_utils.get_last_user_message_item,
         ).add_memory_context
         rag_fn = _load(
-            'utils/middleware.py', 'apply_source_context_to_messages',
-            Request=object,
-            get_source_context=lambda *args, **kwargs: rag,
+            'utils/middleware.py',
+            'BLANK_LINE_RE SENTENCE_END_RE BLOCK_BREAK_RES PARAGRAPH_IDS_KEY cut_block split_paragraphs '
+            'get_citation_ids get_source_paragraphs mark_paragraphs get_source_context apply_source_context_to_messages',
+            Request=object, filter_source_metadata=lambda meta: meta,
             rag_template=AsyncMock(side_effect=lambda template, context, prompt: f'RAG({context})'),
-            Config=SimpleNamespace(get=AsyncMock(return_value='template')), RAG_SYSTEM_CONTEXT=system_rag,
+            Config=SimpleNamespace(get=AsyncMock(side_effect={'rag.chunk_size': 1000, 'rag.template': 'template'}.__getitem__)),
+            RETRIEVAL_SYSTEM_CONTEXT=system_rag,
             **vars(message_utils),
         ).apply_source_context_to_messages
         save = AsyncMock()
@@ -95,7 +98,8 @@ class PromptCacheContextTests(unittest.IsolatedAsyncioTestCase):
             'get_reasoning_format': lambda model: None, 'sanitize_tool_pairs': lambda messages: messages,
             'request': None, 'user': None, 'features': {'memory': True}, 'use_builtin_tools': builtin,
             'memory_context_enabled': AsyncMock(return_value=True), 'add_memory_context': memory_fn,
-            'sources': ['source'] if rag else [], 'prompt': 'question', 'RAG_SYSTEM_CONTEXT': system_rag,
+            'get_memory_folder': AsyncMock(return_value=None), 'RETRIEVAL_SYSTEM_CONTEXT': system_rag,
+            'sources': [{'document': [rag], 'metadata': [{}]}] if rag else [], 'prompt': 'question',
             'apply_source_context_to_messages': rag_fn,
             'Chats': SimpleNamespace(upsert_message_to_chat_by_id_and_message_id=save),
             'chat_id': chat_id, 'is_saved_chat_id': lambda value: value == 'saved-chat', 'event_emitter': emitter,
@@ -106,7 +110,7 @@ class PromptCacheContextTests(unittest.IsolatedAsyncioTestCase):
     async def test_retrieval_and_memory_replay_identically_in_all_protocols(self):
         user = {'id': 'u1', 'role': 'user', 'content': 'question'}
         first, snapshot, save, emitter, _ = await self.prepare([user])
-        self.assertEqual(first['messages'][0]['content'], 'RAG(retrieval)\nquestion\nmemory')
+        self.assertEqual(first['messages'][0]['content'], 'RAG(<source id="1">retrieval</source>)\nquestion\nmemory')
         save.assert_awaited_once_with('saved-chat', 'a1', {'meta': {'input_context': snapshot}}, touch=False)
         self.assertEqual(emitter.await_args.args[0]['data'], {'meta': {'input_context': snapshot}})
         answer = {'id': 'a1', 'role': 'assistant', 'content': 'answer', 'meta': {'input_context': snapshot}}
@@ -144,7 +148,7 @@ class PromptCacheContextTests(unittest.IsolatedAsyncioTestCase):
             {'id': 'u2', 'role': 'user', 'content': 'next'},
         ], memory='', rag='')
         self.assertEqual(second['messages'][0], first['messages'][0])
-        self.assertEqual(first['messages'][0]['content'][0]['text'], 'RAG(retrieval)\nquestion')
+        self.assertEqual(first['messages'][0]['content'][0]['text'], 'RAG(<source id="1">retrieval</source>)\nquestion')
         self.assertEqual(first['messages'][0]['content'][2], {'type': 'text', 'text': 'memory'})
         self.assertEqual(second['messages'][0]['content'][1], user['content'][1])
         self.assertEqual(set(snapshot), {'user_message_id', 'original_text', 'memory', 'rag'})
@@ -169,7 +173,7 @@ class PromptCacheContextTests(unittest.IsolatedAsyncioTestCase):
         data, snapshot, save, _, _ = await self.prepare([{'role': 'user', 'content': 'question'}])
         self.assertIsNone(snapshot)
         save.assert_not_awaited()
-        self.assertEqual(data['messages'][0]['content'], 'RAG(retrieval)\nquestion\nmemory')
+        self.assertEqual(data['messages'][0]['content'], 'RAG(<source id="1">retrieval</source>)\nquestion\nmemory')
         self.assertEqual(contexts.get_input_contexts([
             {'role': 'user', 'content': 'question'},
             {'role': 'assistant', 'meta': {'input_context': {'original_text': 'question'}}},
@@ -179,17 +183,17 @@ class PromptCacheContextTests(unittest.IsolatedAsyncioTestCase):
         user = {'id': 'u1', 'role': 'user', 'content': 'question'}
         first, snapshot, _, _, _ = await self.prepare([user], system_rag=True)
         self.assertNotIn('rag', snapshot)
-        self.assertEqual(first['messages'][0], {'role': 'system', 'content': 'RAG(retrieval)'})
+        self.assertEqual(first['messages'][0], {'role': 'system', 'content': 'RAG(<source id="1">retrieval</source>)'})
         continued, _, _, _, _ = await self.prepare([
             user, {'role': 'assistant', 'content': 'partial', 'meta': {'input_context': snapshot}},
         ], system_rag=True, rag='new')
-        self.assertEqual(continued['messages'][0], {'role': 'system', 'content': 'RAG(new)'})
+        self.assertEqual(continued['messages'][0], {'role': 'system', 'content': 'RAG(<source id="1">new</source>)'})
 
     async def test_builtin_memory_is_not_changed_to_legacy_injection(self):
         data, snapshot, _, _, recall = await self.prepare([{'id': 'u1', 'role': 'user', 'content': 'question'}], builtin=True)
         recall.assert_not_awaited()
         self.assertNotIn('memory', snapshot)
-        self.assertEqual(data['messages'][0]['content'], 'RAG(retrieval)\nquestion')
+        self.assertEqual(data['messages'][0]['content'], 'RAG(<source id="1">retrieval</source>)\nquestion')
 
     async def test_skill_expansion_keeps_original_user_identity(self):
         snapshot = {'user_message_id': 'u1', 'original_text': 'original', 'rag': 'context'}
@@ -211,7 +215,7 @@ class PromptCacheContextTests(unittest.IsolatedAsyncioTestCase):
         async def directory(cwd, context, enabled=True):
             dependencies = {
                 'connection': {'config': {'working_directory_context': enabled}},
-                'server_data': {'url': 'https://terminal.invalid'}, 'session_id': 'chat',
+                'server_data': {'url': 'https://terminal.invalid'}, 'session_id': 'chat', 'idle': False,
                 'headers': {}, 'cookies': {}, 'context': context, 'asyncio': asyncio, 'json': json,
                 'get_machine_cwd': AsyncMock(return_value=cwd),
                 'get_machine_system_prompt': AsyncMock(return_value='static prompt'),
@@ -244,10 +248,13 @@ class PromptCacheContextTests(unittest.IsolatedAsyncioTestCase):
         history = {'messages': {'a1': {'id': 'a1', 'role': 'assistant', 'meta': {'other': 1, 'task_id': 't'}}}}
         snapshot = {'user_message_id': 'u1', 'original_text': 'question', 'rag': 'context'}
         upsert(history, 'a1', {'meta': {'input_context': snapshot}})
+        upsert(history, 'a1', {'meta': {'run_id': 'r'}})
         self.assertEqual(history['messages']['a1']['meta']['other'], 1)
         upsert(history, 'a1', {'meta': {'response_ended_at': 1}})
         upsert(history, 'a1', {'meta': {'other_update': 2}})
         self.assertEqual(history['messages']['a1']['meta']['input_context'], snapshot)
+        self.assertEqual(history['messages']['a1']['meta']['run_id'], 'r')
+        self.assertEqual(history['messages']['a1']['meta']['task_id'], 't')
 
     async def test_temporary_chat_replays_context_from_completion_metadata(self):
         user = {'id': 'u1', 'role': 'user', 'content': 'question'}
@@ -370,7 +377,7 @@ class PromptCacheContextTests(unittest.IsolatedAsyncioTestCase):
         self.assertIsNone(snapshot)
         save.assert_not_awaited()
         self.assertEqual(data['messages'][0]['content'], 'question')
-        self.assertEqual(data['messages'][-1]['content'], 'RAG(retrieval)\nwrite more detail\nmemory')
+        self.assertEqual(data['messages'][-1]['content'], 'RAG(<source id="1">retrieval</source>)\nwrite more detail\nmemory')
 
     async def test_guided_regeneration_carries_original_context_to_new_answer_branch(self):
         user = {'id': 'u1', 'role': 'user', 'content': 'question'}

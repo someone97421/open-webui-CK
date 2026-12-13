@@ -17,6 +17,7 @@ export type MachineContext = {
 
 export type AppLayoutContext = {
 	openPageTab?: (tab: { href: string; label: string; inSplit?: boolean }) => void;
+	openProfile?: (userId: string) => void;
 	initNewChat?: (options?: {
 		preserveTabs?: boolean;
 		preserveInput?: boolean;
@@ -36,7 +37,6 @@ export type ChatContext = {
 };
 
 export type WorkspaceContext = {
-	workspaceActions: import('svelte/store').Writable<import('$lib/stores').WorkspaceAction[]>;
 	workspaceCounts: import('svelte/store').Writable<
 		Record<import('$lib/stores').WorkspaceSection, number | null>
 	>;

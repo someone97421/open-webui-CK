@@ -31,6 +31,7 @@
 	import Spinner from '$lib/components/common/Spinner.svelte';
 	import SearchInput from './InputMenu/SearchInput.svelte';
 	import Wrench from '$lib/components/icons/Wrench.svelte';
+	import { WEBUI_BASE_URL } from '$lib/constants';
 	import Cube from '$lib/components/icons/Cube.svelte';
 	import Sparkles from '$lib/components/icons/Sparkles.svelte';
 	import GlobeAlt from '$lib/components/icons/GlobeAlt.svelte';
@@ -50,7 +51,7 @@
 		id: string;
 		name: string;
 		description?: string;
-		meta?: { description?: string };
+		meta?: { description?: string; profile_image_url?: string };
 		is_active?: boolean;
 		authenticated?: boolean;
 		has_user_valves?: boolean;
@@ -83,6 +84,8 @@
 	export let selectedVideoModelId = '';
 	export let showCodeInterpreterButton = false;
 	export let codeInterpreterEnabled = false;
+	export let showSkillsButton = true;
+	export let divider = true;
 
 	export let onShowValves: Function;
 	export let onWebSearchToggle: Function = () => {};
@@ -323,7 +326,9 @@
 </script>
 
 {#if tab === ''}
-	<div class="h-px mx-1 my-1 bg-gray-100 dark:bg-gray-800"></div>
+	{#if divider}
+		<div class="h-px mx-1 my-1 bg-base-100 dark:bg-base-800"></div>
+	{/if}
 	<div in:fly={{ x: -20, duration: 150 }}>
 		{#if tools}
 			{#if Object.keys(tools).length > 0}
@@ -354,7 +359,7 @@
 				</button>
 			{/if}
 
-			{#if skills && Object.keys(skills).length > 0}
+			{#if showSkillsButton && skills && Object.keys(skills).length > 0}
 				<button
 					role="menuitem"
 					class="flex w-full justify-between gap-2 items-center h-[1.6875rem] px-2 text-[0.8125rem] font-normal cursor-pointer rounded-xl hover:bg-gray-50/40 dark:hover:bg-gray-800/40"
@@ -411,7 +416,7 @@
 					>
 						<button
 							type="button"
-							class="flex-1 truncate text-left cursor-pointer focus-visible:outline-none!"
+							class="flex-1 truncate text-start cursor-pointer focus-visible:outline-none!"
 							role="menuitemcheckbox"
 							aria-checked={selectedFilterIds.includes(filter.id)}
 						>
@@ -480,7 +485,7 @@
 				>
 					<button
 						type="button"
-						class="flex-1 truncate text-left cursor-pointer focus-visible:outline-none!"
+						class="flex-1 truncate text-start cursor-pointer focus-visible:outline-none!"
 						role="menuitemcheckbox"
 						aria-checked={imageGenerationEnabled}
 					>
@@ -535,7 +540,7 @@
 				>
 					<button
 						type="button"
-						class="flex-1 truncate text-left cursor-pointer focus-visible:outline-none!"
+						class="flex-1 truncate text-start cursor-pointer focus-visible:outline-none!"
 						role="menuitemcheckbox"
 						aria-checked={videoGenerationEnabled}
 					>
@@ -686,7 +691,7 @@
 								{/if}
 								<button
 									type="button"
-									class="flex-1 truncate text-left cursor-pointer focus-visible:outline-none!"
+									class="flex-1 truncate text-start cursor-pointer focus-visible:outline-none!"
 									role={(tools?.[toolId]?.authenticated ?? true) ? 'menuitemcheckbox' : 'menuitem'}
 									aria-checked={(tools?.[toolId]?.authenticated ?? true)
 										? selectedToolIds.includes(toolId)
@@ -698,7 +703,17 @@
 											placement="top"
 										>
 											<div class="shrink-0">
-												<Wrench />
+												{#if tools?.[toolId]?.meta?.profile_image_url}
+													<img
+														src={tools[toolId].meta.profile_image_url.startsWith('/')
+															? `${WEBUI_BASE_URL}${tools[toolId].meta.profile_image_url}`
+															: tools[toolId].meta.profile_image_url}
+														alt=""
+														class="size-4 rounded object-cover"
+													/>
+												{:else}
+													<Wrench />
+												{/if}
 											</div>
 										</Tooltip>
 										<Tooltip

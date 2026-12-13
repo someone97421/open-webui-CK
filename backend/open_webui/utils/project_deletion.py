@@ -26,7 +26,10 @@ from open_webui.models.folders import Folder
 from open_webui.models.notifications import emit_changes
 from open_webui.models.shared_chats import SharedChat
 from open_webui.models.tags import delete_resource_tags
-from open_webui.tasks import stop_item_tasks
+from open_webui.models.tasks import Task, Tasks
+from open_webui.models.memories import Memories
+from open_webui.retrieval.vector.async_client import ASYNC_VECTOR_DB_CLIENT
+from open_webui.runs import stop_item_runs
 from open_webui.utils.headers import normalize_bearer_token
 from open_webui.utils.projects import PROJECT_PROTOCOL, project_config
 from open_webui.utils.machines import get_machine_url, is_terminal_orchestrator
@@ -139,7 +142,7 @@ async def delete_project(request, user, project, db):
     await db.commit()
     try:
         for chat_id in chat_ids:
-            await stop_item_tasks(request.app.state.redis, chat_id)
+            await stop_item_runs(request.app.state.redis, chat_id)
         from open_webui.utils.chat_workspace_transfer import cleanup_chat_workspaces
 
         await cleanup_chat_workspaces(request, user, db, Chat.id.in_(chat_ids))
@@ -152,8 +155,14 @@ async def delete_project(request, user, project, db):
             return True
         chat_ids = await _project_chat_ids(project.id, db)
         for chat_id in chat_ids:
-            await stop_item_tasks(request.app.state.redis, chat_id)
+            await stop_item_runs(request.app.state.redis, chat_id)
         recipients = await delete_resource_comments('chat', list(chat_ids), db=db)
+        task_ids = list(await db.scalars(select(Task.id).where(Task.folder_id == project.id)))
+        if task_ids:
+            recipients.update(await Tasks.delete_task_records(task_ids, db))
+        memories = await Memories.delete_memories_by_folder_ids([project.id], db=db, commit=False)
+        for user_id, memory_ids in memories.items():
+            await ASYNC_VECTOR_DB_CLIENT.delete(collection_name=f'user-memory-{user_id}', ids=memory_ids)
         await db.execute(update(AutomationRun).where(AutomationRun.chat_id.in_(chat_ids)).values(chat_id=None))
         await db.execute(delete(ChatMessage).where(ChatMessage.chat_id.in_(chat_ids)))
         await db.execute(delete(ChatFile).where(ChatFile.chat_id.in_(chat_ids)))

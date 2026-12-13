@@ -11,8 +11,11 @@ async def has_folder_access(user_id: str, folder: FolderModel, permission: str, 
     while folder and folder.id not in seen_ids:
         seen_ids.add(folder.id)
 
-        if (folder.data or {}).get('project') is not None:
-            return folder.user_id == user_id
+        project = (folder.data or {}).get('project')
+        if project is not None:
+            if folder.user_id != user_id or not isinstance(project, dict):
+                return False
+            return permission != 'write' or not (project.get('archived') or project.get('deleting'))
 
         if folder.user_id == user_id:
             return True
@@ -42,10 +45,11 @@ def accessible_folder_ids(user_id: str, group_ids, permission: str = 'read'):
     """Select of the folders has_folder_access allows, for filtering lists in SQL."""
     granted = AccessGrants.has_grant_expression(user_id, 'folder', Folder.id, permission, group_ids)
     # UNION (not UNION ALL) terminates even if a parent loop exists.
+    ordinary = Folder.data['project']['version'].as_integer().is_(None)
     folders = (
-        select(Folder.id).where(or_(Folder.user_id == user_id, granted)).cte(f'{permission}_folders', recursive=True)
+        select(Folder.id).where(or_(Folder.user_id == user_id, ordinary & granted)).cte(f'{permission}_folders', recursive=True)
     )
-    folders = folders.union(select(Folder.id).join(folders, Folder.parent_id == folders.c.id))
+    folders = folders.union(select(Folder.id).join(folders, Folder.parent_id == folders.c.id).where(ordinary))
     return select(folders.c.id)
 
 

@@ -12,6 +12,7 @@ import re
 from contextlib import suppress
 from html import escape
 import posixpath
+from typing import Literal
 from urllib.parse import quote, unquote, urljoin, urlsplit
 
 import aiohttp
@@ -30,13 +31,14 @@ from open_webui.utils.terminal_client import get_terminal_connections, get_termi
 from open_webui.utils.headers import bearer_auth_header, normalize_bearer_token
 from open_webui.utils.json_codec import JSONCodec
 from open_webui.utils.terminal_identity import terminal_identity_headers, verify_terminal_chat_access
-from open_webui.utils.machines import _project_agents_context
+from open_webui.utils.machines import _project_agents_context, has_machine_access
 from open_webui.utils.terminals import (
     find_terminal_connection,
     terminal_headers,
     get_terminal_server_url,
     terminal_chat_uploads,
 )
+from pydantic import BaseModel, Field
 from starlette.background import BackgroundTask
 from starlette.requests import ClientDisconnect
 from yarl import URL
@@ -408,6 +410,32 @@ async def list_machines(request: Request, user=Depends(get_verified_user)):
         if connection.get('enabled', True)
         and (connection.get('template_id') or await has_connection_access(user, connection, user_group_ids))
     ]
+
+
+class AccessPrincipal(BaseModel):
+    principal_type: Literal['user', 'group']
+    principal_id: str
+
+
+class AccessCheckForm(BaseModel):
+    machine_id: str
+    principals: list[AccessPrincipal] = Field(max_length=256)
+
+
+@router.post('/access/check')
+async def check_machine_access(request: Request, form_data: AccessCheckForm, user=Depends(get_verified_user)):
+    """Return the given users and groups that cannot use a machine the caller can use."""
+    if form_data.machine_id not in {machine['id'] for machine in await list_machines(request, user)}:
+        raise HTTPException(404, 'Machine not found')
+    return {
+        'principals_without_access': [
+            principal
+            for principal in form_data.principals
+            if not await has_machine_access(
+                principal.principal_type, principal.principal_id, form_data.machine_id
+            )
+        ]
+    }
 
 
 PROXY_METHODS = ['GET', 'POST', 'PUT', 'PATCH', 'DELETE', 'HEAD', 'OPTIONS']

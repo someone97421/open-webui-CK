@@ -26,6 +26,7 @@
 		onSocketRestored,
 		config,
 		visiblePinnedModels,
+		teams,
 		visibleControls,
 		selectedFolder,
 		selectedMachineId,
@@ -121,6 +122,11 @@
 	import PinnedModelList from './Sidebar/PinnedModelList.svelte';
 	import PinnedNoteList from './Sidebar/PinnedNoteList.svelte';
 	import CalendarIcon from './Sidebar/icons/Calendar.svelte';
+	import TaskListIcon from '$lib/components/icons/TaskList.svelte';
+	import { getJoinableTeams, getTeams, updateTeamById, type Team } from '$lib/apis/teams';
+	import TeamModal from '$lib/components/teams/TeamModal.svelte';
+	import AddTeamMenu from '$lib/components/teams/AddTeamMenu.svelte';
+	import TeamItem from './Sidebar/TeamItem.svelte';
 	import ClockIcon from './Sidebar/icons/Clock.svelte';
 	import CodeIcon from './Sidebar/icons/Code.svelte';
 	import EditPencilIcon from './Sidebar/icons/EditPencil.svelte';
@@ -414,6 +420,8 @@
 					$user?.permissions?.workspace?.tools ||
 					$user?.permissions?.workspace?.skills
 				);
+			case 'tasks':
+				return $config?.features?.enable_tasks && canUseFolders;
 			case 'automations':
 				return (
 					$config?.features?.enable_automations &&
@@ -435,6 +443,7 @@
 		const items = {
 			notes: { label: $i18n.t('Notes'), href: '/notes', iconType: 'note' },
 			workspace: { label: $i18n.t('Workspace'), href: '/workspace', iconType: 'workspace' },
+			tasks: { label: $i18n.t('Tasks'), href: '/tasks', iconType: 'tasks' },
 			automations: { label: $i18n.t('Automations'), href: '/automations', iconType: 'automations' },
 			calendar: { label: $i18n.t('Calendar'), href: '/calendar', iconType: 'calendar' },
 			playground: { label: $i18n.t('Playground'), href: '/playground', iconType: 'playground' }
@@ -593,6 +602,40 @@
 	$: canUseChannels =
 		$config?.features?.enable_channels &&
 		($user?.role === 'admin' || ($user?.permissions?.features?.channels ?? true));
+	let showTeams = true;
+	let showArchivedTeams = false;
+	let showCreateTeam = false;
+	let joinableTeams: Team[] = [];
+	$: canUseTeams = $config?.features?.enable_teams ?? false;
+	$: canCreateTeams = canUseTeams && ($user?.role === 'admin' || $user?.permissions?.features?.teams);
+	$: browsableTeams = joinableTeams.filter((team) => !$teams.some((mine) => mine.id === team.id));
+	$: activeTeams = $teams.filter((team) => !team.archived_at);
+	$: archivedTeams = $teams.filter((team) => team.archived_at);
+	$: if (canUseTeams) initTeams();
+
+	const initTeams = async () => {
+		if (!canUseTeams) return;
+		const [active, archived, joinable] = await Promise.all([
+			getTeams(localStorage.token).catch(() => null),
+			getTeams(localStorage.token, true).catch(() => []),
+			getJoinableTeams(localStorage.token).catch(() => [])
+		]);
+		if (active) teams.set([...active, ...(archived ?? [])]);
+		joinableTeams = joinable ?? [];
+	};
+
+	const moveTeam = async (id: string, parentId: string | null) => {
+		const team = $teams.find((item) => item.id === id);
+		if (!team) return;
+		const res = await updateTeamById(localStorage.token, id, {
+			name: team.name, description: team.description, parent_id: parentId
+		}).catch((error) => {
+			toast.error(`${error}`);
+			return null;
+		});
+		if (res) await initTeams();
+	};
+
 	$: if (canUseChannels) initChannels();
 
 	const initChannels = async () => {
@@ -909,6 +952,7 @@
 	onMount(() =>
 		onSocketRestored(() => {
 			initChannels();
+			initTeams();
 			refreshChatRows();
 		})
 	);
@@ -1208,6 +1252,12 @@
 	const isWindows = /Windows/i.test(navigator.userAgent);
 </script>
 
+<TeamModal bind:show={showCreateTeam} onSaved={async (team) => {
+	await initTeams();
+	showTeams = true;
+	goto(`/teams/${team.id}`);
+}} />
+
 <ConfirmDialog
 	bind:show={showDeleteSelectedConfirm}
 	title={$i18n.t('Delete {{count}} chats?', { count: deleteSelectedIds.length })}
@@ -1436,6 +1486,8 @@
 												<NotesIcon className="size-4" strokeWidth="1.5" />
 											{:else if itemId === 'workspace'}
 												<WorkspaceIcon className="size-4" strokeWidth="1.5" />
+											{:else if itemId === 'tasks'}
+												<TaskListIcon className="size-3.75" />
 											{:else if itemId === 'automations'}
 												<ClockIcon className="size-4" strokeWidth="1.5" />
 											{:else if itemId === 'calendar'}
@@ -1691,6 +1743,8 @@
 													<NotesIcon className="size-4" strokeWidth="1.5" />
 												{:else if itemId === 'workspace'}
 													<WorkspaceIcon className="size-4" strokeWidth="1.5" />
+												{:else if itemId === 'tasks'}
+													<TaskListIcon className="size-3.75" />
 												{:else if itemId === 'automations'}
 													<ClockIcon className="size-4" strokeWidth="1.5" />
 												{:else if itemId === 'calendar'}
@@ -1712,6 +1766,32 @@
 						</div>
 					</div>
 
+					{#if canUseTeams && ($teams.length || browsableTeams.length || canCreateTeams)}
+						<SidebarSection id="sidebar-teams" bind:open={showTeams} name={$i18n.t('Teams')}
+							on:drop={({ detail: { type, id } }) => {
+								if (type === 'team' && $teams.find((team) => team.id === id)?.parent_id) moveTeam(id, null);
+							}}>
+							<svelte:fragment slot="action">
+								{#if canCreateTeams || browsableTeams.length}
+									<AddTeamMenu teams={browsableTeams} onCreate={canCreateTeams ? () => (showCreateTeam = true) : null}
+										onOpen={(team) => goto(`/teams/${team.id}`)} onJoined={async () => { await initTeams(); showTeams = true; }} />
+								{/if}
+							</svelte:fragment>
+							{#each activeTeams.filter((team) => !activeTeams.some((parent) => parent.id === team.parent_id)) as team (team.id)}
+								<TeamItem {team} onMove={moveTeam} />
+							{/each}
+							{#if archivedTeams.length}
+								<button class="flex w-full gap-2 px-2 py-1 text-xs text-base-500" aria-expanded={showArchivedTeams} on:click={() => (showArchivedTeams = !showArchivedTeams)}>
+									{$i18n.t('Archived')} {archivedTeams.length}
+								</button>
+								{#if showArchivedTeams}
+									{#each archivedTeams as team (team.id)}
+										<TeamItem {team} onMove={moveTeam} />
+									{/each}
+								{/if}
+							{/if}
+						</SidebarSection>
+					{/if}
 					{#if $visiblePinnedModels.length > 0}
 						<SidebarSection
 							id="sidebar-models"

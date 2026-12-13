@@ -78,6 +78,7 @@
 	let temporaryChatByDefault = false;
 	let chatFadeStreamingText = true;
 	let collapseCodeBlocks = false;
+	let collapseIntermediateSteps = false;
 	let codeBlockWrap = false;
 	let codeBlockLineNumbers = true;
 	let renderMarkdownInUserMessages = true;
@@ -353,6 +354,7 @@
 		copyFormatted = currentSettings?.copyFormatted ?? false;
 
 		collapseCodeBlocks = currentSettings?.collapseCodeBlocks ?? false;
+		collapseIntermediateSteps = currentSettings?.collapseIntermediateSteps ?? false;
 		codeBlockWrap = currentSettings?.codeBlockWrap ?? false;
 		codeBlockLineNumbers = currentSettings?.codeBlockLineNumbers ?? true;
 		renderMarkdownInUserMessages = currentSettings?.renderMarkdownInUserMessages ?? true;
@@ -1341,6 +1343,26 @@
 			</p>
 		</div>
 	{/if}
+
+	<div>
+		<div class={settingRowClass}>
+			<label id="collapse-intermediate-steps" class={settingLabelClass} for="collapse-intermediate-steps-control">
+				{$i18n.t('settings.personal.interface.collapseIntermediateSteps.label')}
+			</label>
+			<div class={settingControlClass}>
+				<Switch
+					ariaLabelledbyId="collapse-intermediate-steps"
+					tooltip={true}
+					bind:state={collapseIntermediateSteps}
+					inherited={isDefaultSetting('collapseIntermediateSteps')}
+					on:change={() => saveSettings({ collapseIntermediateSteps })}
+				/>
+			</div>
+		</div>
+		<p class={settingDescriptionClass}>
+			{$i18n.t('settings.personal.interface.collapseIntermediateSteps.description')}
+		</p>
+	</div>
 
 	<div>
 		<div class={settingRowClass}>

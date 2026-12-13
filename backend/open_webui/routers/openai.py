@@ -33,6 +33,7 @@ from open_webui.models.groups import Groups
 from open_webui.models.models import Models
 from open_webui.utils.terminal_client import RelayClient, get_tether_connections
 from open_webui.models.users import UserModel
+from open_webui.socket.utils import RedisDict
 from open_webui.utils.access_control import check_model_access, has_connection_access
 from open_webui.utils.anthropic import (
     get_anthropic_models,
@@ -118,33 +119,32 @@ async def send_get_request(
     config=None,
 ):
     try:
-        async with aiohttp.ClientSession(
-            timeout=_MODEL_LIST_TIMEOUT, trust_env=True, middlewares=(sign_aws_request,)
-        ) as session:
-            if request and config:
-                headers, cookies = await get_headers_and_cookies(request, url, key, config, user=user)
-            else:
-                headers = {
-                    **({'Authorization': f'Bearer {key}'} if key else {}),
-                }
-                cookies = None
+        session = await get_session()
+        if request and config:
+            headers, cookies = await get_headers_and_cookies(request, url, key, config, user=user)
+        else:
+            headers = {
+                **({'Authorization': f'Bearer {key}'} if key else {}),
+            }
+            cookies = None
 
-                if ENABLE_FORWARD_USER_INFO_HEADERS and user:
-                    headers = include_user_info_headers(headers, user, request=request)
+            if ENABLE_FORWARD_USER_INFO_HEADERS and user:
+                headers = include_user_info_headers(headers, user, request=request)
 
-            if (config or {}).get('api_type') == 'gemini':
-                headers = gemini_transport.gemini_headers(headers, url, key, config)
+        if (config or {}).get('api_type') == 'gemini':
+            headers = gemini_transport.gemini_headers(headers, url, key, config)
+            async with asyncio.timeout(AIOHTTP_CLIENT_TIMEOUT_MODEL_LIST or None):
                 return await gemini_transport.list_models(session, url, headers, cookies)
 
-            headers = prepare_anthropic_headers(headers, url, key, config)
-
-            async with session.get(
-                url,
-                headers=headers,
-                cookies=cookies,
-                ssl=AIOHTTP_CLIENT_SESSION_SSL,
-            ) as response:
-                return await response.json(loads=JSONCodec.loads)
+        headers = prepare_anthropic_headers(headers, url, key, config)
+        async with session.get(
+            url,
+            headers=headers,
+            cookies=cookies,
+            ssl=AIOHTTP_CLIENT_SESSION_SSL,
+            timeout=_MODEL_LIST_TIMEOUT,
+        ) as response:
+            return await response.json(loads=JSONCodec.loads)
     except Exception as e:
         # Handle connection error here
         log.error(f'Connection error: {e}')
@@ -345,7 +345,7 @@ async def clear_models_cache(request: Request):
     if redis is not None:
         await redis.delete(BASE_MODELS_CACHE_KEY)
     request.app.state.BASE_MODELS = []
-    request.app.state.OPENAI_MODELS = {}
+    request.app.state.OPENAI_MODELS.clear()
     models = getattr(request.app.state, 'MODELS', None)
     if hasattr(models, 'clear'):
         models.clear()
@@ -714,11 +714,11 @@ async def get_filtered_models(models, user, db=None):
     key_builder=lambda _func, request, user=None: f'openai_all_models_{user.id}' if user else 'openai_all_models',
 )
 async def get_all_models(request: Request, user: UserModel) -> dict[str, list]:
-    log.info('get_all_models()')
+    log.debug('get_all_models()')
 
     enable_openai_api, api_base_urls, _, api_configs = await get_openai_runtime_config()
     if not enable_openai_api:
-        request.app.state.OPENAI_MODELS = {}
+        request.app.state.OPENAI_MODELS.clear()
         return {'data': []}
 
     responses = await get_all_models_responses(request, user=user)
@@ -777,7 +777,10 @@ async def get_all_models(request: Request, user: UserModel) -> dict[str, list]:
     models = get_merged_models(map(extract_data, responses))
     log.debug('models: %s', models)
 
-    request.app.state.OPENAI_MODELS = models
+    if isinstance(request.app.state.OPENAI_MODELS, RedisDict):
+        request.app.state.OPENAI_MODELS.set(models)
+    else:
+        request.app.state.OPENAI_MODELS = models
     return {'data': list(models.values())}
 
 
@@ -847,7 +850,7 @@ async def get_models(request: Request, url_idx: int | None = None, user=Depends(
                                 if not any(name in model['id'] for name in _UNSUPPORTED_OPENAI_MODEL_KEYWORDS)
                             ]
 
-                        models = response_data
+                    models = response_data
             except HTTPException:
                 raise
             except aiohttp.ClientError as e:
@@ -1001,88 +1004,60 @@ async def verify_connection(
 
     api_config = form_data.config or {}
 
-    async with aiohttp.ClientSession(
-        trust_env=True,
-        timeout=_MODEL_LIST_TIMEOUT,
-        middlewares=(sign_aws_request,),
-    ) as session:
-        try:
-            headers, cookies = await get_headers_and_cookies(request, url, key, api_config, user=user)
-            headers = prepare_anthropic_headers(headers, url, key, api_config)
+    try:
+        session = await get_session()
+        headers, cookies = await get_headers_and_cookies(request, url, key, api_config, user=user)
+        headers = prepare_anthropic_headers(headers, url, key, api_config)
+        if api_config.get('azure') or api_config.get('provider') == 'azure':
+            # Only set api-key header if not using Azure Entra ID authentication
+            auth_type = api_config.get('auth_type', 'bearer')
+            if auth_type not in ('azure_ad', 'microsoft_entra_id'):
+                headers['api-key'] = key
 
-            if api_config.get('azure') or api_config.get('provider') == 'azure':
-                # Only set api-key header if not using Azure Entra ID authentication
-                auth_type = api_config.get('auth_type', 'bearer')
-                if auth_type not in ('azure_ad', 'microsoft_entra_id'):
-                    headers['api-key'] = key
+            # Azure v1 format: base URL already ends with /openai/v1,
+            # use standard /models endpoint without api-version.
+            is_azure_v1 = bool(re.search(r'/openai/v1(?:/|$)', url))
 
-                # Azure v1 format: base URL already ends with /openai/v1,
-                # use standard /models endpoint without api-version.
-                is_azure_v1 = bool(re.search(r'/openai/v1(?:/|$)', url))
-
-                if is_azure_v1:
-                    verify_url = f'{url.rstrip("/")}/models'
-                else:
-                    api_version = api_config.get('api_version', '') or '2023-03-15-preview'
-                    verify_url = f'{url}/openai/models?api-version={api_version}'
-
-                async with session.get(
-                    url=verify_url,
-                    headers=headers,
-                    cookies=cookies,
-                    ssl=AIOHTTP_CLIENT_SESSION_SSL,
-                ) as r:
-                    try:
-                        response_data = await r.json(loads=JSONCodec.loads)
-                    except Exception:
-                        response_data = await r.text()
-
-                    if r.status != 200:
-                        if isinstance(response_data, (dict, list)):
-                            return JSONResponse(status_code=r.status, content=response_data)
-                        else:
-                            return PlainTextResponse(status_code=r.status, content=response_data)
-
-                    return response_data
-            elif api_config.get('api_type') == 'gemini':
-                headers = gemini_transport.gemini_headers(headers, url, key, api_config)
-                return await gemini_transport.list_models(session, url, headers, cookies)
-            elif uses_anthropic_messages(url, api_config):
-                result = await get_anthropic_models(url, key, user=user, request=request, config=api_config)
-                if result is None:
-                    raise HTTPException(status_code=500, detail=ERROR_MESSAGES.SERVER_CONNECTION_ERROR)
-                if 'error' in result:
-                    raise HTTPException(status_code=500, detail=result['error'])
-                return result
+            if is_azure_v1:
+                verify_url = f'{url.rstrip("/")}/models'
             else:
-                async with session.get(
-                    f'{url}/models',
-                    headers=headers,
-                    cookies=cookies,
-                    ssl=AIOHTTP_CLIENT_SESSION_SSL,
-                ) as r:
-                    try:
-                        response_data = await r.json(loads=JSONCodec.loads)
-                    except Exception:
-                        response_data = await r.text()
+                api_version = api_config.get('api_version', '') or '2023-03-15-preview'
+                verify_url = f'{url}/openai/models?api-version={api_version}'
+        elif api_config.get('api_type') == 'gemini':
+            headers = gemini_transport.gemini_headers(headers, url, key, api_config)
+            async with asyncio.timeout(AIOHTTP_CLIENT_TIMEOUT_MODEL_LIST or None):
+                return await gemini_transport.list_models(session, url, headers, cookies)
+        elif uses_anthropic_messages(url, api_config):
+            result = await get_anthropic_models(url, key, user=user, request=request, config=api_config)
+            if result is None:
+                raise HTTPException(status_code=500, detail=ERROR_MESSAGES.SERVER_CONNECTION_ERROR)
+            if 'error' in result:
+                raise HTTPException(status_code=500, detail=result['error'])
+            return result
+        else:
+            verify_url = f'{url}/models'
 
-                    if r.status != 200:
-                        if isinstance(response_data, (dict, list)):
-                            return JSONResponse(status_code=r.status, content=response_data)
-                        else:
-                            return PlainTextResponse(status_code=r.status, content=response_data)
-
-                    return response_data
-
-        except HTTPException:
-            raise
-        except aiohttp.ClientError as e:
-            # ClientError covers all aiohttp requests issues
-            log.exception(f'Client error: {str(e)}')
-            raise HTTPException(status_code=500, detail=ERROR_MESSAGES.SERVER_CONNECTION_ERROR)
-        except Exception as e:
-            log.exception(f'Unexpected error: {e}')
-            raise HTTPException(status_code=500, detail=ERROR_MESSAGES.SERVER_CONNECTION_ERROR)
+        async with session.get(
+            verify_url,
+            headers=headers,
+            cookies=cookies,
+            ssl=AIOHTTP_CLIENT_SESSION_SSL,
+            timeout=_MODEL_LIST_TIMEOUT,
+        ) as r:
+            try:
+                response_data = await r.json(loads=JSONCodec.loads)
+            except Exception:
+                response_data = await r.text()
+            if r.status != 200:
+                if isinstance(response_data, (dict, list)):
+                    return JSONResponse(status_code=r.status, content=response_data)
+                return PlainTextResponse(status_code=r.status, content=response_data)
+            return response_data
+    except HTTPException:
+        raise
+    except Exception as e:
+        log.exception(f'Connection verification error: {e}')
+        raise HTTPException(status_code=500, detail=ERROR_MESSAGES.SERVER_CONNECTION_ERROR)
 
 
 def get_azure_allowed_params(api_version: str) -> set[str]:
@@ -1426,6 +1401,14 @@ def convert_to_responses_payload(payload: dict, *, omit_reasoning: bool = False)
         'stop',
     ):
         responses_payload.pop(unsupported_key, None)
+
+    # Responses moved response_format to text.format, with json_schema's fields inlined.
+    response_format = responses_payload.pop('response_format', None)
+    if isinstance(response_format, dict):
+        text_format = {'type': response_format.get('type')}
+        if response_format.get('type') == 'json_schema':
+            text_format.update(response_format.get('json_schema') or {})
+        responses_payload['text'] = {**(responses_payload.get('text') or {}), 'format': text_format}
 
     # Convert Chat Completions tools format to Responses API format
     # Chat Completions: {"type": "function", "function": {"name": ..., "description": ..., "parameters": ...}}

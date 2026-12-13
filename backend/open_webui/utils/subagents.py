@@ -15,7 +15,7 @@ from open_webui.models.chats import ChatForm, Chats
 from open_webui.models.config import Config
 from open_webui.models.auths import Auths
 from open_webui.models.users import UserModel, Users
-from open_webui.tasks import create_task, has_active_tasks, list_task_ids_by_item_id
+from open_webui.runs import create_run, has_active_runs, list_run_ids_by_item_id
 from open_webui.utils.auth import VERIFIED_USER_ROLES, create_token
 from open_webui.utils.chat_id import is_saved_chat_id
 from open_webui.utils.json_codec import JSONCodec
@@ -42,12 +42,7 @@ When done, end with a clear summary:
 - Any issues or open questions
 """
 
-MUTATING_MEMORY_TOOLS = {
-    'add_memory',
-    'delete_memory',
-    'replace_memory_content',
-    'update_memory',
-}
+MUTATING_MEMORY_TOOLS = {'update_memory'}
 
 _background_active: set[str] = set()
 _background_lock = asyncio.Lock()
@@ -57,7 +52,7 @@ _parent_locks: weakref.WeakValueDictionary[str, asyncio.Lock] = weakref.WeakValu
 
 async def get_subagent_models(request: Request, user: UserModel, model: dict) -> list[dict]:
     subagents = (model.get('info', {}).get('meta') or {}).get('subagents') or {}
-    model_ids = subagents.get('model_ids') or []
+    model_ids = subagents.get('model_ids') or await Config.get('subagents.model_ids') or []
     if not model_ids:
         return []
     candidates = [model for model_id, model in request.app.state.MODELS.items() if model_id in model_ids]
@@ -99,74 +94,6 @@ async def _build_request(source: Request, user_id: str, *, internal: bool) -> Re
     return request
 
 
-async def queue_user_message(
-    request: Request, chat_id: str, user: UserModel, user_message: dict, parent_id: str
-) -> bool:
-    """Queue a message at the end of the chat, which may have moved on since the browser loaded it. It is answered
-    after the running reply there, with the messages already queued."""
-    if not user_message.get('id'):
-        return False
-    async with _parent_locks.setdefault(chat_id, asyncio.Lock()):
-        async with Chats._chat_transaction(chat_id) as (session, chat):
-            if not chat or chat.user_id != user.id:
-                return False
-            messages = await ChatMessages.get_messages_map_by_chat_id(chat_id, db=session) or {}
-            last_id = Chats._last_descendant_id(messages, parent_id)
-            if (messages.get(last_id) or {}).get('role') == 'assistant':
-                parent_id = user_message['parentId'] = last_id
-            reply = messages.get(parent_id)
-            # Checked under the lock the reply's own cleanup takes, so the message can't be left unanswered.
-            if not reply or not (
-                await ChatMessages.has_queued_message(chat_id, parent_id)
-                or (reply.get('done') is False and await has_active_tasks(request.app.state.redis, chat_id))
-            ):
-                return False
-            message = {
-                'id': user_message['id'],
-                'parentId': parent_id,
-                'childrenIds': [],
-                'role': 'user',
-                'content': user_message.get('content', ''),
-                **({'files': user_message['files']} if user_message.get('files') else {}),
-                'model': reply.get('model'),
-                'user_id': user.id,
-                'user': {'id': user.id, 'name': user.name},
-                'meta': {'status': 'pending'},
-                'timestamp': int(time.time()),
-            }
-            reply.setdefault('childrenIds', []).append(message['id'])
-            chat.updated_at = int(time.time())
-            await ChatMessages.upsert_message(message['id'], chat_id, user.id, message, db=session)
-            await ChatMessages.upsert_message(
-                parent_id, chat_id, reply.get('user_id') or chat.user_id, reply, db=session
-            )
-    return True
-
-
-def is_read_while_working(meta: dict) -> bool:
-    return meta.get('internal') is not True or meta.get('type') == 'message'
-
-
-async def get_queued_messages(chat_id: str, user_id: str, reply_id: str) -> list[dict]:
-    """The messages added under a running reply for it to read, oldest first."""
-    if not await ChatMessages.has_queued_message(chat_id, reply_id):
-        return []
-    chat = await Chats.get_chat_by_id(chat_id)
-    if not chat or chat.user_id != user_id:
-        return []
-    messages = ((chat.chat or {}).get('history') or {}).get('messages') or {}
-    queued = [
-        message
-        for message in messages.values()
-        if message.get('role') == 'user'
-        and message.get('parentId') == reply_id
-        and (message.get('meta') or {}).get('status') == 'pending'
-        and is_read_while_working(message['meta'])
-    ]
-    # What the user wrote stays apart from what another chat sent.
-    return [message for message in queued if message['meta'].get('type') == queued[0]['meta'].get('type')]
-
-
 async def has_upcoming_reply(request: Request, user_id: str, chat_id: str, message_id: str) -> bool:
     """Whether this reply is followed by another without the user writing: a sub-agent has yet to report, or a
     message is waiting."""
@@ -174,65 +101,11 @@ async def has_upcoming_reply(request: Request, user_id: str, chat_id: str, messa
     # Replies after its report run as other tasks.
     for child in await Chats.get_children_by_parent_id(chat_id, user_id):
         meta = child.meta or {}
-        if meta.get('type') == 'subagent' and meta.get('delegation_id') in await list_task_ids_by_item_id(
+        if meta.get('type') == 'subagent' and meta.get('delegation_id') in await list_run_ids_by_item_id(
             request.app.state.redis, child.id
         ):
             return True
-    return bool(await ChatMessages.get_pending_message_metas(chat_id, message_id))
-
-
-async def insert_queued_turn(
-    chat_id: str, user: UserModel, reply_id: str, queued: list[dict], assistant_meta: dict
-) -> dict | None:
-    """Replace queued messages the running agent has been given with one message, and start the reply after it."""
-    queued_ids = {message['id'] for message in queued}
-    async with _parent_locks.setdefault(chat_id, asyncio.Lock()):
-        async with Chats._chat_transaction(chat_id) as (session, chat):
-            messages = await ChatMessages.get_messages_map_by_chat_id(chat_id, db=session) or {}
-            reply = messages.get(reply_id)
-            if not reply:
-                return None
-            for message_id in queued_ids:
-                messages.pop(message_id, None)
-            now = int(time.time())
-            user_message = {
-                'id': str(uuid4()),
-                'parentId': reply_id,
-                'role': 'user',
-                'content': '\n\n'.join(message.get('content', '') for message in queued),
-                'model': reply.get('model'),
-                'user_id': user.id,
-                'user': {'id': user.id, 'name': user.name},
-                'meta': {key: value for key, value in (queued[0].get('meta') or {}).items() if key != 'status'},
-                'timestamp': now,
-            }
-            assistant_message = {
-                **{key: reply[key] for key in ('model', 'modelName', 'modelIdx', 'user_id') if key in reply},
-                'id': str(uuid4()),
-                'parentId': user_message['id'],
-                'childrenIds': [],
-                'role': 'assistant',
-                'content': '',
-                'done': False,
-                'meta': assistant_meta,
-                'timestamp': now,
-            }
-            user_message['childrenIds'] = [assistant_message['id']]
-            reply['childrenIds'] = [
-                *(child_id for child_id in reply.get('childrenIds', []) if child_id not in queued_ids),
-                user_message['id'],
-            ]
-            chat.current_message_id = assistant_message['id']
-            chat.updated_at = now
-            await ChatMessages.delete_message_ids_by_chat_id(chat_id, queued_ids, db=session)
-            await ChatMessages.upsert_message(reply_id, chat_id, user.id, reply, db=session)
-            for message in (user_message, assistant_message):
-                await ChatMessages.upsert_message(message['id'], chat_id, user.id, message, db=session)
-    return {
-        'user_message': user_message,
-        'assistant_message': assistant_message,
-        'children_ids': reply['childrenIds'],
-    }
+    return any(meta.get('internal') is True for meta in await ChatMessages.get_pending_message_metas(chat_id, message_id))
 
 
 def get_pending_run(metadata: dict, model_id: str | None = None) -> dict:
@@ -261,7 +134,7 @@ async def process_pending_internal_messages(
     reply as soon as it is saved, without waiting for its follow-ups, title and other background work."""
     lock = _parent_locks.setdefault(parent_chat_id, asyncio.Lock())
     if reply_id is None:
-        while await has_active_tasks(source_request.app.state.redis, parent_chat_id):
+        while await has_active_runs(source_request.app.state.redis, parent_chat_id):
             await asyncio.sleep(0.25)
     else:
         # The turn started below asks whether its parent reply is still running, without taking this lock.
@@ -270,7 +143,7 @@ async def process_pending_internal_messages(
             return
 
     async with lock:
-        if reply_id is None and await has_active_tasks(source_request.app.state.redis, parent_chat_id):
+        if reply_id is None and await has_active_runs(source_request.app.state.redis, parent_chat_id):
             return
 
         user = await Users.get_user_by_id(user_id)
@@ -288,29 +161,24 @@ async def process_pending_internal_messages(
                 for meta in [message.get('meta') or {}]
                 if message.get('role') == 'user'
                 and not message.get('childrenIds')
+                and meta.get('internal') is True
                 and (
-                    (
-                        meta.get('internal') is True
-                        and meta.get('type') in ('subagent', 'message')
-                        and meta.get('status') in (None, 'pending')
-                    )
-                    or (meta.get('internal') is True and meta.get('type') == 'timer')
-                    # The user's own message, held while its reply was running.
-                    or (meta.get('internal') is not True and meta.get('status') == 'pending')
+                    (meta.get('type') in ('subagent', 'message') and meta.get('status') in (None, 'pending'))
+                    or meta.get('type') == 'timer'
                 )
             ]
             if reply_id is not None:
                 pending = [
                     message
                     for message in pending
-                    if message.get('parentId') == reply_id and is_read_while_working(message.get('meta') or {})
+                    if message.get('parentId') == reply_id and message['meta'].get('type') == 'message'
                 ]
             if not pending:
                 return
 
             first = pending[0]
             first_meta = first.get('meta') or {}
-            kind = first_meta['type'] if first_meta.get('internal') is True else 'queued'
+            kind = first_meta['type']
             parent_id = first.get('parentId')
             if kind == 'timer' and first_meta.get('timer_id'):
                 timer = await Chats.get_chat_by_id(first_meta['timer_id'])
@@ -320,12 +188,6 @@ async def process_pending_internal_messages(
             model_id = first.get('model') or run['model_id']
             if kind == 'timer':
                 batch = [first]
-            elif kind == 'queued':
-                batch = [
-                    message
-                    for message in pending
-                    if message.get('parentId') == parent_id and (message.get('meta') or {}).get('internal') is not True
-                ]
             else:
                 batch = [
                     message
@@ -349,9 +211,6 @@ async def process_pending_internal_messages(
                     combined_meta['timer_id'] = timer_ids[0]
                 elif timer_ids:
                     combined_meta['timer_ids'] = timer_ids
-            elif kind == 'queued':
-                # The user's own words, answered as an ordinary message.
-                combined_meta = {}
             else:
                 delegation_ids = [
                     message['meta']['delegation_id']
@@ -405,19 +264,6 @@ async def process_pending_internal_messages(
                 'meta': combined_meta,
                 'timestamp': int(time.time()),
             }
-            if kind == 'queued':
-                user_message.update(user_id=user.id, user={'id': user.id, 'name': user.name})
-                held_files = [file for message in batch for file in message.get('files') or []]
-                if held_files:
-                    user_message['files'] = held_files
-                # The files the browser sends with a follow-up.
-                branch_file_ids = {file.get('id') for message in message_list for file in message.get('files') or []}
-                chat_files = [
-                    file
-                    for file in (chat.chat or {}).get('files') or []
-                    if file.get('id') in branch_file_ids and file not in held_files
-                ]
-                run = {**run, 'files': chat_files}
             assistant_message = {
                 'id': assistant_message_id,
                 'parentId': user_message_id,
@@ -529,7 +375,7 @@ async def insert_internal_message(
                 return
             messages = await ChatMessages.get_messages_map_by_chat_id(chat_id, db=session) or {}
             parent = messages.get(parent_id)
-            is_active = await has_active_tasks(request.app.state.redis, chat_id)
+            is_active = await has_active_runs(request.app.state.redis, chat_id)
             replies = [
                 reply
                 for reply_id, reply in messages.items()
@@ -557,7 +403,7 @@ async def insert_internal_message(
             {'chat_id': chat_id, 'message_id': message['id'], 'data': {'type': 'chat:reload'}},
             room=f'user:{user.id}',
         )
-    if not await has_active_tasks(request.app.state.redis, chat_id):
+    if not await has_active_runs(request.app.state.redis, chat_id):
         await process_pending_internal_messages(request, chat_id, user.id, run)
 
 
@@ -653,7 +499,7 @@ async def delegate(
             *(
                 file
                 for message in chat_messages.values()
-                if message.get('role') == 'user'
+                if message.get('role') == 'user' and message.get('user_id') == user_data['id']
                 for file in message.get('files') or []
                 if file.get('type') == 'image' or is_raster_image_content_type(file.get('content_type'))
             ),
@@ -699,6 +545,12 @@ async def delegate(
         prompt = f'{task}\n\n## Context\n{context}' if context else task
         prompt_files = delegated_files
         chat_context = copy.deepcopy(run.get('chat_context') or {})
+        # A sub-agent may run another model, so of the parent's params it keeps only these.
+        chat_context['params'] = {
+            key: value
+            for key, value in (chat_context.get('params') or {}).items()
+            if key in ('system', 'tool_approval_mode')
+        }
         system_messages = add_or_update_system_message(
             f'{str(config.get("subagents.system_prompt") or "").strip() or DEFAULT_SUBAGENT_SYSTEM_PROMPT}\n\n'
             f'The lead agent is chat {parent_chat_id}. The lead gets your final reply, so put all findings there. '
@@ -953,11 +805,11 @@ async def delegate(
         return result
 
     try:
-        _, child_task = await create_task(
+        _, child_task = await create_run(
             request.app.state.redis,
             run_background() if background else run_reserved(),
             id=chat_id,
-            task_id=delegation_id,
+            run_id=delegation_id,
         )
     except Exception as exc:
         if background:

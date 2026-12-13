@@ -36,6 +36,7 @@
 	} from '$lib/apis/configs';
 
 	export let saveSettings: Function;
+	export let addMachine = '';
 
 	type ToolServerConnection = any;
 	type MachineConnection = {
@@ -129,6 +130,7 @@
 			const terminalRes = await getMachineConnections(localStorage.token);
 			if (terminalRes?.MACHINE_CONNECTIONS) {
 				terminalConnections = terminalRes.MACHINE_CONNECTIONS as MachineConnection[];
+				showAddTerminalModal = addMachine === 'url';
 			}
 		} catch {
 			// Not configured yet

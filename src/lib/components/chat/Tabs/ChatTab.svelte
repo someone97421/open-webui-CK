@@ -10,8 +10,10 @@
 	export const getOverview = () => chatView?.getOverview();
 	export let tabTitleEditor: import('svelte').Snippet | undefined = undefined;
 	export let tabActions: import('svelte').Snippet | undefined = undefined;
+	export let tabBarActions: import('svelte').Snippet | undefined = undefined;
 
 	export let initialPrompt = '';
+	export let initialDraft = '';
 	export let initialView: any = null;
 	export const captureView = () => ({
 		draft,
@@ -21,6 +23,7 @@
 		...(chatView?.captureInputState() ?? {})
 	});
 	export let chatId = '';
+	export let tabActive = true;
 	export let streaming = false;
 	export let artifacts: Writable<{ type: string; content: string }[]> = writable([]);
 	export let onOpenArtifacts: (code?: string) => void = () => {};
@@ -34,7 +37,7 @@
 	const draftKey = uuidv4();
 	const restored = typeof initialView?.draft === 'string';
 	const transferredDraft = initialView?.embeddedDraft;
-	let draft = initialView?.draft ?? (transferredDraft?.submit ? transferredDraft.prompt : initialPrompt);
+	let draft = initialView?.draft ?? (transferredDraft?.submit ? transferredDraft.prompt : initialPrompt || initialDraft);
 	let files: any[] = initialView?.files ?? transferredDraft?.files ?? [];
 	$: chatAllowed =
 		$user?.role === 'admin' ||
@@ -117,8 +120,10 @@
 		bind:this={chatView}
 		bind:tabTitleEditor
 		bind:tabActions
+		bind:tabBarActions
 		embedded={true}
 		tabbed={true}
+		{tabActive}
 		{parentChatId}
 		chatIdProp={chatId}
 		embeddedDraftKey={chatId ? '' : draftKey}

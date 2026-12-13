@@ -443,7 +443,7 @@
 	export let floatingMenuPlacement = 'bottom-start';
 
 	// Avoid opening the mobile keyboard.
-	$: suppressAutoFocus = messageInput && $mobile;
+	$: suppressAutoFocus = messageInput && ($mobile || !autofocus);
 
 	let content = null;
 	let htmlValue = '';
@@ -714,7 +714,8 @@
 				.join('')
 				.replace(new RegExp(`${marker}(\\d+)\uE001`, 'g'), (_match, index) => spans[Number(index)]);
 
-			editor.commands.setContent(htmlContent);
+			// Keep leading and trailing spaces, which the HTML parser would otherwise collapse.
+			editor.commands.setContent(htmlContent, { parseOptions: { preserveWhitespace: 'full' } });
 		}
 
 		selectNextTemplate(editor.view.state, editor.view.dispatch);
@@ -1647,6 +1648,7 @@
 					(m) => m.replace(/ /g, '\u00a0')
 				)
 			)
+			.replace(/^ {2}$/gm, '')
 			.replace(/\u00a0/g, ' ');
 
 		if (value === '') {

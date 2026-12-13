@@ -376,7 +376,7 @@
 	>
 		<button
 			type="button"
-			class="flex h-full min-w-0 flex-1 items-center gap-2 px-2.5 text-left"
+			class="flex h-full min-w-0 flex-1 items-center gap-2 px-2.5 text-start"
 			on:click={() => (expanded = !expanded)}
 			aria-expanded={expanded}
 			title={name}

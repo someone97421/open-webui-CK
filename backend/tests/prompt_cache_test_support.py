@@ -48,7 +48,7 @@ tool_calling = _load(
 )
 misc = _load(
     'utils/misc.py',
-    'get_content_from_message get_output_text get_paired_tool_call_ids reconcile_tool_pairs '
+    'FILE_CONTEXT_RE is_user_text_part get_content_from_message get_output_text get_paired_tool_call_ids reconcile_tool_pairs '
     'get_reasoning_details get_replayable_responses_reasoning get_provider_function merge_tool_call_batches '
     'convert_output_to_messages',
     prepare_tool_call=tool_calling.prepare_tool_call,

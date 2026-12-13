@@ -167,6 +167,44 @@ async def has_terminal_write_access(user, terminal_id):
     return await has_connection_write_access(user, await get_connection(user, connection_id))
 
 
+async def has_machine_access(principal_type: str, principal_id: str, machine_id: str) -> bool:
+    from open_webui.config import BYPASS_ADMIN_ACCESS_CONTROL
+    from open_webui.models.groups import Groups
+    from open_webui.models.access_grants import AccessGrants
+    from open_webui.models.config import Config
+    from open_webui.models.users import Users
+    from open_webui.utils.access_control import has_access
+
+    # 共享提示只读授权，不启动目标用户的终端实例。
+    user_id, groups, admin = '', {principal_id}, False
+    if principal_type == 'user':
+        user = await Users.get_user_by_id(principal_id)
+        if not user:
+            return False
+        admin = user.role == 'admin'
+        if admin and BYPASS_ADMIN_ACCESS_CONTROL:
+            return True
+        user_id = user.id
+        groups = {g.id for g in await Groups.get_groups_by_member_id(user_id, include_inherited=True)}
+
+    template = machine_id.startswith('template:')
+    connection_id = split_template_id(machine_id)[0] if template else machine_id
+    connections = await Config.get('machines.connections', []) or []
+    connection = next((c for c in connections if c.get('id') == connection_id and c.get('enabled', True)), None)
+    if not connection:
+        return False
+    grants = (connection.get('config') or {}).get('access_grants', [])
+    if not grants:
+        return admin
+    if template and await has_access(user_id, 'write', grants, groups):
+        return True
+    if not await has_access(user_id, 'read', grants, groups):
+        return False
+    return not template or machine_id in await AccessGrants.get_accessible_resource_ids(
+        user_id=user_id, resource_type='machine', resource_ids=[machine_id], user_group_ids=groups
+    )
+
+
 def split_template_id(terminal_id):
     if not terminal_id.startswith('template:'):
         raise HTTPException(400, 'Invalid template terminal ID')

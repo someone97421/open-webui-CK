@@ -5,6 +5,8 @@
 
 	/** Whether the dropdown is open */
 	export let show = false;
+	export let role: 'menu' | 'dialog' = 'menu';
+	export let ariaLabel: string | undefined = undefined;
 
 	/** Side to open on: 'bottom' | 'top' */
 	export let side = 'bottom';
@@ -84,7 +86,7 @@
 		triggerControl = node.querySelector<HTMLElement>(
 			'button, a[href], [tabindex]:not([tabindex="-1"])'
 		);
-		triggerControl?.setAttribute('aria-haspopup', 'true');
+		triggerControl?.setAttribute('aria-haspopup', role);
 		triggerControl?.setAttribute('aria-expanded', String(expanded));
 		function handleClick(e: MouseEvent) {
 			e.preventDefault();
@@ -310,6 +312,7 @@
 	}
 
 	function markMenuItems() {
+		if (role !== 'menu') return;
 		contentEl
 			?.querySelectorAll('button:not([role]), a[href]:not([role])')
 			.forEach((item) => item.setAttribute('role', 'menuitem'));
@@ -477,7 +480,7 @@
 	use:trigger={show}
 	style="display: contents; cursor: pointer;"
 	role={triggerControl ? undefined : 'button'}
-	aria-haspopup={triggerControl ? undefined : 'true'}
+	aria-haspopup={triggerControl ? undefined : role}
 	aria-expanded={triggerControl ? undefined : show}
 >
 	<slot />
@@ -489,7 +492,8 @@
 		use:portal
 		bind:this={contentEl}
 		class="no-drag-region {contentClass}"
-		role="menu"
+		{role}
+		aria-label={ariaLabel}
 		tabindex="-1"
 		style:max-height={resolvedMaxHeight}
 		style:overflow-y="auto"

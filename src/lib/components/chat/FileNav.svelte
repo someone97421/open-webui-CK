@@ -148,6 +148,9 @@
 	export let initialFile: { path: string; page?: number | null } | null = null;
 	export let initialDirectory: string | null = null;
 	export let onSelectDirectory: ((path: string) => void) | null = null;
+	// Rows are costly to draw.
+	let seen = false;
+	$: if (active) seen = true;
 	let showCloneRepository = false;
 	let gitAvailable = false;
 	let cloneSupportVersion = 0;
@@ -636,8 +639,10 @@
 			sortAsc = !sortAsc;
 		} else {
 			sortBy = mode;
-			sortAsc = true;
+			sortAsc = mode !== 'date' && mode !== 'created';
 		}
+		localStorage.setItem('fileNav:sortBy', sortBy);
+		localStorage.setItem('fileNav:sortAsc', String(sortAsc));
 		void refreshBrowser();
 	};
 
@@ -1785,6 +1790,40 @@
 		} as BrowserRow);
 	};
 
+	// The path bar cannot tell a file from a folder
+	const goToPath = async (path: string) => {
+		const machine = selectedMachine;
+		const generation = loadGeneration;
+		const selector = effectiveMachineId,
+			session = chatId;
+		const filePath = path.replace(/\/$/, '');
+		const fileName = filePath.split('/').pop();
+		const parentPath = parentDirectoryPath(filePath);
+		const listing =
+			machine && !onSelectDirectory && isInsideFileRoot(parentPath)
+				? await listFiles(machine, parentPath)
+				: null;
+		if (generation !== loadGeneration || selector !== effectiveMachineId || session !== chatId)
+			return;
+		const entry = listing?.entries.find(
+			(item) => item.type === 'file' && cleanEntryName(item.name) === fileName
+		);
+		if (entry) {
+			await openEntry({
+				...entry,
+				name: fileName,
+				fullPath: filePath,
+				parentPath,
+				depth: 0,
+				rowIndex: -1
+			} as BrowserRow);
+		} else if (initialFile && onBrowseDirectory) {
+			onBrowseDirectory(path);
+		} else {
+			await loadDir(path);
+		}
+	};
+
 	const openContentMatch = async (match: MachineFileMatch, contentMatch: MachineContentMatch) => {
 		await openFileMatch(match);
 		fileSearchTarget = {
@@ -1819,7 +1858,7 @@
 		if (!terminal || downloading) return;
 
 		downloading = true;
-		const toastId = toast.loading($i18n.t('Preparing download...'));
+		const toastId = toast.loading($i18n.t('Preparing download...'), { duration: Infinity });
 		try {
 			// Directories end with '/', downloaded as a ZIP archive
 			const isDir = path.endsWith('/');
@@ -2311,6 +2350,12 @@
 	};
 
 	$: selectedCount = selectedEntries.size;
+	// On a folder page the list scrolls under the floating composer, and the selection toolbar sits in its fade.
+	const composerSpace = 'var(--folder-composer-space, 0px)';
+	$: listPadding =
+		!selectedFile && !isSearching && selectedCount > 0
+			? `max(2.5rem, calc(${composerSpace} + 0.5rem))`
+			: composerSpace;
 	$: comparisonEntries = [...selectedEntries]
 		.map((path) => visibleEntries.find((entry) => entry.fullPath === path))
 		.filter((entry) => entry !== undefined);
@@ -2391,7 +2436,7 @@
 		}
 
 		downloading = true;
-		const toastId = toast.loading($i18n.t('Preparing download...'));
+		const toastId = toast.loading($i18n.t('Preparing download...'), { duration: Infinity });
 		try {
 			// Archive everything into a single ZIP
 			const result = await archiveFromMachine(terminal, paths);
@@ -2505,6 +2550,8 @@
 		document.addEventListener('spreadsheetselection', captureSelection);
 		showHidden = localStorage.getItem('fileNav:showHidden') === 'true';
 		viewMode = localStorage.getItem('fileNav:viewMode') === 'grid' ? 'grid' : 'list';
+		sortBy = (localStorage.getItem('fileNav:sortBy') as SortMode) ?? 'name';
+		sortAsc = localStorage.getItem('fileNav:sortAsc') !== 'false';
 		const unsubFileNav = showFileNavPath.subscribe(displayFileRequest = async (request) => {
 			if (onSelectDirectory || !manageFileRequests || !active || !request || !selectedMachine || !directoryReady || loading || comparison) return;
 			if (typeof request !== 'string' && ((request.chatId && request.chatId !== chatId) ||
@@ -2677,6 +2724,7 @@
 <svelte:window
 	on:keydown={(event) => {
 		if (!active) return;
+		if (event.isComposing || event.keyCode === 229) return;
 		if (event.key === 'Escape' && fileAsk) {
 			fileAsk = null;
 		} else handleKeydown(event);
@@ -2810,6 +2858,7 @@
 			onGoBack={goBack}
 			onGoForward={goForward}
 			onNavigate={initialFile && onBrowseDirectory ? onBrowseDirectory : loadDir}
+			onGoToPath={goToPath}
 			listFolders={async (path) => {
 				const terminal = selectedMachine;
 				const entries =
@@ -3029,6 +3078,7 @@
 					aria-label={$i18n.t('Search files and contents')}
 					bind:value={searchQuery}
 					on:keydown={(event) => {
+						if (event.isComposing || event.keyCode === 229) return;
 						if (event.key === 'Escape') {
 							event.preventDefault();
 							event.stopPropagation();
@@ -3085,8 +3135,8 @@
 		<div
 			bind:this={viewerRoot}
 			use:selectFilesByDrag
-			class:pb-8={!selectedFile && !isSearching && selectedCount > 0}
 			class="flex-1 overflow-y-auto min-h-0 min-w-0"
+			style:padding-bottom={listPadding}
 			on:scroll|capture={() => {
 				fileAsk = null;
 			}}
@@ -3331,7 +3381,7 @@
 				{/if}
 
 				{#if !isSearching && !loading && !error && !uploading && !(effectiveMachineId && $machines === null)}
-					{#if visibleEntries.length > 0 || creatingFolder || creatingFile}
+					{#if seen && (visibleEntries.length > 0 || creatingFolder || creatingFile)}
 						<ul
 							data-file-list
 							class={viewMode === 'grid'
@@ -3342,7 +3392,7 @@
 								<li
 									class={viewMode === 'grid'
 										? 'order-last flex h-24 min-w-0 flex-col items-center gap-0.5 rounded-xl px-1 py-2'
-										: 'flex h-7 items-center gap-1.5 pl-[26px] pr-2'}
+										: 'flex h-7 items-center gap-1.5 ps-[26px] pe-2'}
 								>
 									{#if viewMode === 'grid'}
 										<FileGridIcon
@@ -3361,6 +3411,7 @@
 										placeholder={$i18n.t('Folder name')}
 										aria-label={$i18n.t('Folder name')}
 										on:keydown={(e) => {
+											if (e.isComposing || e.keyCode === 229) return;
 											if (e.key === 'Enter') submitNewFolder();
 											if (e.key === 'Escape') {
 												creatingFolder = false;
@@ -3375,7 +3426,7 @@
 								<li
 									class={viewMode === 'grid'
 										? 'order-last flex h-24 min-w-0 flex-col items-center gap-0.5 rounded-xl px-1 py-2'
-										: 'flex h-7 items-center gap-1.5 pl-[26px] pr-2'}
+										: 'flex h-7 items-center gap-1.5 ps-[26px] pe-2'}
 								>
 									{#if viewMode === 'list'}
 										<FileTypeIcon name={newFileName} type="file" />
@@ -3391,6 +3442,7 @@
 										placeholder={$i18n.t('File name')}
 										aria-label={$i18n.t('File name')}
 										on:keydown={(e) => {
+											if (e.isComposing || e.keyCode === 229) return;
 											if (e.key === 'Enter') submitNewFile();
 											if (e.key === 'Escape') {
 												creatingFile = false;

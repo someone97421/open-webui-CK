@@ -9,6 +9,7 @@
 	import Modal from '$lib/components/common/Modal.svelte';
 	import AccessButton from '$lib/components/common/AccessButton.svelte';
 	import FolderShareModal from './FolderShareModal.svelte';
+	import FolderMemories from './FolderMemories.svelte';
 	import EmojiPicker from '$lib/components/common/EmojiPicker.svelte';
 	import Emoji from '$lib/components/common/Emoji.svelte';
 	import FolderIcon from '$lib/components/icons/Folder.svelte';
@@ -64,6 +65,7 @@
 	let attachmentsLoading = true;
 	let attachmentsLoadFailed = false;
 	let showAccessModal = false;
+	let memoriesExpanded = false;
 	let showDirectoryPicker = false;
 	let projectTerminalId = '';
 	let paramsExpanded = false;
@@ -126,6 +128,7 @@
 				meta,
 				data: {
 					...Object.fromEntries(Object.entries(data).filter(([key]) => key !== 'share_mode')),
+					...(data.memory === '' ? { memory: null } : {}),
 					description: data.description.trim(),
 					model_ids: data.model_ids,
 					system_prompt: data.system_prompt,
@@ -162,6 +165,7 @@
 		attachmentsLoading = isOpen;
 		attachmentsLoadFailed = false;
 		showAccessModal = false;
+		memoriesExpanded = false;
 		showDirectoryPicker = false;
 		folder = null;
 		name = '';
@@ -195,6 +199,7 @@
 				system_prompt: '',
 				files: [],
 				...folder.data,
+				memory: folder.data?.memory ?? '',
 				description: folder.data?.description ?? '',
 				model_ids: folder.data?.model_ids ?? [],
 				params: structuredClone(folder.data?.params ?? {}),
@@ -550,6 +555,17 @@
 							/>
 						</Knowledge>
 					</div>
+				{/if}
+
+				{#if edit && folder && !initializing && !projectArchived && $config?.features?.enable_memories && ($user?.role === 'admin' || ($user?.permissions?.features?.memories ?? true))}
+					<details class="my-2" bind:open={memoriesExpanded}>
+						<summary class="cursor-pointer text-sm font-medium">{$i18n.t('Memory')}</summary>
+						{#if memoriesExpanded}
+							{#key folder.id}
+								<FolderMemories {folder} bind:memoryMode={data.memory} />
+							{/key}
+						{/if}
+					</details>
 				{/if}
 
 				<div class="flex justify-end gap-1.5 pt-3 text-sm font-normal">

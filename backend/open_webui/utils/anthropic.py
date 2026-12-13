@@ -10,6 +10,7 @@ from open_webui.env import (
 from open_webui.models.users import UserModel
 from open_webui.utils.headers import get_headers_and_cookies, include_user_info_headers
 from open_webui.utils.json_codec import JSONCodec
+from open_webui.utils.session_pool import get_session
 
 log = logging.getLogger(__name__)
 
@@ -68,54 +69,55 @@ async def get_anthropic_models(url: str, key: str, user: UserModel = None, *, re
     after_id = None
 
     try:
-        async with aiohttp.ClientSession(timeout=timeout, trust_env=True) as session:
-            cookies = None
-            if request is not None:
-                headers, cookies = await get_headers_and_cookies(request, url, key, config, user=user)
-                headers = prepare_anthropic_headers(headers, url, key, config)
-            else:
-                headers = {'x-api-key': key, 'anthropic-version': ANTHROPIC_VERSION}
-                if ENABLE_FORWARD_USER_INFO_HEADERS and user:
-                    headers = include_user_info_headers(headers, user)
+        session = await get_session()
+        cookies = None
+        if request is not None:
+            headers, cookies = await get_headers_and_cookies(request, url, key, config, user=user)
+            headers = prepare_anthropic_headers(headers, url, key, config)
+        else:
+            headers = {'x-api-key': key, 'anthropic-version': ANTHROPIC_VERSION}
+            if ENABLE_FORWARD_USER_INFO_HEADERS and user:
+                headers = include_user_info_headers(headers, user)
 
-            while True:
-                params = {'limit': 1000}
-                if after_id:
-                    params['after_id'] = after_id
+        while True:
+            params = {'limit': 1000}
+            if after_id:
+                params['after_id'] = after_id
 
-                async with session.get(
-                    f'{url}/models',
-                    headers=headers,
-                    cookies=cookies,
-                    params=params,
-                    ssl=AIOHTTP_CLIENT_SESSION_SSL,
-                ) as response:
-                    if response.status != 200:
-                        error_detail = f'HTTP Error: {response.status}'
-                        try:
-                            res = await response.json()
-                            if 'error' in res:
-                                error_detail = f'External Error: {res["error"]}'
-                        except Exception:
-                            pass
-                        return {'object': 'list', 'data': [], 'error': error_detail}
+            async with session.get(
+                f'{url}/models',
+                headers=headers,
+                cookies=cookies,
+                params=params,
+                ssl=AIOHTTP_CLIENT_SESSION_SSL,
+                timeout=timeout,
+            ) as response:
+                if response.status != 200:
+                    error_detail = f'HTTP Error: {response.status}'
+                    try:
+                        res = await response.json()
+                        if 'error' in res:
+                            error_detail = f'External Error: {res["error"]}'
+                    except Exception:
+                        pass
+                    return {'object': 'list', 'data': [], 'error': error_detail}
 
-                    data = await response.json()
+                data = await response.json()
 
-                    for model in data.get('data', []):
-                        all_models.append(
-                            {
-                                'id': model.get('id'),
-                                'object': 'model',
-                                'created': 0,
-                                'owned_by': 'anthropic',
-                                'name': model.get('display_name', model.get('id')),
-                            }
-                        )
+                for model in data.get('data', []):
+                    all_models.append(
+                        {
+                            'id': model.get('id'),
+                            'object': 'model',
+                            'created': 0,
+                            'owned_by': 'anthropic',
+                            'name': model.get('display_name', model.get('id')),
+                        }
+                    )
 
-                    if not data.get('has_more', False):
-                        break
-                    after_id = data.get('last_id')
+                if not data.get('has_more', False):
+                    break
+                after_id = data.get('last_id')
 
     except Exception as e:
         log.error(f'Anthropic connection error: {e}')
