@@ -1070,7 +1070,9 @@ export const getUsage = async (token: string = '') => {
 	return res;
 };
 
-export const getBackendConfig = async (token: string = '') => {
+export const getBackendConfig = async (
+	token: string = typeof window !== 'undefined' ? localStorage.getItem('token') ?? '' : ''
+) => {
 	let error = null;
 
 	const res = await fetch(`${WEBUI_BASE_URL}/api/config`, {
