@@ -94,6 +94,7 @@ from open_webui.utils.context_compaction import (
     apply_summary_checkpoint, compact_messages, estimate_context_breakdown, split_messages,
 )
 from open_webui.utils import media_recovery
+from open_webui.utils.audio_enhancement import BranchAudio, get_audio_config, is_audio
 from open_webui.utils.files import (
     _uploaded_file_id,
     convert_markdown_base64_images,
@@ -2315,6 +2316,8 @@ async def apply_message_user_access(messages: list[dict], user: UserModel) -> No
         if isinstance(message.get('content'), list):
             message['content'] = await get_resolved_image_parts(message['content'], message_user) or ''
         for item in message.get('output') or []:
+            if isinstance(item, dict) and item.get('type') == 'open_webui:user_input':
+                item.pop('files', None)
             if isinstance(item, dict) and isinstance(item.get('output'), list):
                 item['output'] = await get_resolved_image_parts(item['output'], message_user)
 
@@ -2340,7 +2343,7 @@ def saved_replay_message(message: dict, viewer_id: str, owner_id: str | None = N
         result['user_id'] = owner_id
     meta = result.get('meta')
     if result.get('user_id') != viewer_id and meta:
-        result['meta'] = {k: v for k, v in meta.items() if k not in ('input_context', 'media_fallbacks')}
+        result['meta'] = {k: v for k, v in meta.items() if k not in ('input_context', 'media_fallbacks', 'audio_understanding')}
     return result
 
 
@@ -2901,7 +2904,22 @@ async def process_chat_payload(request, form_data, user, metadata, model, *, bro
             message for message in form_data['messages'] if message.get('id') != pending_assistant_message.get('id')
         ]
 
-    media_refs = {} if media_protocol else None
+    audio = None
+    if (
+        user_message_id and metadata.get('message_id') and metadata.get('session_id')
+        and (is_saved_chat_id(chat_id) or is_temporary_chat_id(chat_id))
+        and not metadata.get('task') and not model.get('pipe')
+        and not model_native_media_capabilities(model, media_protocol)['audio']
+    ):
+        audio_config = await get_audio_config()
+        if audio_config.enabled:
+            branch = form_data['messages']
+            if pending_assistant_message is not None:
+                branch = [*branch, pending_assistant_message]
+            audio = BranchAudio(request, user, metadata, audio_config, branch, event_emitter)
+            # 并行回答共享 HTTP 请求，但不能共享分支附件；也不把配置或对象放进模型 metadata。
+            request.scope.setdefault('open_webui.audio', {})[metadata['message_id']] = audio
+    media_refs = {} if media_protocol or audio else None
 
     # Process messages with OR-aligned output items for clean LLM messages
     for message in form_data.get('messages', []):
@@ -3114,6 +3132,10 @@ async def process_chat_payload(request, form_data, user, metadata, model, *, bro
         selected_machine_id = None
     form_data['machine_id'] = form_data['terminal_id'] = selected_machine_id
     metadata['machine_id'] = metadata['terminal_id'] = selected_machine_id
+    if audio:
+        await audio.apply(form_data['messages'], media_refs)
+        if not media_protocol:
+            media_refs = None
     if media_refs is not None and compaction_messages is None:
         await inline_native_attachments(
             form_data['messages'], user, media_refs, model=model, protocol=media_protocol,
@@ -3695,6 +3717,8 @@ async def process_chat_payload(request, form_data, user, metadata, model, *, bro
                 model,
                 is_note_chat=is_note_chat,
             )
+            if audio:
+                builtin_tools['understand_audio'] = audio.tool()
             if (
                 not terminal_chat and saved_chat and saved_chat.user_id == user.id and not saved_chat.folder_id
                 and not (saved_chat.meta or {}).get('internal')
@@ -3810,11 +3834,12 @@ async def process_chat_payload(request, form_data, user, metadata, model, *, bro
 
     if file_context_enabled and not replay_retrieval:
         try:
-            if media_protocol:
+            if media_protocol or audio:
                 rag_files = [
                     item
                     for item in (metadata.get('files') or [])
-                    if not (isinstance(item, dict) and is_native_attachment(item, media_protocol, model=model))
+                    if not (audio and is_audio(item))
+                    and not (media_protocol and isinstance(item, dict) and is_native_attachment(item, media_protocol, model=model))
                 ]
                 _, flags = await chat_completion_files_handler(
                     request, {**form_data, 'metadata': {**metadata, 'files': rag_files}}, extra_params, user
@@ -4198,15 +4223,20 @@ async def append_resumed_tool_messages(request, form_data, user, model, metadata
         if assistant.get('model') != model['id']:
             output = strip_reasoning_details(output)
         assistant['output'] = strip_tool_images(output, model, protocol)
+    audio = getattr(request, 'scope', {}).get('open_webui.audio', {}).get(metadata.get('message_id'))
+    refs = {} if audio or protocol else None
     resumed = process_messages_with_output(
         [assistant], reasoning_format=get_reasoning_format(model), context_tools=metadata.setdefault('context_tools', {}),
+        attachment_refs=refs,
     )
+    if audio:
+        await audio.apply(resumed, refs, resumed=assistant)
     form_data['messages'].extend(resumed)
     await convert_url_images_to_base64({'messages': resumed}, user=user, media_protocol=protocol, metadata=metadata)
     if protocol:
         # 历史已做过内联，只在计算 Gemini 整包大小时计入。
         await inline_native_attachments(
-            resumed, user, {}, model=model, protocol=protocol, request=request, metadata=metadata,
+            resumed, user, refs, model=model, protocol=protocol, request=request, metadata=metadata,
             event_emitter=event_emitter, continuation_payload=form_data,
         )
 
@@ -7051,6 +7081,8 @@ async def streaming_chat_response_handler(response, ctx):
 
                 task_model = request.app.state.MODELS.get(form_data['model'], model)
                 task_protocol = model_media_protocol(request, task_model)
+                audio = request.scope.get('open_webui.audio', {}).get(metadata.get('message_id'))
+                prepare_audio = audio.prepare if audio else None
 
                 async def prepare_task_request(payload, attachment_refs):
                     await convert_url_images_to_base64(payload, user=user, media_protocol=task_protocol, metadata=metadata)
@@ -7080,6 +7112,7 @@ async def streaming_chat_response_handler(response, ctx):
                                 file for file in attached
                                 if file.get('type') not in ('image', 'filesystem')
                                 and not is_raster_image_content_type(file.get('content_type'))
+                                and not (prepare_audio and is_audio(file))
                                 and not (task_protocol and is_native_attachment(file, task_protocol, model=task_model))
                             ]
                             if documents and is_file_context_enabled(model, metadata):
@@ -7099,9 +7132,12 @@ async def streaming_chat_response_handler(response, ctx):
                             elif documents and not metadata.get('include_file_context'):
                                 raise ValueError('Attachments are unavailable for this response')
                             if attached and not metadata.get('include_file_context') and any(
-                                file.get('type') == 'filesystem' for file in attached
+                                file.get('type') == 'filesystem' and not (prepare_audio and is_audio(file)) for file in attached
                             ):
                                 raise ValueError('Workspace attachments are unavailable for this response')
+                            if prepare_audio and any(is_audio(file) for file in attached):
+                                label = await prepare_audio(item['id'], attached, item['content'], current=True)
+                                input_context[item['id']] = input_context.get(item['id'], item['content']) + '\n\n' + label
                             accepted.append(item)
                         except Exception:
                             log.exception('Failed to prepare task input attachments')
@@ -7116,6 +7152,8 @@ async def streaming_chat_response_handler(response, ctx):
                         content = input_context.get(item['id'])
                         if content is None:
                             continue
+                        if prepare_audio and message.get('files'):
+                            message['files'] = [file for file in message['files'] if not is_audio(file)]
                         if isinstance(message.get('content'), list):
                             message['content'] = [
                                 {**part, 'text': content} if part.get('type') == 'text' else part

@@ -4149,6 +4149,9 @@
 			context_breakdown
 		} = data;
 
+		if (data.meta?.audio_understanding) {
+			message.meta = { ...message.meta, audio_understanding: data.meta.audio_understanding };
+		}
 		if (data.meta?.media_fallbacks) {
 			message.meta = { ...message.meta, media_fallbacks: data.meta.media_fallbacks };
 		}
@@ -4322,7 +4325,8 @@
 			..._files.filter(
 				(item) =>
 					['doc', 'text', 'note', 'chat', 'folder', 'collection'].includes(item.type) ||
-					(item.type === 'file' && !isRasterImageContentType(item?.content_type))
+					(item.type === 'file' && !isRasterImageContentType(item?.content_type) &&
+						!($temporaryChat && item.url?.startsWith('data:audio/')))
 			)
 		);
 		chatFiles = chatFiles.filter(
@@ -5398,7 +5402,9 @@
 
 		// Filter chatFiles to only include files that are in the chatMessageFiles
 		chatFiles = chatFiles.filter((item) => {
-			const fileExists = chatMessageFiles.some((messageFile) => messageFile.id === item.id);
+			const fileExists = chatMessageFiles.some((messageFile) =>
+				item.id ? messageFile.id === item.id : item.itemId && messageFile.itemId === item.itemId
+			);
 			return fileExists;
 		});
 
@@ -5407,7 +5413,8 @@
 			...(userMessage?.files ?? []).filter(
 				(item) =>
 					['doc', 'text', 'note', 'chat', 'collection', 'folder'].includes(item.type) ||
-					(item.type === 'file' && !isRasterImageContentType(item?.content_type))
+					(item.type === 'file' && !isRasterImageContentType(item?.content_type) &&
+						!($temporaryChat && item.url?.startsWith('data:audio/')))
 			)
 		);
 		// One copy per attachment; the model does not need an encore.

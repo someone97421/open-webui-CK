@@ -214,6 +214,7 @@
 									<!-- A saved view of a chat has no tabs to open a file in -->
 									<FileItem
 										item={file}
+										audioMessageId={message.id}
 										url={file.url}
 										name={file.name}
 										type={file.type}

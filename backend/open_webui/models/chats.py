@@ -1189,7 +1189,7 @@ class ChatTable:
             previous = existing[mid]
             if previous.get('role') == merged[mid].get('role') == 'assistant':
                 meta = previous.get('meta') or {}
-                retained = {key: meta[key] for key in ('input_context', 'media_fallbacks') if key in meta}
+                retained = {key: meta[key] for key in ('input_context', 'media_fallbacks', 'audio_understanding') if key in meta}
                 if retained:
                     merged[mid]['meta'] = {**(merged[mid].get('meta') or {}), **retained}
 
@@ -1260,6 +1260,7 @@ class ChatTable:
             if isinstance(incoming_meta, dict):
                 retained_meta = {
                     'task_id', 'run_id', 'response_started_at', 'response_ended_at', 'input_context', 'media_fallbacks',
+                    'audio_understanding',
                 }
                 if set(incoming_meta) <= retained_meta:
                     message = {**message, 'meta': {**existing_meta, **incoming_meta}}

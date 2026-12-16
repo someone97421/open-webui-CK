@@ -2,7 +2,9 @@
 	import { v4 as uuidv4 } from 'uuid';
 	import { config, settings, user as _user, mobile } from '$lib/stores';
 	import { refreshChatList } from '$lib/stores/chatList';
-	import { tick, getContext, onMount, onDestroy, createEventDispatcher } from 'svelte';
+	import { tick, getContext, setContext, onMount, onDestroy, createEventDispatcher } from 'svelte';
+	import { writable } from 'svelte/store';
+	import { audioUnderstandingContext, branchAudio } from '$lib/utils/audioUnderstanding';
 	const dispatch = createEventDispatcher();
 
 	import { toast } from 'svelte-sonner';
@@ -32,6 +34,9 @@
 	export let atSelectedModel;
 
 	let messages = [];
+	const audioResults = writable<ReturnType<typeof branchAudio>>();
+	setContext(audioUnderstandingContext, audioResults);
+	$: audioResults.set(branchAudio(chatId, messages));
 
 	export let setInputText: Function = () => {};
 

@@ -4,6 +4,7 @@ import asyncio
 import logging
 import re
 import time
+from contextlib import aclosing
 from typing import Optional
 from urllib.parse import quote, urlparse
 
@@ -1528,6 +1529,86 @@ async def generate_chat_completion(
     return await generate_chat_completion_with_lookup(request, form_data, user, Models.get_model_by_id)
 
 
+async def _media_stream_start(stream):
+    """只检查首个实质事件。暂存握手，避免补发时混入旧 response ID 或错误事件头。"""
+    prefix = []
+    async for line in stream:
+        prefix.append(line)
+        raw = line.strip()
+        if not raw or raw.startswith((b':', b'event:', b'id:', b'retry:')):
+            continue
+        raw = raw.removeprefix(b'data:').strip()
+        if raw == b'[DONE]':
+            return prefix, {}
+        try:
+            event = JSONCodec.loads(raw)
+        except (ValueError, UnicodeError):
+            return prefix, None
+        if not isinstance(event, dict):
+            return prefix, None
+        kind = event.get('type')
+        response = event.get('response')
+        if isinstance(response, dict) and response.get('output'):
+            return prefix, None
+        if choices := event.get('choices'):
+            # Chat 有时先发只有 assistant 角色的空增量。
+            if isinstance(choices, list) and all(
+                isinstance(choice, dict) and not choice.get('finish_reason')
+                and isinstance(delta := choice.get('delta'), dict)
+                and not delta.get('content') and delta.keys() <= {'role', 'content'}
+                for choice in choices
+            ):
+                continue
+            return prefix, None
+        if kind in ('response.created', 'response.in_progress', 'response.queued', 'ping'):
+            continue
+        if kind == 'response.failed' and isinstance(response, dict):
+            return prefix, response.get('error') or {}
+        if kind == 'error' or event.get('error'):
+            return prefix, event.get('error') or event
+        return prefix, None
+    return prefix, {}
+
+
+async def _media_stream(response, payload, protocol, scope, metadata, post, encode):
+    async with aclosing(stream_wrapper(response)) as stream:
+        prefix, error = await _media_stream_start(stream)
+        rejected = []
+        if isinstance(error, dict) and error:
+            fallback, rejected = media_recovery.prepare(
+                payload, protocol, scope, metadata, status='stream', error=error
+            )
+        if not rejected:
+            for line in prefix:
+                yield line
+            async for line in stream:
+                yield line
+            return
+
+    # 先释放拒收连接，再补发同一轮最终请求；补发流不递归进入本函数。
+    try:
+        retry = await post(encode(fallback))
+        if 200 <= retry.status < 300 and 'text/event-stream' in retry.headers.get('Content-Type', ''):
+            async with aclosing(stream_wrapper(retry)) as stream:
+                start, failure = await _media_stream_start(stream)
+                if failure is None:
+                    metadata['_media_recovery']['pending'] = rejected
+                    for line in start:
+                        yield line
+                    async for line in stream:
+                        yield line
+                    return
+        else:
+            retry.release()
+    except (aiohttp.ClientError, TimeoutError, ConnectionError, HTTPException) as exc:
+        if metadata['_media_recovery'].get('pending'):
+            raise
+        log.warning('媒体降级流请求失败：%s', type(exc).__name__)
+    for line in prefix:
+        yield line
+    yield b'\n'
+
+
 async def _retry_rejected_media(response, payload, protocol, scope, metadata, post, encode):
     if response.status not in (400, 413, 415, 422):
         return response
@@ -1614,6 +1695,13 @@ async def generate_chat_completion_with_lookup(request, form_data, user, get_mod
         await check_model_access(user, model_info, bypass_filter)
     elif tether_model is None:
         await check_model_access(user, None, bypass_filter)
+
+    audio_inference = getattr(request.state, 'audio_inference', False)
+    if audio_inference:
+        payload['stream'] = False
+        if 'reasoning_effort' in form_data:
+            omit_reasoning_params(payload, force=True)
+            payload['reasoning_effort'] = form_data['reasoning_effort']
 
     # `relay` is closed with the response; the shared pool session never is.
     session = relay = None
@@ -1832,7 +1920,9 @@ async def generate_chat_completion_with_lookup(request, form_data, user, get_mod
             )
 
         r = await post(body)
-        r = await _retry_rejected_media(r, payload, protocol, scope, metadata or {}, post, encode)
+        # 代听必须拿到原声，不能把拒收后仅凭文件名生成的文字当成理解结果。
+        if not audio_inference:
+            r = await _retry_rejected_media(r, payload, protocol, scope, metadata or {}, post, encode)
 
         # Check if response is SSE
         if 'text/event-stream' in r.headers.get('Content-Type', ''):
@@ -1881,6 +1971,12 @@ async def generate_chat_completion_with_lookup(request, form_data, user, get_mod
                 iterator = _native_stream_wrapper(r, convert_gemini_stream_to_chat_completions, requested_model)
             elif is_messages:
                 iterator = _native_stream_wrapper(r, convert_anthropic_stream_to_chat_completions)
+            elif (
+                relay is None and metadata and not metadata.get('task')
+                and (state := metadata.get('_media_recovery')) and not state.get('pending')
+                and media_recovery.has_media(payload, protocol)
+            ):
+                iterator = _media_stream(r, payload, protocol, scope, metadata, post, encode)
             else:
                 iterator = stream_wrapper(r, relay)
             streaming = True

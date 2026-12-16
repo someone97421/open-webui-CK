@@ -8,6 +8,12 @@
 	import { machineIdOf } from '$lib/utils/machines';
 
 	import FileItemModal from './FileItemModal.svelte';
+	import AudioUnderstandingModal from './AudioUnderstandingModal.svelte';
+	import {
+		audioUnderstandingContext,
+		originalAudioUrl,
+		type AudioUnderstandingStore
+	} from '$lib/utils/audioUnderstanding';
 	import GarbageBin from '../icons/GarbageBin.svelte';
 	import Spinner from './Spinner.svelte';
 	import Tooltip from './Tooltip.svelte';
@@ -31,6 +37,11 @@
 	export let loading = false;
 
 	export let item: any = null;
+	export let audioMessageId = '';
+	const audioResults = getContext<AudioUnderstandingStore | undefined>(audioUnderstandingContext);
+	let showAudio = false;
+	$: understanding = audioMessageId && item && $audioResults?.lookup(audioMessageId, item);
+	$: if (!understanding) showAudio = false;
 	export let edit = false;
 	export let small = false;
 
@@ -87,10 +98,48 @@
 		});
 		return true;
 	};
+
+	const openOriginal = () => {
+		showAudio = false;
+		const filesystemPath = item?.type === 'filesystem' ? (item.path ?? item.url ?? item.id) : null;
+		if (filesystemPath) {
+			showFileNavPath.set({ path: filesystemPath, machineId: machineIdOf(item), chatId: item.session_id ?? chatId });
+		} else if (item?.type === 'collection' && openInTab()) {
+			// Browsed beside the chat
+		} else if (canOpenKnowledge()) {
+			appLayout?.openPageTab?.({
+				href: `/workspace/knowledge/${item.id}`,
+				label: name,
+				inSplit: true
+			});
+		} else if (item?.file?.data?.content || item?.type === 'file' || item?.content || modal) {
+			if (!openInTab()) showModal = !showModal;
+		} else if (url) {
+			if (type === 'file') {
+				if (url.startsWith('http')) {
+					window.open(`${url}/content`, '_blank').focus();
+				} else {
+					window.open(`${WEBUI_API_BASE_URL}/files/${url}/content`, '_blank').focus();
+				}
+			} else if (safeLinkUrl(url)) {
+				window.open(`${url}`, '_blank').focus();
+			}
+		}
+		dispatch('click');
+	};
 </script>
 
 {#if item}
 	<FileItemModal bind:show={showModal} bind:item {edit} />
+{/if}
+{#if showAudio && understanding && $audioResults}
+	<AudioUnderstandingModal
+		bind:show={showAudio}
+		name={decodeString(name)}
+		src={originalAudioUrl(item, $audioResults.chatId)}
+		text={understanding}
+		{openOriginal}
+	/>
 {/if}
 
 <div class="relative group {className}">
@@ -99,38 +148,9 @@
 			? 'h-8 gap-1.5 rounded-xl px-2.5 text-[0.8125rem] leading-5'
 			: 'gap-1 rounded-2xl p-1.5'} text-start"
 		type="button"
-		on:click={async () => {
-			const filesystemPath =
-				item?.type === 'filesystem' ? (item.path ?? item.url ?? item.id) : null;
-
-			if (filesystemPath) {
-			showFileNavPath.set({ path: filesystemPath, machineId: machineIdOf(item), chatId: item.session_id ?? chatId });
-			} else if (item?.type === 'collection' && openInTab()) {
-				// Browsed beside the chat
-			} else if (canOpenKnowledge()) {
-				// Opens beside the chat, so the conversation stays readable
-				appLayout?.openPageTab?.({
-					href: `/workspace/knowledge/${item.id}`,
-					label: name,
-					inSplit: true
-				});
-			} else if (item?.file?.data?.content || item?.type === 'file' || item?.content || modal) {
-				if (!openInTab()) showModal = !showModal;
-			} else {
-				if (url) {
-					if (type === 'file') {
-						if (url.startsWith('http')) {
-							window.open(`${url}/content`, '_blank').focus();
-						} else {
-							window.open(`${WEBUI_API_BASE_URL}/files/${url}/content`, '_blank').focus();
-						}
-					} else if (safeLinkUrl(url)) {
-						window.open(`${url}`, '_blank').focus();
-					}
-				}
-			}
-
-			dispatch('click');
+		on:click={() => {
+			if (understanding) showAudio = true;
+			else openOriginal();
 		}}
 	>
 		{#if !small}
@@ -255,6 +275,9 @@
 					</div>
 				</div>
 			</Tooltip>
+			{#if understanding}
+				<span class="shrink-0 text-xs text-emerald-700 dark:text-emerald-400">已理解</span>
+			{/if}
 		{/if}
 	</button>
 

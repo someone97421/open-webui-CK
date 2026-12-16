@@ -181,7 +181,16 @@
 				{#if fileUrl}
 					<Image src={fileUrl} imageClassName="max-h-96 rounded-lg" />
 				{:else}
-					<FileItem item={file} url={file.url} name={file.name} type={file.type} size={file?.size} small={true} />
+					<FileItem
+						item={file}
+						audioMessageId={displayItem.id}
+						chatId={compactPreview ? null : chatId}
+						url={file.url}
+						name={file.name}
+						type={file.type}
+						size={file?.size}
+						small={true}
+					/>
 				{/if}
 			{/each}
 		</div>

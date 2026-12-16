@@ -3,8 +3,10 @@
 import asyncio
 import json
 import unittest
+from contextlib import aclosing
 from copy import deepcopy
 from types import SimpleNamespace
+from typing import Optional
 from unittest.mock import AsyncMock, Mock
 
 from prompt_cache_test_support import _load, media_recovery as recovery, route_payload
@@ -17,10 +19,46 @@ retry = _load(
     ERROR_MESSAGES=SimpleNamespace(SERVER_CONNECTION_ERROR='连接失败'),
 )._retry_rejected_media
 
+http = SimpleNamespace(StreamReader=object, ClientResponse=object, ClientSession=object, ClientError=OSError)
+chunks = _load('utils/misc.py', 'stream_chunks_handler', aiohttp=http, CHAT_STREAM_RESPONSE_CHUNK_MAX_BUFFER_SIZE=None)
+pool = _load(
+    'utils/session_pool.py', 'cleanup_response stream_wrapper', aiohttp=http, Optional=Optional,
+    stream_chunks_handler=chunks.stream_chunks_handler,
+)
+media_stream = _load(
+    'routers/openai.py', '_media_stream_start _media_stream', media_recovery=recovery,
+    aclosing=aclosing, stream_wrapper=pool.stream_wrapper, aiohttp=http,
+    HTTPException=ValueError, log=Mock(),
+)._media_stream
+
 AUDIO = 'data:audio/mp4;base64,AQID'
 IMAGE = {'type': 'image_url', 'image_url': {'url': 'data:image/png;base64,BAUG'}}
 GENERIC = '{"message":"Upstream request failed","type":"upstream_error","param":"","code":null}'
 SCOPE = ('user', 'relay', 'model')
+INVALID_AUDIO = {
+    'code': 'invalid_audio_data', 'message': "We couldn't read the audio input.", 'type': 'invalid_request_error',
+}
+
+
+def sse(event):
+    return b'data: ' + json.dumps(event).encode() + b'\n\n'
+
+
+def stream_response(*events):
+    async def iter_chunks():
+        for event in events:
+            if isinstance(event, BaseException):
+                raise event
+            yield event[:11], False
+            yield event[11:], True
+
+    return SimpleNamespace(status=200, headers={'Content-Type': 'text/event-stream'}, closed=False,
+                           content=SimpleNamespace(iter_chunks=iter_chunks), close=Mock(return_value=None))
+
+
+async def collect(first, original, protocol, metadata, post):
+    stream = media_stream(first, original, protocol, SCOPE, metadata, post, json.dumps)
+    return b''.join([line async for line in stream])
 
 
 def payload(protocol='chat', audio=AUDIO):
@@ -35,6 +73,69 @@ def response(status, error=GENERIC):
 
 
 class MediaRecovery(unittest.IsolatedAsyncioTestCase):
+    async def test_stream_audio_rejection_retries_final_request_once(self):
+        for protocol, preamble, failure in (
+            ('responses', sse({'type': 'response.created', 'response': {'id': 'old', 'output': []}}),
+             b'event: response.failed\n' + sse({'type': 'response.failed', 'response': {'error': INVALID_AUDIO}})),
+            ('chat', sse({'choices': [{'delta': {'role': 'assistant', 'content': ''}}]}), sse({'error': INVALID_AUDIO})),
+            ('responses', b': ping\n\n', sse({**INVALID_AUDIO, 'type': 'error'})),
+            ('chat', b'', json.dumps({'error': INVALID_AUDIO}).encode() + b'\n'),
+        ):
+            with self.subTest(protocol=protocol, failure=failure):
+                original = payload(protocol)
+                self.assertTrue(recovery.has_media(original, protocol))
+                metadata = {'_media_recovery': recovery.history([])}
+                recovery.record_source(metadata, AUDIO, path='/work/clip.m4a')
+                first = stream_response(preamble, failure)
+                success = sse({'choices': [{'delta': {'content': 'ok'}}]}) + b'data: [DONE]\n\n'
+                second = stream_response(success)
+                post = AsyncMock(return_value=second)
+                self.assertEqual(await collect(first, original, protocol, metadata, post), success)
+                post.assert_awaited_once()
+                sent = json.loads(post.await_args.args[0])
+                self.assertIn('/work/clip.m4a', str(sent))
+                self.assertIn('BAUG', str(sent))
+                self.assertNotIn('AQID', str(sent))
+                self.assertIn('AQID', str(original))
+                first.close.assert_called_once()
+                second.close.assert_called_once()
+                self.assertEqual(metadata['_media_recovery']['confirmed'], [])
+                self.assertTrue(recovery.confirm(metadata)['media_fallbacks'])
+
+    async def test_stream_does_not_replay_after_output_or_unrelated_error(self):
+        post = AsyncMock()
+        metadata = {'_media_recovery': recovery.history([])}
+        for event in (
+            {'choices': [{'delta': {'content': 'hi'}}]}, {'choices': [{'delta': {'reasoning_content': 'hi'}}]},
+            {'choices': [{'delta': {'tool_calls': [{'id': 'call'}]}}]}, {'type': 'response.output_item.added'},
+            {'type': 'response.reasoning_summary_text.delta'}, {'type': 'response.output_text.delta'},
+            {'error': {'message': 'Upstream request failed'}}, {'error': {**INVALID_AUDIO, 'type': 'server_error'}},
+            {'error': {'message': 'invalid audio', 'param': 'audio.voice'}},
+        ):
+            data = sse(event) + sse({'error': INVALID_AUDIO})
+            self.assertEqual(await collect(stream_response(data), payload(), 'chat', metadata, post), data)
+        error = sse({'error': INVALID_AUDIO})
+        self.assertFalse(recovery.has_media({'messages': [{'role': 'user', 'content': 'hello'}]}, 'chat'))
+        self.assertEqual(await collect(stream_response(error), {'messages': []}, 'chat', metadata, post), error)
+        post.assert_not_awaited()
+
+    async def test_stream_fallback_failure_keeps_original_and_cancellation_propagates(self):
+        error = sse({'error': INVALID_AUDIO})
+        for failure in (response(500), TimeoutError(), stream_response(sse({'error': {'message': 'other'}})),
+                        stream_response(TimeoutError()), stream_response(b'data: [DONE]\n\n'), asyncio.CancelledError()):
+            first = stream_response(error)
+            post = AsyncMock(side_effect=[failure])
+            metadata = {'_media_recovery': recovery.history([])}
+            result = collect(first, payload(), 'chat', metadata, post)
+            if isinstance(failure, asyncio.CancelledError):
+                with self.assertRaises(asyncio.CancelledError):
+                    await result
+            else:
+                self.assertEqual(await result, error)
+            first.close.assert_called_once()
+            post.assert_awaited_once()
+            self.assertIsNone(recovery.confirm(metadata))
+
     async def test_protocols_retry_before_stream_and_only_confirm_after_success(self):
         for protocol in ('chat', 'responses', 'gemini', 'messages'):
             with self.subTest(protocol=protocol):

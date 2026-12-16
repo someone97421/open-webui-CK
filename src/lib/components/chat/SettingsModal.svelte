@@ -130,6 +130,7 @@
 		shortcuts: $i18n.t('Personal'),
 		account: $i18n.t('Personal'),
 		personalization: $i18n.t('Personal'),
+		audio: $i18n.t('Personal'),
 		notifications: $i18n.t('Personal'),
 		archived_chats: $i18n.t('Data'),
 		data_controls: $i18n.t('Data'),
@@ -156,6 +157,7 @@
 		'admin:documents': $i18n.t('Capabilities'),
 		'admin:images': $i18n.t('Capabilities'),
 		'admin:integrations': $i18n.t('Capabilities'),
+		'admin:audio': $i18n.t('Capabilities'),
 		'admin:functions': $i18n.t('Capabilities'),
 		'admin:code-execution': $i18n.t('Capabilities'),
 		'admin:pipelines': $i18n.t('Capabilities')
@@ -235,6 +237,7 @@
 			title: $i18n.t('settings.personal.personalization.title'),
 			searchPrefixes: ['settings.personal.personalization.']
 		},
+		{ id: 'audio', titleKey: '语音', title: '语音', searchPrefixes: [] },
 		{
 			id: 'notifications',
 			titleKey: 'settings.personal.notifications.title',
@@ -454,6 +457,7 @@
 			title: $i18n.t('Images & Videos'),
 			searchPrefixes: ['settings.admin.images.', 'settings.admin.videos.']
 		},
+		{ id: 'admin:audio', titleKey: '语音', title: $mobile ? '语音增强' : '语音', searchPrefixes: [] },
 		{
 			id: 'admin:functions',
 			titleKey: 'Functions',
@@ -847,6 +851,17 @@
 									<AdjustmentsHorizontalOutline className="size-3.5" strokeWidth="2" />
 									<span>{$i18n.t('settings.personal.general.title')}</span>
 								</button>
+							{:else if tabId === 'audio'}
+								<button
+									role="tab"
+									aria-controls="tab-audio"
+									aria-selected={selectedTab === 'audio'}
+									class={tabButtonClass(selectedTab === 'audio')}
+									on:click={() => selectTab('audio')}
+								>
+									<AdminTabIcon id="audio" />
+									<span>语音</span>
+								</button>
 							{:else if tabId === 'notifications'}
 								<button
 									role="tab"
@@ -1133,6 +1148,10 @@
 						}}
 					/>
 				{/await}
+			{:else if selectedTab === 'audio'}
+				{#await import('./Settings/Audio.svelte') then { default: Recording }}
+					<Recording />
+				{/await}
 			{:else if selectedTab === 'notifications'}
 				{#await import('./Settings/Notifications.svelte') then { default: Notifications }}
 					<Notifications {saveSettings} />
@@ -1295,6 +1314,10 @@
 							toast.success($i18n.t('Settings saved successfully!'));
 						}}
 					/>
+				{/await}
+			{:else if selectedTab === 'admin:audio' && $user?.role === 'admin'}
+				{#await import('$lib/components/admin/Settings/Audio.svelte') then { default: AdminAudio }}
+					<AdminAudio bind:dirty />
 				{/await}
 			{:else if selectedTab === 'admin:db'}
 				{#await import('$lib/components/admin/Settings/Database.svelte') then { default: AdminDatabase }}

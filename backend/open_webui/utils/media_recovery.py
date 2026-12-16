@@ -97,10 +97,8 @@ class Attachment:
                 self.parts[self.index - 1] = {**previous, 'text': marker[:-len(NATIVE_SUFFIX)] + ']'}
 
 
-def _attachments(payload, protocol, scope, metadata):
+def _media_parts(payload, protocol):
     root = {'gemini': 'contents', 'responses': 'input'}.get(protocol, 'messages')
-    state = metadata.get('_media_recovery') or {}
-    mounts = {file.get('id'): file['name'] for file in metadata.get('pyodide_files', []) if file.get('id')}
 
     def visit(parts, path):
         if not isinstance(parts, list):
@@ -118,19 +116,7 @@ def _attachments(payload, protocol, scope, metadata):
             kind = 'pdf' if mime == 'application/pdf' else mime.partition('/')[0]
             if kind not in ('image', 'audio', 'video', 'pdf'):
                 continue
-            digest = _digest(data, data.find(',') + 1 if data.startswith('data:') else 0)
-            source = state.get('sources', {}).get(digest, {})
-            file_id, path_name = source.get('id'), source.get('path')
-            key = _digest(json.dumps([scope, mime, digest, file_id, path_name]))
-            label = mime
-            if path_name:
-                label += '，工作区路径：' + json.dumps(path_name, ensure_ascii=False)
-            elif file_id:
-                if file_id in mounts:
-                    label += '，Pyodide 文件：' + json.dumps(mounts[file_id], ensure_ascii=False)
-                else:
-                    label += f'，文件 ID：{file_id}'
-            yield Attachment(parts, index, location, kind, key, label)
+            yield parts, index, location, kind, mime, data
 
     for index, message in enumerate(payload.get(root) or []):
         if not isinstance(message, dict):
@@ -144,13 +130,44 @@ def _attachments(payload, protocol, scope, metadata):
         yield from visit(message.get(field), (root, index, field))
 
 
+def has_media(payload, protocol):
+    return any(_media_parts(payload, protocol))
+
+
+def _attachments(payload, protocol, scope, metadata):
+    state = metadata.get('_media_recovery') or {}
+    mounts = {file.get('id'): file['name'] for file in metadata.get('pyodide_files', []) if file.get('id')}
+    for parts, index, location, kind, mime, data in _media_parts(payload, protocol):
+        digest = _digest(data, data.find(',') + 1 if data.startswith('data:') else 0)
+        source = state.get('sources', {}).get(digest, {})
+        file_id, path_name = source.get('id'), source.get('path')
+        key = _digest(json.dumps([scope, mime, digest, file_id, path_name]))
+        label = mime
+        if path_name:
+            label += '，工作区路径：' + json.dumps(path_name, ensure_ascii=False)
+        elif file_id:
+            if file_id in mounts:
+                label += '，Pyodide 文件：' + json.dumps(mounts[file_id], ensure_ascii=False)
+            else:
+                label += f'，文件 ID：{file_id}'
+        yield Attachment(parts, index, location, kind, key, label)
+
+
 def _select(parts, status, body):
-    if not parts or status not in (400, 413, 415, 422):
+    if not parts or status not in (400, 413, 415, 422, 'stream'):
         return []
-    try:
-        error = json.loads(body)
-    except ValueError:
+    if status == 'stream':
+        # 流已建立，不能把泛化的中转异常或服务端故障当作媒体拒收。
         error = body
+        if error.get('type') not in (None, 'error', 'invalid_request_error', 'invalid_request'):
+            return []
+        if error.get('status') not in (None, 400, 413, 415, 422):
+            return []
+    else:
+        try:
+            error = json.loads(body)
+        except ValueError:
+            error = body
     if isinstance(error, dict):
         error = error.get('error', error)
     if isinstance(error, dict):
@@ -166,11 +183,13 @@ def _select(parts, status, body):
                                       'max_tokens', 'max_completion_tokens', 'invalid api key', 'quota',
                                       'output audio', 'audio.voice', 'response_format', 'tool_choice')):
         return []
+    kinds = set(re.findall(r'(?<![a-z])(image|audio|video|pdf)s?(?![a-z])', lower))
+    kinds.update(kind for word, kind in (('图片', 'image'), ('音频', 'audio'), ('视频', 'video')) if word in lower)
+    if status == 'stream' and not kinds:
+        return []
     paths = {(root, int(i), field, int(j)) for root, i, field, j in _PATH.findall(lower)}
     if paths:
         return [part for part in parts if part.path[:4] in paths]
-    kinds = set(re.findall(r'(?<![a-z])(image|audio|video|pdf)s?(?![a-z])', lower))
-    kinds.update(kind for word, kind in (('图片', 'image'), ('音频', 'audio'), ('视频', 'video')) if word in lower)
     if kinds:
         return [part for part in parts if part.kind in kinds]
     ambiguous = not param and message.strip().lower().rstrip('.') == 'upstream request failed'

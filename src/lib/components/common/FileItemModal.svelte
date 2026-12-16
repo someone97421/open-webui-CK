@@ -2,7 +2,7 @@
 	import type { WorkBook } from 'xlsx';
 	import ExcelPreview from './ExcelPreview.svelte';
 
-	import { getContext, onMount, tick } from 'svelte';
+	import { getContext, tick } from 'svelte';
 
 	import { formatFileSize, getLineCount, safeLinkUrl } from '$lib/utils';
 	import { WEBUI_API_BASE_URL } from '$lib/constants';
@@ -95,8 +95,9 @@
 			item.name.toLowerCase().endsWith('.php') ||
 			item.name.toLowerCase().endsWith('.rb'));
 
+	$: localAudio = !item?.id && item?.url?.startsWith('data:audio/') ? item.url : null;
 	$: isAudio =
-		(item?.meta?.content_type ?? '').startsWith('audio/') ||
+		(item?.content_type ?? item?.meta?.content_type ?? '').startsWith('audio/') ||
 		(item?.name && item?.name.toLowerCase().endsWith('.mp3')) ||
 		(item?.name && item?.name.toLowerCase().endsWith('.wav')) ||
 		(item?.name && item?.name.toLowerCase().endsWith('.ogg')) ||
@@ -179,7 +180,7 @@
 	};
 
 	const loadContent = async () => {
-		selectedTab = '';
+		selectedTab = isAudio ? 'preview' : '';
 		expandedContent = false;
 		docxData = null;
 		externalKnowledge = false;
@@ -196,7 +197,7 @@
 				externalKnowledge = knowledge.meta?.source === 'external';
 			}
 			loading = false;
-		} else if (item?.type === 'file') {
+		} else if (item?.type === 'file' && !localAudio) {
 			loading = true;
 
 			const file = await getFileById(localStorage.token, item.id).catch((e) => {
@@ -228,10 +229,6 @@
 	$: if (show) {
 		loadContent();
 	}
-
-	onMount(() => {
-		console.log(item);
-	});
 </script>
 
 <Modal ariaLabel={item?.name ?? $i18n.t('File')} bind:show size="lg">
@@ -242,12 +239,13 @@
 					<div class="text-sm font-medium dark:text-base-100">
 						<a
 							href={item?.type === 'file'
-								? item?.url?.startsWith('http')
+								? localAudio || item?.url?.startsWith('http')
 									? item.url
 									: `${WEBUI_API_BASE_URL}/files/${item?.id ?? item?.tempId}/content`
 								: item?.type === 'collection' && item?.id
 									? `/workspace/knowledge/${item.id}`
 									: safeLinkUrl(item?.url)}
+							download={localAudio ? item.name : undefined}
 							target="_blank"
 							rel="noreferrer"
 							class="hover:underline line-clamp-1"
@@ -459,7 +457,7 @@
 				{:else if selectedTab === 'preview'}
 					{#if isAudio}
 						<audio
-							src={`${WEBUI_API_BASE_URL}/files/${item.id}/content`}
+							src={localAudio ?? `${WEBUI_API_BASE_URL}/files/${item.id}/content`}
 							class="w-full border-0 rounded-lg mb-2"
 							controls
 							playsinline

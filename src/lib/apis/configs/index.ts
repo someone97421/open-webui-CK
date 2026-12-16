@@ -1,6 +1,23 @@
 import { WEBUI_API_BASE_URL, WEBUI_BASE_URL } from '$lib/constants';
 import type { Banner } from '$lib/types';
 import type { Visibility } from '$lib/utils/ui-visibility';
+import type { AudioEnhancement } from '$lib/utils/audioEnhancement';
+
+export const requestAudioEnhancement = async (
+	token: string,
+	config?: AudioEnhancement
+): Promise<AudioEnhancement> => {
+	const res = await fetch(`${WEBUI_API_BASE_URL}/configs/audio/enhancement`, {
+		method: config ? 'POST' : 'GET',
+		headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${token}` },
+		body: JSON.stringify(config)
+	});
+	if (!res.ok) {
+		const { detail } = await res.json().catch(() => ({}));
+		throw new Error(typeof detail === 'string' ? detail : `请求失败（${res.status}）`);
+	}
+	return res.json();
+};
 
 export const setInterfaceVisibility = async (
 	token: string,

@@ -95,6 +95,7 @@
 	import { browserSidebar, registerBrowserComposer } from '$lib/utils/browserSidebar';
 	import type { InlineChipRange } from '$lib/utils/inlineChips';
 	import Tooltip from '../common/Tooltip.svelte';
+	import VoiceRecorder from './MessageInput/VoiceRecorder.svelte';
 	import FileItem from '../common/FileItem.svelte';
 	import Image from '../common/Image.svelte';
 	import Spinner from '../common/Spinner.svelte';
@@ -180,6 +181,7 @@
 	export let machineContext: MachineContext | null = null;
 	export let machineSelectionEnabled = true;
 	export let disabled = false;
+	let recording = false;
 	export let contextUsage = null;
 	export let contextCompactionEnabled = false;
 	export let embedded = false;
@@ -644,6 +646,7 @@
 	};
 
 	const createSkillHandler = async () => {
+		if (recording) return;
 		prompt = '/skills:create';
 		await tick();
 		dispatch('submit', prompt);
@@ -1166,6 +1169,19 @@
 		if ($embed?.file?.attachedFiles === attachedFiles) embed.set(null);
 	});
 
+	const audioTypes = new Map(Object.entries({
+		mp3: 'audio/mpeg', wav: 'audio/wav', wave: 'audio/wav',
+		m4a: 'audio/mp4', m4b: 'audio/mp4', aac: 'audio/aac', flac: 'audio/flac',
+		oga: 'audio/ogg', ogg: 'audio/ogg', opus: 'audio/opus', weba: 'audio/webm',
+		aif: 'audio/aiff', aiff: 'audio/aiff', amr: 'audio/amr', wma: 'audio/x-ms-wma'
+	}));
+	const audioContentType = (file: File) => {
+		const mime = file.type.split(';')[0].trim().toLowerCase();
+		if (mime.startsWith('audio/')) return mime;
+		const extension = file.name.match(/\.([^.]+)$/)?.[1].toLowerCase();
+		return audioTypes.get(extension ?? '') ?? '';
+	};
+
 	const uploadFileHandler = async (file, process = true, itemData = {}, fromWorkspace = false) => {
 		const uploadHistory = history;
 		const uploadUserId = $_user?.id;
@@ -1185,7 +1201,11 @@
 		}
 
 		const tempItemId = uuidv4();
-		const fileItem: any = {
+		const temporaryAudio = $temporary && audioContentType(file);
+		const fileItem: any = temporaryAudio ? {
+			type: 'file', itemId: tempItemId, name: file.name, content_type: temporaryAudio,
+			url: '', size: file.size, status: 'uploading'
+		} : {
 			type: 'file',
 			file: '',
 			id: null,
@@ -1208,6 +1228,27 @@
 		}
 
 		files = [...files, fileItem];
+		const currentUpload = () => !uploadDisposed && history === uploadHistory &&
+			$_user?.id === uploadUserId && chatId === uploadChatId && files.includes(fileItem) &&
+			($chatMode?.project?.terminal_id ?? null) === uploadProjectId;
+		if (temporaryAudio) {
+			// 临时音频只在本地读取，不能写入文件库、工作区或交给正文提取。
+			const reader = new FileReader();
+			reader.onloadend = () => {
+				if (!currentUpload()) return;
+				if (!$temporary || typeof reader.result !== 'string') {
+					files = files.filter((item) => item !== fileItem);
+					if ($temporary) toast.error('无法读取音频文件');
+					return;
+				}
+				fileItem.url = reader.result;
+				fileItem.status = 'uploaded';
+				files = files;
+				onUpdate({ file: fileItem });
+			};
+			reader.readAsDataURL(file.slice(0, file.size, temporaryAudio));
+			return;
+		}
 		if (filesystemUploadMachine) {
 			fileItem.type = 'filesystem';
 			fileItem.file = file;
@@ -1229,11 +1270,6 @@
 				return null;
 			}
 		}
-		const currentUpload = () => !uploadDisposed && history === uploadHistory &&
-			$_user?.id === uploadUserId && chatId === uploadChatId && files.includes(fileItem) &&
-			($chatMode?.project?.terminal_id ?? null) === uploadProjectId;
-
-
 		if (!$temporary) {
 			try {
 				// During the file upload, file content is automatically extracted.
@@ -1311,6 +1347,16 @@
 	};
 
 	export const addWorkspaceFile = (file: File) => inputFilesHandler([file], true);
+	const pasteAudio = (event: ClipboardEvent) => {
+		const pasted = Array.from(event.clipboardData?.files ?? []);
+		if (!pasted.some(audioContentType)) return;
+		// 文件可能同时带有纯文本路径，优先接收整批原件，避免编辑器插入路径或重复上传。
+		event.preventDefault();
+		event.stopPropagation();
+		if (disabled || recording) return;
+		void inputFilesHandler(pasted);
+	};
+
 	const inputFilesHandler = async (inputFiles, fromWorkspace = false) => {
 		const inputHistory = history;
 		const inputUserId = $_user?.id;
@@ -1355,7 +1401,7 @@
 				);
 				return;
 			}
-			if ($chatMode?.terminalChat) {
+			if ($chatMode?.terminalChat || audioContentType(file)) {
 				if (currentInput()) void uploadFileHandler(file, false, {}, fromWorkspace);
 				return;
 			}
@@ -2101,7 +2147,7 @@
 					<form
 						class="w-full flex flex-col gap-1.5"
 						on:submit|preventDefault={() => {
-							dispatch('submit', prompt);
+							if (!recording) dispatch('submit', prompt);
 						}}
 					>
 						<button
@@ -2361,6 +2407,7 @@
 										: ''}"
 									id={`${inputId}-container`}
 									on:input={handleTypingInput}
+									on:paste|capture={pasteAudio}
 								>
 									{#if suggestions}
 										{#key $settings?.richTextInput ?? true}
@@ -2428,6 +2475,10 @@
 													on:keydown={async (e) => {
 														e = e.detail.event;
 														if (e.isComposing || e.keyCode === 229) return;
+														if (recording && (e.key === 'Enter' || e.keyCode === 13)) {
+															e.preventDefault();
+															return;
+														}
 
 														const isCtrlPressed = e.ctrlKey || e.metaKey; // metaKey is for Cmd key on Mac
 														const suggestionsContainerElement =
@@ -2999,10 +3050,23 @@
 										{onParamChange}
 									/>
 
+									{#if fileUploadEnabled && !disabled}
+										{#key `${$_user?.id}:${chatId}:${$chatMode?.project?.terminal_id}:${$temporary}`}
+											<VoiceRecorder
+												{inputId}
+												{history}
+												shortcuts={$settings?.keyboardShortcuts !== false}
+												onRecording={(active) => (recording = active)}
+												attach={(file) => inputFilesHandler([file])}
+											/>
+										{/key}
+									{/if}
+
 									{#if isActive && (history.messages[history.currentId]?.user_id ?? $_user?.id) === $_user?.id && prompt === '' && files.length === 0}
 										<div class=" flex items-center">
 											<Tooltip content={$i18n.t('Stop')}>
 												<button
+													type="button"
 													aria-label={$i18n.t('Stop')}
 													class="bg-base-0 hover:bg-base-100 text-base-800 dark:bg-base-700 dark:text-base-0 dark:hover:bg-base-800 transition rounded-full p-[0.3125rem]"
 													on:click={() => {
@@ -3037,7 +3101,7 @@
 															? 'bg-base-1000 text-base-0 hover:bg-base-900 dark:bg-base-0 dark:text-base-1000 dark:hover:bg-base-100 '
 															: 'text-base-0 bg-base-200 dark:text-base-900 dark:bg-base-700 disabled'} transition rounded-full p-[0.3125rem] self-center"
 														type="submit"
-														disabled={prompt === '' && files.length === 0}
+														disabled={recording || (prompt === '' && files.length === 0)}
 													>
 														<svg
 															xmlns="http://www.w3.org/2000/svg"
