@@ -69,7 +69,6 @@ def _direct_workspace_connection(connection):
 
 async def validate_project_terminal(request, user, terminal_id: str) -> dict:
     from open_webui.utils.tools import build_tool_server_headers
-    from open_webui.utils.machines import get_machine_url
 
     connections = await Config.get('machines.connections', []) or []
     connection = next((item for item in connections if item.get('id') == terminal_id), None)
@@ -80,34 +79,73 @@ async def validate_project_terminal(request, user, terminal_id: str) -> dict:
         raise HTTPException(status_code=403, detail='无权使用项目绑定的 Terminal')
     if not _direct_workspace_connection(connection):
         raise HTTPException(status_code=409, detail='项目需要使用 Bearer 密钥的直连 Open Terminal')
-    fingerprint = hashlib.sha256(json.dumps(connection, sort_keys=True, default=str).encode()).hexdigest()
+    headers, cookies = await build_tool_server_headers(connection, request, user)
+    # 自定义请求头和转发的 Cookie 可能随用户变化，不能跨凭据复用探测。
+    fingerprint = hashlib.sha256(json.dumps((connection, headers, cookies), sort_keys=True, default=str).encode()).hexdigest()
     cache = getattr(request.app.state, 'PROJECT_TERMINAL_CAPABILITIES', None)
     if cache is None:
         cache = request.app.state.PROJECT_TERMINAL_CAPABILITIES = {}
-    cached = cache.get(terminal_id)
-    if cached and cached[0] == fingerprint and cached[1] > time.monotonic():
+    key = (terminal_id, fingerprint)
+    now = time.monotonic()
+    expires, task = cache.get(key, (0, None))
+    if expires > now:
         return connection
-    headers, cookies = await build_tool_server_headers(connection, request, user)
-    try:
-        async with aiohttp.ClientSession(timeout=aiohttp.ClientTimeout(total=5), trust_env=True) as session:
-            async with session.get(
-                f'{get_machine_url(connection)}/api/config', headers=headers, cookies=cookies,
-                ssl=AIOHTTP_CLIENT_SESSION_TOOL_SERVER_SSL, allow_redirects=False,
-            ) as response:
-                if response.status != 200:
-                    raise HTTPException(status_code=409, detail='无法读取项目 Terminal 的工作区能力')
-                data = await response.json()
-    except (aiohttp.ClientError, asyncio.TimeoutError, ValueError) as exc:
-        raise HTTPException(status_code=409, detail='项目 Terminal 连接失败') from exc
-    features, context = data.get('features') or {}, data.get('workspace_context') or {}
+    if task is None:
+        for stale in [k for k, (until, pending) in cache.items() if pending is None and until <= now]:
+            del cache[stale]
+        task = asyncio.create_task(_probe_project_terminal(connection, headers, cookies))
+        cache[key] = (0, task)
+
+        def finish(done):
+            # 等待者可能已全部取消；旧配置的迟到结果不能覆盖新探测。
+            success = not done.cancelled() and done.exception() is None
+            if cache.get(key) == (0, done):
+                if success:
+                    cache[key] = (time.monotonic() + 30, None)
+                else:
+                    del cache[key]
+
+        task.add_done_callback(finish)
+    await asyncio.shield(task)
+    return connection
+
+
+async def _probe_project_terminal(connection, headers, cookies):
+    from open_webui.utils.machines import get_machine_url
+
+    url = f'{get_machine_url(connection)}/api/config'
+    async with aiohttp.ClientSession(trust_env=True) as session:
+        # 给慢启动留足时间，仅超时后再试一次，不重复发送已明确失败的请求。
+        for seconds in (8, 12):
+            try:
+                async with session.get(
+                    url, headers=headers, cookies=cookies, timeout=aiohttp.ClientTimeout(total=seconds),
+                    ssl=AIOHTTP_CLIENT_SESSION_TOOL_SERVER_SSL, allow_redirects=False,
+                ) as response:
+                    if response.status != 200:
+                        reason = '认证或权限不足' if response.status in (401, 403) else '读取工作区能力失败'
+                        raise HTTPException(status_code=409, detail=f'项目 Terminal {reason}（HTTP {response.status}）')
+                    data = await response.json()
+                    break
+            except asyncio.TimeoutError:
+                continue
+            except aiohttp.InvalidURL as exc:
+                raise HTTPException(status_code=409, detail='项目 Terminal 连接地址无效') from exc
+            except (aiohttp.ContentTypeError, ValueError) as exc:
+                raise HTTPException(status_code=409, detail='项目 Terminal 返回的配置不是有效 JSON') from exc
+            except aiohttp.ClientError as exc:
+                raise HTTPException(status_code=409, detail='项目 Terminal 网络连接失败，请检查地址和网络') from exc
+        else:
+            raise HTTPException(status_code=409, detail='项目 Terminal 工作区能力探测两次超时，请稍后重试')
+    features = data.get('features') if isinstance(data, dict) else None
+    context = data.get('workspace_context') if isinstance(data, dict) else None
     if (
-        not features.get('workspace_isolation') or not features.get('project_workspaces')
-        or PROJECT_PROTOCOL not in (context.get('protocols') or [])
-        or 'project' not in (context.get('scopes') or [])
+        not isinstance(features, dict) or not isinstance(context, dict)
+        or not features.get('workspace_isolation') or not features.get('project_workspaces')
+        or not isinstance(context.get('protocols'), list) or PROJECT_PROTOCOL not in context['protocols']
+        or not isinstance(context.get('scopes'), list) or 'project' not in context['scopes']
     ):
         raise HTTPException(status_code=409, detail='请升级并启用 Terminal 的项目工作区隔离（v2）')
-    cache[terminal_id] = (fingerprint, time.monotonic() + 30)
-    return connection
 
 
 async def new_chat_workspace(request, user, folder_id=None, preferred=None):

@@ -143,10 +143,14 @@ def _attachments(payload, protocol, scope, metadata):
         file_id, path_name = source.get('id'), source.get('path')
         key = _digest(json.dumps([scope, mime, digest, file_id, path_name]))
         label = mime
+        # 交接只更新提示，不改变已拒媒体的历史匹配键。
+        path_name = path_name or state.get('project_paths', {}).get(file_id)
         if path_name:
             label += '，工作区路径：' + json.dumps(path_name, ensure_ascii=False)
         elif file_id:
-            if file_id in mounts:
+            if 'project_paths' in state:
+                label += '，文件库原件尚无已确认的 Terminal 路径'
+            elif file_id in mounts:
                 label += '，Pyodide 文件：' + json.dumps(mounts[file_id], ensure_ascii=False)
             else:
                 label += f'，文件 ID：{file_id}'

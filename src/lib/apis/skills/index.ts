@@ -1,4 +1,5 @@
 import { WEBUI_API_BASE_URL } from '$lib/constants';
+import { sharedRead } from '../sharedRead';
 
 export const createNewSkill = async (token: string, skill: object) => {
 	let error = null;
@@ -521,8 +522,12 @@ export const skillPackageEditUrl = (id: string, context: SkillPackageContext = {
 export const skillPackageCreateUrl = (context: SkillPackageContext = {}) =>
 	`/workspace/skills/create?${skillPackageQuery(context)}`;
 
-export const listSkillPackages = async (token: string, context: SkillPackageContext = {}, query = '', signal?: AbortSignal) =>
-	(await skillRequest(token, `/packages?${skillPackageQuery(context, query ? { query } : {})}`, { signal })).json();
+const readPackages = sharedRead<any>();
+export const listSkillPackages = (token: string, context: SkillPackageContext = {}, query = '', signal?: AbortSignal) => {
+	const path = `/packages?${skillPackageQuery(context, query ? { query } : {})}`;
+	return readPackages(JSON.stringify([token, path]), async (signal) =>
+		(await skillRequest(token, path, { signal })).json(), signal);
+};
 
 export const getSkillPackage = async (token: string, id: string, context: SkillPackageContext = {}) =>
 	(await skillRequest(token, `/packages/detail?${skillPackageQuery(context, { id })}`)).json();

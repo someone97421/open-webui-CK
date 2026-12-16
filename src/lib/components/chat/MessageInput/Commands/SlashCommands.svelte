@@ -5,7 +5,7 @@
 	import { skillAvailable, defaultAttachmentPolicy, type AttachmentPolicy } from '$lib/utils/skillPolicy';
 	const attachmentPolicy = getContext<Readable<AttachmentPolicy>>('attachmentPolicy') ?? readable(defaultAttachmentPolicy);
 	import { getPrompts } from '$lib/apis/prompts';
-	import { loadSkillCatalog } from '../../skillCatalog';
+	import { readMenuSkills } from '../../skillCatalog';
 	import { user, visibleControls } from '$lib/stores';
 	import Tooltip from '$lib/components/common/Tooltip.svelte';
 	import ChatBubbleDotted from '$lib/components/icons/ChatBubbleDotted.svelte';
@@ -102,6 +102,8 @@
 	$: selectedIdx = Math.min(selectedIdx, Math.max(filteredItems.length - 1, 0));
 
 	$: if (query !== undefined && $attachmentPolicy) {
+		cancelSearch();
+		skills = [];
 		clearTimeout(searchDebounceTimer);
 		searchDebounceTimer = setTimeout(() => {
 			getItems();
@@ -109,20 +111,20 @@
 	}
 
 	onDestroy(() => {
+		cancelSearch();
 		clearTimeout(searchDebounceTimer);
 	});
 
-	let requestSequence = 0;
+	let skillRequest: AbortController | undefined;
+	const cancelSearch = () => skillRequest?.abort();
 	const getItems = async () => {
-		const sequence = ++requestSequence;
 		const policy = $attachmentPolicy;
-		const [promptRes, skillRes] = await Promise.all([
-			getPrompts(localStorage.token).catch(() => null),
-			loadSkillCatalog(localStorage.token, policy, query).catch(() => null)
-		]);
-		if (sequence !== requestSequence || policy !== $attachmentPolicy) return;
-		if (promptRes) prompts = promptRes;
-		skills = (skillRes?.items ?? []).filter((skill) => skillAvailable(skill, policy.mode, policy.capabilities, policy.machineAvailable));
+		const request = readMenuSkills(localStorage.token, policy, query, (items) => {
+			skills = items.filter((skill) => skillAvailable(skill, policy.mode, policy.capabilities, policy.machineAvailable));
+		});
+		skillRequest = request;
+		const promptRes = await getPrompts(localStorage.token).catch(() => null);
+		if (!request.signal.aborted && promptRes) prompts = promptRes;
 	};
 
 	export const selectUp = () => {

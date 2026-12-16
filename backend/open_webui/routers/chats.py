@@ -2892,6 +2892,7 @@ async def _promote_quick_chat(id, request, user, db, schedule_details, *, automa
         terminal_ids = [item['id'] for item in await Config.get('machines.connections', []) or [] if item.get('id')]
     if terminal_chat and (bound := chat.meta.get('workspace_terminal_id')):
         terminal_ids = [bound]
+    terminal_errors = {}
     for terminal_id in dict.fromkeys(terminal_ids):
         try:
             await validate_project_terminal(request, user, terminal_id)
@@ -2899,7 +2900,12 @@ async def _promote_quick_chat(id, request, user, db, schedule_details, *, automa
         except HTTPException as exc:
             if exc.status_code not in (403, 409):
                 raise
+            terminal_errors[exc.detail] = exc.status_code
     else:
+        if automatic is not None:
+            return None
+        if terminal_errors:
+            raise HTTPException(status_code=max(terminal_errors.values()), detail='；'.join(terminal_errors))
         return unavailable('没有可用的项目 Terminal。')
 
     draft = [{'type': 'filesystem', 'session_id': id, **file.model_dump()} for file in automatic.workspace_files] if automatic else []

@@ -1,6 +1,7 @@
 import { get } from 'svelte/store';
 import { config } from '$lib/stores';
 import { checkSourceSize, readSourceResponse } from './sourceText';
+import { sharedRead } from '../sharedRead';
 // The same attachment is used by @mentions, terminal uploads, and Files-pane requests.
 export type FilesystemFile = {
 	type: 'filesystem';
@@ -120,16 +121,20 @@ export type MachineFeatures = {
 	atomic_upload_rename?: boolean;
 };
 
+const readConfig = sharedRead<{ features?: MachineFeatures }>();
+export const getMachineConfig = (
+	target: Pick<MachineTarget, 'baseUrl' | 'key' | 'context'>, signal?: AbortSignal
+) => readConfig(JSON.stringify([target.baseUrl, machineHeaders(target)]),
+	(signal) => machineRequest<{ features?: MachineFeatures }>(target, '/api/config', { signal }), signal);
+
 // Missing flags mean unsupported; never probe a new endpoint on an older server.
 export async function getMachineFeatures(
 	target: Pick<MachineTarget, 'baseUrl' | 'key'> & Partial<Pick<MachineTarget, 'context'>>,
 	signal?: AbortSignal
 ): Promise<MachineFeatures> {
 	try {
-		const result = await machineRequest<{ features?: MachineFeatures }>(
-			{ ...target, context: target.context ?? { chatId: null, modelId: null } },
-			'/api/config',
-			{ signal }
+		const result = await getMachineConfig(
+			{ ...target, context: target.context ?? { chatId: null, modelId: null } }, signal
 		);
 		return result.features ?? {};
 	} catch {
@@ -723,7 +728,7 @@ const supportsAtomicUpload = async (target: MachineTarget, signal: AbortSignal) 
 	if (cached && cached.expires > Date.now()) return cached.enabled;
 	let enabled: boolean;
 	try {
-		const config = await machineRequest<{ features?: MachineFeatures }>(target, '/api/config', { signal });
+		const config = await getMachineConfig(target, signal);
 		enabled = config?.features?.atomic_upload_rename === true;
 	} catch (error) {
 		signal.throwIfAborted();
@@ -866,7 +871,8 @@ export const deleteEntry = async (
 
 export const setCwd = async (
 	target: MachineTarget,
-	path: string
+	path: string,
+	signal?: AbortSignal
 ): Promise<{ cwd: string } | null> => {
 	const url = `${target.baseUrl.replace(/\/$/, '')}/files/cwd`;
 	const headers: Record<string, string> = {
@@ -877,6 +883,7 @@ export const setCwd = async (
 	const res = await fetch(url, {
 		method: 'POST',
 		headers,
+		signal,
 		body: JSON.stringify({ path })
 	})
 		.then(async (res) => {
@@ -884,7 +891,7 @@ export const setCwd = async (
 			return res.json();
 		})
 		.catch((err) => {
-			console.error('open-terminal setCwd error:', err);
+			if (!signal?.aborted) console.error('open-terminal setCwd error:', err);
 			return null;
 		});
 	return res;

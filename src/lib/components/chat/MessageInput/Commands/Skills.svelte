@@ -4,7 +4,7 @@
 	import { readable, type Readable } from 'svelte/store';
 	import { skillAvailable, defaultAttachmentPolicy, type AttachmentPolicy } from '$lib/utils/skillPolicy';
 	const attachmentPolicy = getContext<Readable<AttachmentPolicy>>('attachmentPolicy') ?? readable(defaultAttachmentPolicy);
-	import { loadSkillCatalog } from '../../skillCatalog';
+	import { readMenuSkills } from '../../skillCatalog';
 	import Tooltip from '$lib/components/common/Tooltip.svelte';
 	import Cube from '$lib/components/icons/Cube.svelte';
 
@@ -20,6 +20,8 @@
 	let searchDebounceTimer: ReturnType<typeof setTimeout>;
 
 	$: if (query !== undefined && $attachmentPolicy) {
+		cancelSearch();
+		filteredItems = [];
 		clearTimeout(searchDebounceTimer);
 		searchDebounceTimer = setTimeout(() => {
 			getItems();
@@ -27,16 +29,17 @@
 	}
 
 	onDestroy(() => {
+		cancelSearch();
 		clearTimeout(searchDebounceTimer);
 	});
 
-	let requestSequence = 0;
-	const getItems = async () => {
-		const sequence = ++requestSequence;
+	let skillRequest: AbortController | undefined;
+	const cancelSearch = () => skillRequest?.abort();
+	const getItems = () => {
 		const policy = $attachmentPolicy;
-		const res = await loadSkillCatalog(localStorage.token, policy, query).catch(() => null);
-		if (sequence !== requestSequence || policy !== $attachmentPolicy) return;
-		filteredItems = (res?.items ?? []).filter((skill) => skillAvailable(skill, policy.mode, policy.capabilities, policy.machineAvailable));
+		skillRequest = readMenuSkills(localStorage.token, policy, query, (items) => {
+			filteredItems = items.filter((skill) => skillAvailable(skill, policy.mode, policy.capabilities, policy.machineAvailable));
+		});
 	};
 
 	$: if (query) {

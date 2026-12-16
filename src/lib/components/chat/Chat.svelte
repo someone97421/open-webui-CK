@@ -107,7 +107,8 @@
 		toolAvailable, scopedSkills, canonicalSkillId, canonicalSkillIds,
 		runtimeAttachmentCapabilities, defaultAttachmentPolicy, type AttachmentPolicy, type SkillMode
 	} from '$lib/utils/skillPolicy';
-	import { loadSkillCatalog } from './skillCatalog';
+	import { projectSkillContext } from './skillCatalog';
+	import { listSkillPackages } from '$lib/apis/skills';
 	import { getAccessibleProjectTerminals, getFolderProject, isProjectModelCompatible } from '$lib/utils/projects';
 	import {
 		applyResponseStreamEvent,
@@ -157,7 +158,6 @@
 		getTaskInputStatus
 	} from '$lib/apis';
 	import { getTools } from '$lib/apis/tools';
-	import { getSkills } from '$lib/apis/skills';
 	import { uploadFile } from '$lib/apis/files';
 	import { createOpenAITextStream } from '$lib/apis/streaming';
 	import { getFunctions } from '$lib/apis/functions';
@@ -553,27 +553,74 @@
 		{ web_search: webSearchActive, image_generation: imageGenerationEnabled, code_interpreter: codeInterpreterEnabled },
 		{ ...$settings?.params, ...params }, !!$socket?.id, chat?.meta?.internal === true && chat?.meta?.type === 'note');
 	$: attachmentMachineAvailable = attachmentMode === 'project' && !!modeMachineId && attachmentCaps.terminal !== false && machineCatalogAvailable;
+	async function withConnectionHint<T>(task: Promise<T>, signal: AbortSignal, text = '正在连接工作区…') {
+		let id: string | number | undefined;
+		const timer = setTimeout(() => {
+			if (!signal.aborted) id = toast.loading(text, { duration: Infinity });
+		}, 350);
+		let cancel: () => void;
+		const cancelled = new Promise<undefined>((resolve) => {
+			cancel = () => resolve(undefined);
+			if (signal.aborted) cancel();
+			else signal.addEventListener('abort', cancel, { once: true });
+		});
+		try {
+			return await Promise.race([task, cancelled]);
+		} finally {
+			signal.removeEventListener('abort', cancel!);
+			clearTimeout(timer);
+			if (id !== undefined) toast.dismiss(id);
+		}
+	}
 	let skillCatalogKey = '';
-	let skillCatalogRequest = 0;
+	let skillCatalogRequest: AbortController | undefined;
+	let pendingCatalog: Promise<void> | null = null;
+	let pendingLocalCatalog: Promise<void> | null = null;
+	let catalogFolderId: string | undefined;
 	let machineCatalogAvailable = false;
-	const refreshSkillCatalog = async (key: string, policy: Partial<AttachmentPolicy>) => {
+	const refreshSkillCatalog = (key: string, policy: Partial<AttachmentPolicy>) => {
+		if (key === skillCatalogKey) return;
 		skillCatalogKey = key;
-		const request = ++skillCatalogRequest;
+		skillCatalogRequest?.abort();
+		skillCatalogRequest = new AbortController();
+		const { signal } = skillCatalogRequest;
 		machineCatalogAvailable = false;
 		machineSkills.set([]);
-		try {
-			const result = await loadSkillCatalog(localStorage.token, policy);
-			if (request !== skillCatalogRequest) return;
-			skills.set(result.items.filter((skill) => skill.source !== 'terminal'));
-			machineSkills.set(result.items.filter((skill) => skill.source === 'terminal'));
-			machineCatalogAvailable = result.statuses.some((status) => status.source === 'terminal' && status.available === true);
-		} catch (error) {
-			if (request === skillCatalogRequest) console.error('[skill catalog]', error);
-		}
+		const onError = (error: unknown) => {
+			if (signal.aborted) return;
+			skillCatalogKey = '';
+			console.error('[skill catalog]', error);
+		};
+		pendingLocalCatalog = listSkillPackages(localStorage.token, {}, '', signal).then((result) => {
+			if (!signal.aborted) skills.set(result.items);
+		}).catch(onError).finally(() => {
+			if (!signal.aborted) pendingLocalCatalog = null;
+		});
+		const context = projectSkillContext(policy);
+		pendingCatalog = context ? listSkillPackages(localStorage.token, { ...context, source: 'terminal' }, '', signal)
+			.then((result) => {
+				if (signal.aborted) return;
+				machineSkills.set(result.items.filter((skill) => skill.source === 'terminal'));
+				machineCatalogAvailable = result.statuses.some((status) => status.source === 'terminal' && status.available === true);
+				if (!machineCatalogAvailable) skillCatalogKey = '';
+			}).catch(onError).finally(() => {
+				if (!signal.aborted) pendingCatalog = null;
+			}) : null;
 	};
-	onDestroy(() => { attachmentRequest += 1; skillCatalogRequest += 1; });
-	$: if (JSON.stringify([attachmentMode, folderAttachments?.project_id, project?.terminal_id, attachmentCaps.terminal, attachmentFolderSignature]) !== skillCatalogKey) {
-		void refreshSkillCatalog(JSON.stringify([attachmentMode, folderAttachments?.project_id, project?.terminal_id, attachmentCaps.terminal, attachmentFolderSignature]),
+	onDestroy(() => { attachmentRequest += 1; skillCatalogRequest?.abort(); });
+	// 分组解析期间不请求临时的全局目录；仅实际查询范围变化时重新读取。
+	$: if (catalogFolderId !== activeFolder?.id) {
+		catalogFolderId = activeFolder?.id;
+		skillCatalogRequest?.abort();
+		skillCatalogKey = '';
+		pendingCatalog = null;
+		pendingLocalCatalog = null;
+		machineCatalogAvailable = false;
+		machineSkills.set([]);
+	}
+	$: if (!loading && !attachmentsLoading && !folderModeError) {
+		const key = JSON.stringify([attachmentMode, folderAttachments?.project_id, project?.terminal_id, attachmentCaps.terminal !== false]);
+		refreshSkillCatalog(key,
 			{ mode: attachmentMode, projectId: folderAttachments?.project_id, terminalId: project?.terminal_id, capabilities: attachmentCaps });
 	}
 	$: modelSkillDefaults = attachmentModels.flatMap((model) => model.info?.meta?.skillIds ?? []);
@@ -880,9 +927,10 @@
 			chatId: id, modelId: selectedModels[0] ?? null
 		});
 		if (!target) throw new Error($i18n.t('Terminal Not Found'));
-		const result = await setCwd(target, context.currentDirectory);
+		const result = await withConnectionHint(setCwd(target, context.currentDirectory, signal), signal);
+		if (signal.aborted || $chatId !== id) return;
 		if (!result?.cwd) throw new Error($i18n.t('Working directory is unavailable. Check the terminal connection and path.'));
-		if (!signal.aborted && $chatId === id) initializedMachineChatId = id;
+		initializedMachineChatId = id;
 	};
 	const askFile = async (instruction: string, file: FilesystemFile) => {
 		if (selectedModels.includes('')) throw new Error($i18n.t('Model not selected'));
@@ -1567,10 +1615,11 @@
 		settingDefaults = new Promise<void>((resolve) => (resolveDefaults = resolve));
 
 		try {
-			if (!$tools) tools.set(await getTools(localStorage.token));
-			if (!$functions) functions.set(await getFunctions(localStorage.token));
-			if (!$skills) skills.set(await getSkills(localStorage.token));
-			if ($tools === null || $functions === null || $skills === null) return;
+			await Promise.all([
+				!$tools && getTools(localStorage.token).then((items) => tools.set(items)),
+				!$functions && getFunctions(localStorage.token).then((items) => functions.set(items))
+			]);
+			if ($tools === null || $functions === null) return;
 			if (
 				signal.aborted ||
 				id !== $chatId ||
@@ -5159,6 +5208,16 @@
 			regenerationMessageId?: string | null;
 		} = {}
 	) => {
+		// 未挂载技能时直接发送；挂载项需等目录补齐后再走原有能力和作用域过滤。
+		while (pendingLocalCatalog || pendingCatalog) {
+			if (!effectiveAttachments(attachment_overrides.defaults?.skills ?? [], attachment_overrides.skills)
+				.some((id) => !selectedSkillIds.includes(id))) break;
+			const catalog = pendingLocalCatalog ?? pendingCatalog!;
+			const signal = chatLoadController.signal;
+			await withConnectionHint(catalog, signal, catalog === pendingLocalCatalog ? '正在加载技能…' : '正在连接工作区…');
+			await tick();
+			if (signal.aborted || _history !== history) return;
+		}
 		const parent = _history.messages[parentId];
 		if (parent?.files?.some((file: any) => file.type === 'filesystem')) {
 			const attached = parent.files.filter((file: any) => file.type === 'filesystem' && !file.handoff_error);

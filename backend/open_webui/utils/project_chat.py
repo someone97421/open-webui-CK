@@ -7,6 +7,7 @@ from urllib.parse import quote
 from uuid import uuid4
 from weakref import WeakValueDictionary
 
+import aiohttp
 from pydantic import BaseModel, Field
 from sqlalchemy import select
 from sqlalchemy.orm import load_only
@@ -131,19 +132,36 @@ async def generate_project_details(
 
 
 @asynccontextmanager
-async def promotion_lock(redis, chat_id):
-    key = f'open-webui:chat-promotion:{chat_id}'
+async def promotion_lock(redis, chat_id, *, purpose='chat-promotion'):
+    key = f'open-webui:{purpose}:{chat_id}'
     if redis is None:
         async with import_locks.setdefault(key, asyncio.Lock()):
             yield
         return
+
+    from redis.exceptions import ConnectionError as RedisConnectionError, TimeoutError as RedisTimeoutError
 
     lock = redis.lock(key, timeout=90, thread_local=False)
     async with lock:
         async def keep_lease():
             while True:
                 await asyncio.sleep(30)
-                await lock.reacquire()
+                try:
+                    await lock.reacquire()
+                except (RedisConnectionError, RedisTimeoutError):
+                    # 仍在原租期内，仅恢复瞬时断连；锁归属变化必须直接报错。
+                    await asyncio.sleep(1)
+                    await lock.reacquire()
+
+        if purpose == 'project-attachment-import':
+            # 续租失败时取消正在进行的补传，不能在失去锁后继续交接。
+            async with asyncio.TaskGroup() as group:
+                renewal = group.create_task(keep_lease())
+                try:
+                    yield
+                finally:
+                    renewal.cancel()
+            return
 
         renewal = asyncio.create_task(keep_lease())
         try:
@@ -187,18 +205,33 @@ async def prepare_workspace_handoff(request, user, chat_id, model_id, messages):
     return transfers, sources
 
 
-async def project_upload_target(request, user, metadata):
+async def _project_request(request, user, metadata, path, *, file=None, retry=True):
     from open_webui.utils.machines import get_terminal_json
 
+    # 只重试只读请求或支持安全重放的上传，每次重新签名并从原件起点读取。
+    for attempt in range(2):
+        try:
+            return await get_terminal_json(request, user, metadata, path, file=file, require_receipt=True)
+        except (TimeoutError, aiohttp.ClientConnectionError, aiohttp.ClientPayloadError, aiohttp.ClientResponseError) as exc:
+            if not retry or attempt or (isinstance(exc, aiohttp.ClientResponseError) and exc.status not in (502, 503, 504)):
+                raise
+            await asyncio.sleep(0.5)
+
+
+async def project_upload_target(request, user, metadata):
     cwd, config = await asyncio.gather(*(
-        get_terminal_json(request, user, metadata, path) for path in ('/files/cwd', '/api/config')
+        _project_request(request, user, metadata, path) for path in ('/files/cwd', '/api/config')
     ))
-    return posixpath.join(cwd['home'], 'uploads'), (config or {}).get('features', {}).get('atomic_upload_rename') is True
+    home = cwd.get('home') if isinstance(cwd, dict) else None
+    if not isinstance(home, str) or not posixpath.isabs(home):
+        raise ValueError('Terminal 没有返回可用的项目工作目录')
+    features = (config or {}).get('features') or {}
+    return posixpath.join(home, 'uploads'), features.get('atomic_upload_rename') is True, features.get('upload_reuse_identical') is True
 
 
-def project_upload_url(directory: str, atomic: bool) -> str:
+def project_upload_url(directory: str, atomic: bool, reuse: bool = False) -> str:
     if atomic:
-        return '/files/upload/new?directory=' + quote(directory, safe='')
+        return '/files/upload/new?directory=' + quote(directory, safe='') + ('&reuse_identical=true' if reuse else '')
     # 旧接口会覆盖同名文件；每份原件使用独立目录，不靠先列目录再猜名称。
     return '/files/upload?directory=' + quote(posixpath.join(directory, uuid4().hex), safe='')
 
@@ -275,28 +308,22 @@ def imported_file_paths(meta: dict | None, project_id: str) -> dict[str, str]:
     return imported.get('paths', {}) if imported.get('project_id') == project_id else {}
 
 
-async def copy_project_files(request, user, metadata: dict, files) -> dict[str, str]:
-    from open_webui.utils.machines import get_terminal_json
-
-    paths = {}
-    try:
-        async with asyncio.timeout(20):
-            target = await project_upload_target(request, user, metadata)
-            for file in files:
-                filename = posixpath.basename(file.filename.replace('\\', '/'))
-                filename = filename.replace('\r', '_').replace('\n', '_')
-                try:
-                    result = await get_terminal_json(
-                        request, user, metadata, project_upload_url(*target),
-                        file={'id': file.id, 'name': filename},
-                    )
-                    if isinstance(result, dict) and isinstance(result.get('path'), str) and result['path']:
-                        paths[file.id] = result['path']
-                except Exception as error:
-                    log.warning('Project attachment upload failed (%s)', type(error).__name__)
-    except Exception as error:
-        log.warning('Project attachment upload interrupted (%s)', type(error).__name__)
-    return paths
+async def copy_project_files(request, user, metadata: dict, files):
+    directory, atomic, reuse = await project_upload_target(request, user, metadata)
+    for file in files:
+        filename = posixpath.basename(file.filename.replace('\\', '/')).replace('\r', '_').replace('\n', '_')
+        try:
+            result = await _project_request(
+                request, user, metadata, project_upload_url(directory, atomic, reuse),
+                file={'id': file.id, 'name': filename}, retry=atomic and reuse,
+            )
+            path = result.get('path') if isinstance(result, dict) else None
+            if not isinstance(path, str) or not posixpath.isabs(path) or posixpath.normpath(path) != path or not path.startswith(directory + '/'):
+                raise ValueError('Terminal 没有返回有效上传路径')
+        except Exception as error:
+            log.warning('项目附件尚未交接，保留原件等待补传（%s）', type(error).__name__)
+            continue
+        yield file.id, path
 
 
 async def import_project_chat_files(request, user, project, chat, metadata: dict, messages: list[dict]) -> dict[str, str]:
@@ -313,11 +340,11 @@ async def import_project_chat_files(request, user, project, chat, metadata: dict
     if file_ids <= paths.keys():
         return {file_id: paths[file_id] for file_id in file_ids}
 
-    key = f'open-webui:project-attachment-import:{chat_id}'
-    redis = request.app.state.redis
-    lock = redis.lock(key, timeout=45, blocking_timeout=22) if redis else import_locks.setdefault(key, asyncio.Lock())
     try:
-        async with lock:
+        async with asyncio.timeout(22) as wait, promotion_lock(
+            request.app.state.redis, chat_id, purpose='project-attachment-import'
+        ):
+            wait.reschedule(None)  # 只限制排队，传输继续按单次请求计时。
             # 并行模型轮次复用已完成的上传，网络传输期间不占用数据库会话。
             async with get_async_db_context() as db:
                 row = await db.get(Chat, chat_id)
@@ -328,20 +355,21 @@ async def import_project_chat_files(request, user, project, chat, metadata: dict
                 files = (await db.execute(
                     select(File.id, File.filename).where(
                         File.id.in_(pending), File.user_id == user.id, File.path.is_not(None),
-                        File.created_at <= project.created_at,
                     ).order_by(File.created_at, File.id)
                 )).all() if pending else []
 
-            added = await copy_project_files(request, user, metadata, files) if files else {}
-            if added:
-                paths = {**paths, **added}
+            if not files:
+                return {key: value for key, value in paths.items() if key in file_ids}
+            # 每份回执单独提交；后续传输失败或请求取消不撤销前面已确认的原件。
+            async for file_id, path in copy_project_files(request, user, metadata, files):
                 async with get_async_db_context() as db:
                     row = await db.get(Chat, chat_id, with_for_update=True)
-                    if row and row.user_id == user.id and row.folder_id == chat.folder_id:
-                        row.meta = {
-                            **(row.meta or {}), 'project_file_imports': {'project_id': project.id, 'paths': paths},
-                        }
-                        await db.commit()
+                    if not row or row.user_id != user.id or row.folder_id != chat.folder_id:
+                        return {}
+                    updated = {**imported_file_paths(row.meta, project.id), file_id: path}
+                    row.meta = {**(row.meta or {}), 'project_file_imports': {'project_id': project.id, 'paths': updated}}
+                    await db.commit()
+                    paths = updated
     except Exception as error:
         log.warning('Project attachment import failed (%s)', type(error).__name__)
     return {file_id: path for file_id, path in paths.items() if file_id in file_ids}

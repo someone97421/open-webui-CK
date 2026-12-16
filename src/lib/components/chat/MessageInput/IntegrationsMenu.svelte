@@ -12,14 +12,13 @@
 		machines,
 		user,
 		tools as _tools,
-		skills as _skills,
 		imageModels as _imageModels,
 		videoModels as _videoModels
 	} from '$lib/stores';
 
 	import { deleteOAuthSession } from '$lib/apis/auths';
 	import { getTools } from '$lib/apis/tools';
-	import { loadSkillCatalog } from '../skillCatalog';
+	import { readMenuSkills } from '../skillCatalog';
 	import { getImageModels } from '$lib/apis/images';
 	import { getVideoModels } from '$lib/apis/videos';
 
@@ -98,11 +97,10 @@
 	let toolQuery = '';
 	let skillQuery = '';
 	let searchedToolQuery = '';
-	let searchedSkillQuery = '';
+	let skillItems: IntegrationItem[] | null = null;
 	let toolSearchDebounceTimer: ReturnType<typeof setTimeout>;
-	let skillSearchDebounceTimer: ReturnType<typeof setTimeout>;
 	let toolRequestId = 0;
-	let skillRequestId = 0;
+	let skillRequest: AbortController | undefined;
 	let imageModelQuery = '';
 	let videoModelQuery = '';
 
@@ -128,9 +126,12 @@
 		scheduleToolSearch();
 	}
 
-	$: if (show && skillQuery !== searchedSkillQuery) {
-		scheduleSkillSearch();
-	}
+	// 接口返回完整目录，搜索和能力变化只需重新过滤当前菜单的数据。
+	$: skillScope = JSON.stringify([$attachmentPolicy.mode, $attachmentPolicy.projectId,
+		$attachmentPolicy.terminalId, $attachmentPolicy.capabilities.terminal !== false, $attachmentPolicy.machineAvailable]);
+	$: if (show && skillScope) void loadSkills();
+	$: if (!show) skillRequest?.abort();
+	$: if (skillItems && $attachmentPolicy) setSkills(skillItems, skillQuery);
 
 	$: imageModelOptions = $_imageModels ?? [];
 	$: videoModelOptions = $_videoModels ?? [];
@@ -172,7 +173,7 @@
 		($user?.role === 'admin' || $user?.permissions?.chat?.file_upload);
 
 	const init = async () => {
-		await Promise.all([loadTools(), loadSkills(), loadImageModels(), loadVideoModels()]);
+		await Promise.all([loadTools(), loadImageModels(), loadVideoModels()]);
 	};
 
 	const loadImageModels = async () => {
@@ -254,28 +255,16 @@
 		setTools($_tools, q);
 	};
 
-	const loadSkills = async (query = skillQuery) => {
-		const requestId = ++skillRequestId;
-		const q = query.trim();
-		searchedSkillQuery = query;
-
-		const policy = $attachmentPolicy;
-		const result = await loadSkillCatalog(localStorage.token, policy).catch(() => null);
-		if (requestId !== skillRequestId || policy !== $attachmentPolicy || !result) return;
-		setSkills(result.items, q);
+	const loadSkills = () => {
+		skillRequest?.abort();
+		skillItems = (skillItems ?? []).filter((item) => item.source !== 'terminal');
+		skillRequest = readMenuSkills(localStorage.token, $attachmentPolicy, '', (items) => skillItems = items);
 	};
 
 	const scheduleToolSearch = () => {
 		clearTimeout(toolSearchDebounceTimer);
 		toolSearchDebounceTimer = setTimeout(() => {
 			loadTools();
-		}, 200);
-	};
-
-	const scheduleSkillSearch = () => {
-		clearTimeout(skillSearchDebounceTimer);
-		skillSearchDebounceTimer = setTimeout(() => {
-			loadSkills();
 		}, 200);
 	};
 
@@ -321,7 +310,7 @@
 
 	onDestroy(() => {
 		clearTimeout(toolSearchDebounceTimer);
-		clearTimeout(skillSearchDebounceTimer);
+		skillRequest?.abort();
 	});
 </script>
 

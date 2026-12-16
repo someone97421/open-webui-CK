@@ -2629,6 +2629,22 @@ def sanitize_tool_pairs(messages: list[dict]) -> list[dict]:
     return sanitized
 
 
+def project_file_notice(metadata, messages, paths):
+    if '_media_recovery' in metadata:
+        metadata['_media_recovery']['project_paths'] = paths
+    ids = dict.fromkeys(
+        file['id'] for message in messages for file in message['files']
+        if isinstance(file, dict) and file.get('type') in ('file', 'image') and isinstance(file.get('id'), str)
+    )
+    if not ids:
+        return ''
+    confirmed = [paths[key] for key in ids if key in paths]
+    notice = '文件库附件在项目中的已确认路径：' + JSONCodec.dumps(confirmed, ensure_ascii=False)
+    if len(confirmed) < len(ids):
+        notice += f'。另有 {len(ids) - len(confirmed)} 份没有项目上传回执，请勿将文件 ID、旧路径或猜测的文件名当作 Terminal 路径。'
+    return notice
+
+
 async def apply_project_continuation(request, form_data, user, metadata, extra_params):
     continuation = metadata.pop('project_continuation', None)
     if not continuation:
@@ -2673,8 +2689,8 @@ async def apply_project_continuation(request, form_data, user, metadata, extra_p
     ]
     if machine_prompt:
         instructions.append(machine_prompt)
-    if paths:
-        instructions.append('Original attachments in the project workspace: ' + JSONCodec.dumps(list(paths.values()), ensure_ascii=False))
+    if notice := project_file_notice(metadata, attachment_messages, paths):
+        instructions.append(notice)
     form_data['messages'] = add_or_update_system_message('\n\n'.join(instructions), form_data['messages'], append=True)
     agents_md = await get_machine_agents_md(request, user, metadata, extra_params)
     if agents_md:
@@ -3148,14 +3164,8 @@ async def process_chat_payload(request, form_data, user, metadata, model, *, bro
         imported_paths = await import_project_chat_files(request, user, project, saved_chat, metadata, attachment_messages)
         if notice := workspace_handoff_notice(saved_chat, chat_id, project.id, selected_machine_id, attachment_messages):
             form_data['messages'] = add_or_update_system_message(notice, form_data['messages'], append=True)
-        if imported_paths:
-            form_data['messages'] = add_or_update_system_message(
-                'Original attachments copied from this chat to the project workspace. '
-                'Use these paths with Terminal when the user asks to work with the original files:\n'
-                + JSONCodec.dumps(list(imported_paths.values()), ensure_ascii=False),
-                form_data['messages'],
-                append=True,
-            )
+        if notice := project_file_notice(metadata, attachment_messages, imported_paths):
+            form_data['messages'] = add_or_update_system_message(notice, form_data['messages'], append=True)
     if harness_chat:
         features['code_interpreter'] = bool(
             not project and not terminal_chat and features.get('code_interpreter', True) and await Config.get('code_interpreter.enable')

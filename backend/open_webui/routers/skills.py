@@ -891,31 +891,49 @@ async def package_reference_context(request, user, id, terminal_id=None, project
     return terminal_id, project_id, chat_id, scope, scope_id, path
 
 
+async def _idle_skill_workspace(user, terminal_id, chat_id):
+    from open_webui.models.chats import Chats
+    from open_webui.utils.projects import get_project_for_folder
+
+    chat = await Chats.get_chat_payload_state(chat_id)
+    meta = (chat.meta or {}) if chat else {}
+    return bool(
+        chat and chat.user_id == user.id and meta.get('workspace_engine') == 'terminal'
+        and meta.get('workspace_terminal_id') == terminal_id and not meta.get('workspace_active')
+        and not await get_project_for_folder(chat.folder_id)
+    )
+
+
 @router.get('/packages')
 async def list_skill_packages(
     request: Request, terminal_id: str | None = None, project_id: str | None = None,
-    chat_id: str | None = None, query: str | None = None,
+    chat_id: str | None = None, query: str | None = None, source: str | None = None,
     user=Depends(get_verified_user), db: AsyncSession = Depends(get_async_session),
 ):
-    bypass_admin = user.role == 'admin' and BYPASS_ADMIN_ACCESS_CONTROL
-    skills = await Skills.get_skills(user_id=None if bypass_admin else user.id, db=db)
-    shared_ids = [] if bypass_admin else [skill.id for skill in skills if skill.user_id != user.id]
-    writable_ids = await AccessGrants.get_accessible_resource_ids(user.id, 'skill', shared_ids, 'write', db=db)
-    items = [await workspace_item(skill, user, db, writable_ids=writable_ids) for skill in skills]
+    items = []
+    if source != 'terminal':
+        bypass_admin = user.role == 'admin' and BYPASS_ADMIN_ACCESS_CONTROL
+        skills = await Skills.get_skills(user_id=None if bypass_admin else user.id, db=db)
+        shared_ids = [] if bypass_admin else [skill.id for skill in skills if skill.user_id != user.id]
+        writable_ids = await AccessGrants.get_accessible_resource_ids(user.id, 'skill', shared_ids, 'write', db=db)
+        items = [await workspace_item(skill, user, db, writable_ids=writable_ids) for skill in skills]
     statuses = []
-    if terminal_id or project_id:
+    if source != 'workspace' and (terminal_id or project_id):
         try:
             terminal_id, project_id, chat_id = await package_context(request, user, terminal_id, project_id, chat_id)
-            result = await terminal_package_request(request, user, terminal_id, project_id=project_id, chat_id=chat_id)
-            terminal_items = [terminal_item(item, terminal_id, expected_scope='project' if project_id else None, expected_scope_id=project_id) for item in result['items']]
-            items.extend(terminal_items)
-            statuses.append({'source': 'terminal', 'terminal_id': terminal_id, 'available': True})
-            statuses.extend({'source': 'terminal', 'terminal_id': terminal_id, **entry} for entry in result.get('statuses', []))
+            if chat_id and await _idle_skill_workspace(user, terminal_id, chat_id):
+                statuses.append({'source': 'terminal', 'terminal_id': terminal_id, 'available': False, 'detail': '聊天工作区尚未激活'})
+            else:
+                result = await terminal_package_request(request, user, terminal_id, project_id=project_id, chat_id=chat_id)
+                terminal_items = [terminal_item(item, terminal_id, expected_scope='project' if project_id else None, expected_scope_id=project_id) for item in result['items']]
+                items.extend(terminal_items)
+                statuses.append({'source': 'terminal', 'terminal_id': terminal_id, 'available': True})
+                statuses.extend({'source': 'terminal', 'terminal_id': terminal_id, **entry} for entry in result.get('statuses', []))
         except HTTPException as error:
             statuses.append({'source': 'terminal', 'terminal_id': terminal_id, 'available': False, 'status_code': error.status_code, 'detail': error.detail})
         except (ValueError, TypeError, KeyError):
             statuses.append({'source': 'terminal', 'terminal_id': terminal_id, 'available': False, 'status_code': 502, 'detail': 'Terminal 返回了无效的 Skill 包列表'})
-    elif chat_id:
+    elif chat_id and source != 'workspace':
         statuses.append({'source': 'terminal', 'available': False, 'detail': '请选择聊天使用的 Terminal'})
     if query:
         items = [item for item in items if query.casefold() in item['name'].casefold()]

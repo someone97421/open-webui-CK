@@ -82,6 +82,7 @@
 	import {
 		resolveMachineTarget,
 		machineRequest,
+		getMachineConfig,
 		MachineRequestError,
 		type MachineTarget
 	} from '$lib/apis/machines';
@@ -1837,20 +1838,22 @@
 		await tick();
 		if (selectedConnection) action?.();
 	};
+	let featureCheckKey = '';
 	const loadMachineFeatures = async () => {
+		const connection = selectedConnection && $chatMode.terminalChat
+			? { ...selectedConnection, context: { ...selectedConnection.context, chatId: null } }
+			: selectedConnection;
+		const key = connection ? JSON.stringify([connection.baseUrl, connection.key, connection.context]) : '';
+		if (featureCheckKey === key) return;
+		featureCheckKey = key;
 		const version = ++featureCheckRequestId;
 		supportsMachine = false;
 		supportsDesktop = false;
 		supportsBrowser = false;
 		supportsGit = false;
-		if (!selectedConnection) return;
-		const connection = $chatMode.terminalChat
-			? { ...selectedConnection, context: { ...selectedConnection.context, chatId: null } }
-			: selectedConnection;
+		if (!connection) return;
 		try {
-			const result = await machineRequest<{
-				features?: { terminal?: boolean; desktop?: boolean; browser?: boolean; git?: boolean };
-			}>(connection, '/api/config');
+			const result = await getMachineConfig(connection);
 			if (version === featureCheckRequestId) {
 				supportsMachine = result.features?.terminal !== false;
 				supportsDesktop = result.features?.desktop === true;
@@ -1858,12 +1861,12 @@
 				supportsGit = result.features?.git === true;
 			}
 		} catch {
-			/* Files remain available when interactive terminals are disabled. */
+			if (version === featureCheckRequestId) featureCheckKey = '';
 		}
 	};
 	$: {
 		selectedConnection;
-		panelChatId;
+		$chatMode.terminalChat;
 		void loadMachineFeatures();
 	}
 

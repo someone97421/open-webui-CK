@@ -509,6 +509,7 @@ async def get_terminal_json(
     stream_file: tuple[str, object, str] | None = None,
     method: str = 'GET',
     body: dict | None = None,
+    require_receipt: bool = False,
 ):
     """Read JSON or upload a file through the chat's terminal connection."""
     metadata = metadata or {}
@@ -546,6 +547,9 @@ async def get_terminal_json(
         timeout = aiohttp.ClientTimeout(total=AIOHTTP_CLIENT_TIMEOUT_MACHINE)
         try:
             if upload is not None:
+                if require_receipt:
+                    import os
+                    expected_size = os.fstat(upload.fileno()).st_size
                 body.add_field(
                     'file', upload, filename=filename,
                     content_type=(source.meta or {}).get('content_type') or 'application/octet-stream',
@@ -567,9 +571,14 @@ async def get_terminal_json(
                     ssl=AIOHTTP_CLIENT_SESSION_TOOL_SERVER_SSL,
                     allow_redirects=False,
                 ) as response:
-                    if stream_file is not None:
+                    if stream_file is not None or require_receipt:
                         response.raise_for_status()
-                    return await response.json() if 200 <= response.status < 300 else None
+                    result = await response.json() if 200 <= response.status < 300 else None
+                    if require_receipt and upload is not None and (
+                        not isinstance(result, dict) or result.get('size') != expected_size
+                    ):
+                        raise ValueError('Terminal 上传回执与原件大小不符')
+                    return result
         except TimeoutError as error:
             raise TimeoutError(
                 f"Terminal '{connection.get('name') or terminal_id}' timed out. "
