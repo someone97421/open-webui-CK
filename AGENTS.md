@@ -48,6 +48,7 @@
 | 运行中消息排队与补充输入 | 支持逐条排队、调整顺序和不中断当前任务的补充要求 | 保留按会话排队、逐轮自动发送、按任务及消息绑定的交付确认与失败保留，以及过程中的补充消息展示 |
 | 模型轮次有限重试与断流判定 | 断流、超时、限流、5xx 或模型回空时自动恢复，避免任务卡死或静默停止 | 保留 `utils/upstream_retry.py` 的 `RetryBudget`（每轮共享 `UPSTREAM_MAX_ATTEMPTS` 默认 5 次，指数退避 `UPSTREAM_RETRY_BASE_DELAY`/`UPSTREAM_RETRY_MAX_DELAY`，遵守 Retry-After）、首轮在 `main.py` 经 `request_with_retry` 发起并通过 `ctx['retry_budget']` 交给流式处理、`stream_round` 统一处理断流与空回合（仅思考也算空，第二次空回复起追加催促），重试前清空本轮输出并 flush；`interrupted` 断流标记、可重试流异常转断流、Anthropic 缺少 message_stop 抛 `StreamInterruptedError`；流式空闲超时 `AIOHTTP_CLIENT_STREAM_IDLE_TIMEOUT` 默认 120 秒；直连模型不重试；提示统一在循环结束后经 `round_notice` 发出 |
 | 模型原生音视频与 Terminal 文件获取 | 兼容中转，不绑定供应商文件 ID，模型密钥留在主程序 | `native_audio` / `native_video` 默认关闭，按连接协议显示且隐藏时保留设置；`meta.media_limits` 按原文件限制 `audio_mb` / `video_mb`（默认 10 / 20 MB）。Chat 使用 `input_audio` 和 `video_url`，Responses 只内联音频，Gemini 用 `inlineData`。保留 Pipe 自定义处理、过滤器前后附件归属、附件授权、工作区隔离及审批续聊媒体回放；`read_file` 按有效能力透传字节上限，`fetch_terminal_file` 和自定义工具桥接不向终端同步工具与密钥 |
+| 媒体拒收恢复 | 历史坏附件不应阻断整个聊天，原件仍可供工作区处理 | Chat、Responses、Messages、Gemini 仅在输出前对疑似媒体拒绝的 HTTP 400/413/415/422 在最终请求上补发一次，保留工具配对与原始错误；正常完成后才写入回答 `meta.media_fallbacks`，按分支、连接、模型、媒体摘要回放，多项不明确时按组匹配。保留授权后的 Terminal 路径和 Pyodide 挂载名，不修改原件或重放工具。 |
 | LLM 请求前缀稳定性 | 减少跨轮上下文格式漂移和动态目录导致的缓存损失，不改变中转协议参数 | 保留历史与本轮内部上下文的 `context_tools` 映射，区分带 `tool_id` 的真实隐藏工具；Terminal 目录按变化追加隐藏上下文；函数工具定义稳定排序且不移动供应商工具；回答 `meta.input_context` 保存检索／旧版记忆文本并按原阶段回放，绑定用户消息与原文，兼容旧记录、分支和临时聊天。不自动添加上游缓存参数；保留时间变量与系统级 RAG 的原有语义，以及 `backend/tests/test_prompt_cache*.py` 离线回归。 |
 
 后续魔改在此表持续登记核心功能、保留原因及同步注意事项。

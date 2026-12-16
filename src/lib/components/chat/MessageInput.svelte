@@ -777,7 +777,8 @@
 	let unregisterBrowserComposer: (() => void) | undefined;
 	let registeredBrowserEditor: RichTextInput | undefined;
 	let registeredBrowserKey = '';
-	$: bindBrowserComposer(browserSidebarEnabled && $browserSidebar.active, chatInputElement, chatId, inputId);
+	$: isBrowserComposer = browserSidebarEnabled && $browserSidebar.active;
+	$: bindBrowserComposer(isBrowserComposer, chatInputElement, chatId, inputId);
 	function bindBrowserComposer(active: boolean, editor: RichTextInput, id: string, editorId: string) {
 		const key = active && editor ? `${editorId}:${id || 'new'}` : '';
 		if (registeredBrowserEditor === editor && registeredBrowserKey === key) return;
@@ -2464,6 +2465,7 @@
 
 														if (!suggestionsContainerElement) {
 															if (
+																isBrowserComposer ||
 																!$mobile ||
 																!(
 																	'ontouchstart' in window ||

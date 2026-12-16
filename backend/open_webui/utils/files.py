@@ -32,6 +32,7 @@ from open_webui.routers.images import (
     upload_image,
 )
 from open_webui.storage.provider import Storage
+from open_webui.utils import media_recovery
 from open_webui.utils.gemini_transport import is_valid_media_base64
 from open_webui.utils.media_limits import media_limits
 from open_webui.utils.json_codec import dumps_bytes
@@ -570,6 +571,7 @@ async def inline_native_attachments(
             except Exception:
                 pass
             cache[file_id] = mime, text, url
+            media_recovery.record_source(metadata, url, file_id=file_id)
         mime, text, url = cache[file_id]
         if not hinted and not _is_gemini_media(mime):
             return None
@@ -597,7 +599,9 @@ async def inline_native_attachments(
         if notice := unavailable(name, actual, len(raw)):
             return notice
         data = await asyncio.to_thread(base64.b64encode, raw)
-        return media_part(f'data:{actual};base64,{data.decode("ascii")}', name) or skipped(name)
+        url = f'data:{actual};base64,{data.decode("ascii")}'
+        media_recovery.record_source(metadata, url, path=resolved)
+        return media_part(url, name) or skipped(name)
 
     def skipped_disabled(name, mime='', text=''):
         kind_label = '音频' if mime.startswith('audio/') else '视频' if mime.startswith('video/') else '图像'
@@ -698,7 +702,7 @@ async def inline_native_attachments(
                     label = f'{name[:200]} ({mime})' if mime else name[:200]
                     parts.append({
                         'type': 'text',
-                        'text': f'[以下为附件 {label} 的原始媒体内容，可直接原生理解，无需调用 view_file 读取文本]',
+                        'text': f'[以下为附件 {label}{media_recovery.NATIVE_SUFFIX}',
                     })
                 parts.append(part)
         if parts:

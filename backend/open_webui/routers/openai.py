@@ -48,7 +48,7 @@ from open_webui.utils.anthropic_native import (
 from open_webui.utils.audit import set_audit_model
 from open_webui.utils.auth import get_admin_user, get_verified_user
 from open_webui.utils.aws import sign_aws_request
-from open_webui.utils import gemini_transport
+from open_webui.utils import gemini_transport, media_recovery
 from open_webui.utils.media_limits import media_limits
 from open_webui.utils.gemini import (
     convert_chat_completions_to_gemini,
@@ -1528,6 +1528,42 @@ async def generate_chat_completion(
     return await generate_chat_completion_with_lookup(request, form_data, user, Models.get_model_by_id)
 
 
+async def _retry_rejected_media(response, payload, protocol, scope, metadata, post, encode):
+    if response.status not in (400, 413, 415, 422):
+        return response
+    error = await response.text(errors='replace')
+    if protocol == 'gemini' and (paths := gemini_transport.missing_part_data_paths(response.status, error)):
+        if gemini_transport.remove_missing_part_data(payload, paths):
+            response.release()
+            try:
+                return await post(encode(payload))
+            except (aiohttp.ClientError, TimeoutError, ConnectionError) as exc:
+                raise HTTPException(502, ERROR_MESSAGES.SERVER_CONNECTION_ERROR) from exc
+        return response
+
+    # 压缩等后台任务会浅拷贝聊天元数据，不能占用主回答的恢复机会。
+    state = None if metadata.get('task') else metadata.get('_media_recovery')
+    if state and state.get('pending'):
+        return response
+    fallback, rejected = media_recovery.prepare(payload, protocol, scope, metadata, status=response.status, error=error)
+    if not rejected:
+        return response
+
+    # 仅重发最终 HTTP 请求，不重新执行过滤器或工具。失败时保留已读的原始响应。
+    try:
+        retry = await post(encode(fallback))
+    except (aiohttp.ClientError, TimeoutError, ConnectionError, HTTPException) as exc:
+        log.warning('媒体降级请求失败：%s', type(exc).__name__)
+        return response
+    if not 200 <= retry.status < 300:
+        retry.release()
+        return response
+    response.release()
+    if state is not None:
+        state['pending'] = rejected
+    return retry
+
+
 async def generate_chat_completion_with_lookup(request, form_data, user, get_model_info):
     if not await Config.get('openai.enable'):
         raise HTTPException(status_code=503, detail='OpenAI API is disabled')
@@ -1773,7 +1809,14 @@ async def generate_chat_completion_with_lookup(request, form_data, user, get_mod
     if not is_streaming_request:
         payload.pop('stream_options', None)
 
-    body = gemini_transport.encode_request(payload, gemini_limit) if is_gemini else JSONCodec.dumps(payload)
+    protocol = 'gemini' if is_gemini else 'messages' if is_messages else 'responses' if is_responses else 'chat'
+    scope = (user.id, idx, url.rstrip('/'), prefix_id, protocol, form_data['model'], requested_model)
+    payload, _ = media_recovery.prepare(payload, protocol, scope, metadata or {})
+
+    def encode(data):
+        return gemini_transport.encode_request(data, gemini_limit) if is_gemini else JSONCodec.dumps(data)
+
+    body = encode(payload)
 
     r = None
     streaming = False
@@ -1789,21 +1832,7 @@ async def generate_chat_completion_with_lookup(request, form_data, user, get_mod
             )
 
         r = await post(body)
-        if is_gemini and r.status in (400, 413, 415, 422):
-            error_body = await r.text(errors='replace')
-            missing_paths = gemini_transport.missing_part_data_paths(r.status, error_body)
-            if missing_paths:
-                retry = gemini_transport.remove_missing_part_data(payload, missing_paths)
-            else:
-                attachments = list(gemini_transport.media_parts(payload, include_images=True))
-                retry_parts = gemini_transport.media_rejection_parts(attachments, r.status, error_body)
-                for part in retry_parts:
-                    gemini_transport.omit_media(part, '上游拒绝此请求中的媒体')
-                retry = bool(retry_parts)
-            if retry:
-                r.release()
-                r = None
-                r = await post(gemini_transport.encode_request(payload, gemini_limit))
+        r = await _retry_rejected_media(r, payload, protocol, scope, metadata or {}, post, encode)
 
         # Check if response is SSE
         if 'text/event-stream' in r.headers.get('Content-Type', ''):

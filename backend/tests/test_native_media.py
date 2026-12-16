@@ -12,7 +12,7 @@ from unittest.mock import AsyncMock, Mock, patch
 from urllib.parse import urlsplit
 from uuid import UUID, uuid4
 
-from prompt_cache_test_support import _load, gemini_transport, process_messages_with_output, route_payload
+from prompt_cache_test_support import _load, gemini_transport, media_recovery, process_messages_with_output, route_payload
 
 
 limits = _load('utils/media_limits.py', 'media_limits', isfinite=isfinite).media_limits
@@ -22,6 +22,7 @@ media = _load(
     'model_media_protocol model_native_media_capabilities is_media_allowed_for_model _is_gemini_media is_native_attachment '
     '_gemini_media_url _attachment_refs _attachment_id merge_native_request_attachments inline_native_attachments',
     asyncio=asyncio, base64=base64, mimetypes=mimetypes, urlsplit=urlsplit, UUID=UUID,
+    media_recovery=media_recovery,
     get_audio_content_type=_load('utils/misc.py', 'get_audio_content_type', mimetypes=mimetypes).get_audio_content_type,
     is_valid_media_base64=gemini_transport.is_valid_media_base64, media_limits=limits,
     dumps_bytes=lambda obj: json.dumps(obj).encode(),
@@ -33,6 +34,7 @@ middleware = _load(
     uuid4=uuid4, process_messages_with_output=process_messages_with_output, get_reasoning_format=lambda model: None,
     model_native_media_capabilities=media.model_native_media_capabilities,
     inline_native_attachments=media.inline_native_attachments,
+    media_recovery=media_recovery, _uploaded_file_id=media._uploaded_file_id,
 )
 encode = _load(
     'utils/gemini_transport.py', 'MAX_REQUEST_BYTES media_parts omit_media encode_request',

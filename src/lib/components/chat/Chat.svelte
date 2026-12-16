@@ -4149,6 +4149,9 @@
 			context_breakdown
 		} = data;
 
+		if (data.meta?.media_fallbacks) {
+			message.meta = { ...message.meta, media_fallbacks: data.meta.media_fallbacks };
+		}
 		if (data.meta?.input_context) {
 			message.meta = { ...message.meta, input_context: data.meta.input_context };
 		}

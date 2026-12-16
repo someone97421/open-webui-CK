@@ -188,21 +188,3 @@ def remove_missing_part_data(payload: dict, paths: set[tuple[int, int]]) -> bool
     for index, part in sorted(fallback_positions, reverse=True):
         del contents[index]['parts'][part]
     return True
-
-def media_rejection_parts(parts: list[dict], status: int, message: str) -> list[dict]:
-    lower = message.lower()
-    image_rejected = any(word in lower for word in (
-        'image/', 'input image', 'cannot process image', 'unsupported image',
-    ))
-    media_rejected = status in (413, 415) or image_rejected or any(word in lower for word in (
-        'inlinedata', 'inline_data', 'inline data', 'mime', 'unsupported media', 'media type',
-        'audio/', 'video/', 'application/pdf', 'payload size', 'too large', 'exceeds the maximum',
-        'cannot process audio', 'cannot process video',
-    ))
-    if not media_rejected:
-        return []
-    images, other_media = [], []
-    for part in parts:
-        target = images if part['inlineData']['mimeType'].startswith('image/') else other_media
-        target.append(part)
-    return images if image_rejected else other_media or images

@@ -3,6 +3,7 @@
 import ast
 import json
 import math
+import runpy
 import re
 from copy import deepcopy
 from pathlib import Path
@@ -11,6 +12,7 @@ from urllib.parse import quote, urlsplit
 
 
 SOURCE = Path(__file__).resolve().parents[1] / 'open_webui'
+media_recovery = SimpleNamespace(**runpy.run_path(str(SOURCE / 'utils/media_recovery.py')))
 
 
 def _parse(path):
@@ -91,7 +93,7 @@ def _compile_route_preprocessing():
     names = [_node_name(node) for node in route.body]
     # 保留真实的 metadata 剥离、签名过滤与协议选路，停在序列化和 HTTP 发送之前。
     setup = route.body[names.index('payload'):names.index('metadata') + 1]
-    preprocessing = route.body[names.index('excluded_formats'):names.index('body')]
+    preprocessing = route.body[names.index('excluded_formats'):names.index('protocol')]
     return _compile(path, setup + preprocessing)
 
 

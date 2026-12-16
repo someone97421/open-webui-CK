@@ -248,11 +248,13 @@ class PromptCacheContextTests(unittest.IsolatedAsyncioTestCase):
         history = {'messages': {'a1': {'id': 'a1', 'role': 'assistant', 'meta': {'other': 1, 'task_id': 't'}}}}
         snapshot = {'user_message_id': 'u1', 'original_text': 'question', 'rag': 'context'}
         upsert(history, 'a1', {'meta': {'input_context': snapshot}})
+        upsert(history, 'a1', {'meta': {'media_fallbacks': [['digest']]}})
         upsert(history, 'a1', {'meta': {'run_id': 'r'}})
         self.assertEqual(history['messages']['a1']['meta']['other'], 1)
         upsert(history, 'a1', {'meta': {'response_ended_at': 1}})
         upsert(history, 'a1', {'meta': {'other_update': 2}})
         self.assertEqual(history['messages']['a1']['meta']['input_context'], snapshot)
+        self.assertEqual(history['messages']['a1']['meta']['media_fallbacks'], [['digest']])
         self.assertEqual(history['messages']['a1']['meta']['run_id'], 'r')
         self.assertEqual(history['messages']['a1']['meta']['task_id'], 't')
 
@@ -361,7 +363,9 @@ class PromptCacheContextTests(unittest.IsolatedAsyncioTestCase):
         method.decorator_list = []
         namespace = {}
         exec(_compile(path, [method]), namespace)
-        old = {'role': 'assistant', 'done': True, 'meta': {'input_context': {'rag': '已用材料'}}}
+        old = {'role': 'assistant', 'done': True, 'meta': {
+            'input_context': {'rag': '已用材料'}, 'media_fallbacks': [['digest']],
+        }}
         new = {'role': 'assistant', 'done': True, 'meta': {'voice': True}}
         merged = namespace['merge_history']({'messages': {'a': old}}, {'messages': {'a': new}})
         self.assertEqual(merged['messages']['a']['meta'], {**old['meta'], **new['meta']})

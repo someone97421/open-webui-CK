@@ -93,7 +93,9 @@ from open_webui.utils.code_interpreter import execute_code_jupyter, get_pyodide_
 from open_webui.utils.context_compaction import (
     apply_summary_checkpoint, compact_messages, estimate_context_breakdown, split_messages,
 )
+from open_webui.utils import media_recovery
 from open_webui.utils.files import (
+    _uploaded_file_id,
     convert_markdown_base64_images,
     get_file_url_from_base64,
     get_image_base64_from_url,
@@ -2174,7 +2176,7 @@ async def chat_completion_files_handler(
     return body, {'sources': sources}
 
 
-async def convert_url_images_to_base64(form_data, user=None, *, media_protocol=None):
+async def convert_url_images_to_base64(form_data, user=None, *, media_protocol=None, metadata=None):
     messages = form_data.get('messages', [])
 
     for message in messages:
@@ -2203,6 +2205,8 @@ async def convert_url_images_to_base64(form_data, user=None, *, media_protocol=N
                     continue
                 try:
                     base64_data = await get_media_base64_from_url(media_url, user=user)
+                    if metadata and base64_data:
+                        media_recovery.record_source(metadata, base64_data, file_id=_uploaded_file_id(media_url))
                     if base64_data and isinstance(raw_val, str):
                         new_content.append({**item, field: base64_data})
                     elif base64_data:
@@ -2234,6 +2238,8 @@ async def convert_url_images_to_base64(form_data, user=None, *, media_protocol=N
 
             try:
                 base64_data = await get_image_base64_from_url(image_url, user=user)
+                if metadata and base64_data:
+                    media_recovery.record_source(metadata, base64_data, file_id=_uploaded_file_id(image_url))
                 if base64_data and isinstance(image_url_data, str):
                     new_content.append({**item, 'image_url': base64_data})
                 elif base64_data:
@@ -2333,8 +2339,8 @@ def saved_replay_message(message: dict, viewer_id: str, owner_id: str | None = N
     if not result.get('user_id') and owner_id:
         result['user_id'] = owner_id
     meta = result.get('meta')
-    if result.get('user_id') != viewer_id and meta and 'input_context' in meta:
-        result['meta'] = {k: v for k, v in meta.items() if k != 'input_context'}
+    if result.get('user_id') != viewer_id and meta:
+        result['meta'] = {k: v for k, v in meta.items() if k not in ('input_context', 'media_fallbacks')}
     return result
 
 
@@ -2797,6 +2803,9 @@ async def process_chat_payload(request, form_data, user, metadata, model, *, bro
             await apply_message_user_access(db_messages, user)
             form_data['messages'] = [system_message, *db_messages] if system_message else db_messages
 
+    if not model.get('pipe') and metadata.get('message_id'):
+        metadata['_media_recovery'] = media_recovery.history(form_data.get('messages', []), metadata['message_id'])
+
     if media_protocol:
         merge_native_request_attachments(form_data.get('messages', []), form_data.get('files') or [], media_protocol)
     if media_protocol != 'gemini':
@@ -2924,7 +2933,7 @@ async def process_chat_payload(request, form_data, user, metadata, model, *, bro
         except Exception:
             pass
 
-    form_data = await convert_url_images_to_base64(form_data, user=user, media_protocol=media_protocol)
+    form_data = await convert_url_images_to_base64(form_data, user=user, media_protocol=media_protocol, metadata=metadata)
 
     event_caller = await get_event_call(metadata)
 
@@ -4193,7 +4202,7 @@ async def append_resumed_tool_messages(request, form_data, user, model, metadata
         [assistant], reasoning_format=get_reasoning_format(model), context_tools=metadata.setdefault('context_tools', {}),
     )
     form_data['messages'].extend(resumed)
-    await convert_url_images_to_base64({'messages': resumed}, user=user, media_protocol=protocol)
+    await convert_url_images_to_base64({'messages': resumed}, user=user, media_protocol=protocol, metadata=metadata)
     if protocol:
         # 历史已做过内联，只在计算 Gemini 整包大小时计入。
         await inline_native_attachments(
@@ -5012,6 +5021,19 @@ async def outlet_filter_handler(ctx):
         log.debug('Error running outlet filters: %s', e)
 
 
+async def confirm_media_recovery(metadata, event_emitter):
+    meta = media_recovery.confirm(metadata)
+    if not meta:
+        return
+    chat_id = metadata.get('chat_id')
+    if is_saved_chat_id(chat_id) and metadata.get('message_id'):
+        await Chats.upsert_message_to_chat_by_id_and_message_id(
+            chat_id, metadata['message_id'], {'meta': meta}, touch=False,
+        )
+    if event_emitter:
+        await event_emitter({'type': 'chat:completion', 'data': {'meta': meta}})
+
+
 async def non_streaming_chat_response_handler(response, ctx):
     request = ctx['request']
 
@@ -5082,6 +5104,10 @@ async def non_streaming_chat_response_handler(response, ctx):
             content = (choices[0].get('message', {}).get('content') or '') if choices else ''
             # Native tools only run on the streaming path; still finish the turn.
             tool_calls = choices[0].get('message', {}).get('tool_calls') if choices else None
+            if (content or tool_calls) and not response_data.get('error') and choices[0].get('finish_reason') not in (
+                'length', 'content_filter', 'failed', 'incomplete', 'interrupted',
+            ):
+                await confirm_media_recovery(metadata, event_emitter)
 
             if (continuing and 'error' not in response_data) or (
                 not continuing and choices and (content or response_output or tool_calls)
@@ -6897,6 +6923,8 @@ async def streaming_chat_response_handler(response, ctx):
                             tool_calls.append(split_tool_calls(responses_api_tool_calls))
 
                     await save_response_output(output_start - 1 if is_message_continuation() else output_start)
+                    if not incomplete and stream_error is None and (tool_calls or not is_empty_round()):
+                        await confirm_media_recovery(metadata, event_emitter)
                     if not current_usage:
                         usage = {**(usage or {}), 'incomplete': True}
                     return normalize_usage(current_usage)
@@ -7025,7 +7053,7 @@ async def streaming_chat_response_handler(response, ctx):
                 task_protocol = model_media_protocol(request, task_model)
 
                 async def prepare_task_request(payload, attachment_refs):
-                    await convert_url_images_to_base64(payload, user=user, media_protocol=task_protocol)
+                    await convert_url_images_to_base64(payload, user=user, media_protocol=task_protocol, metadata=metadata)
                     if attachment_refs is not None:
                         await inline_native_attachments(
                             payload['messages'],
@@ -7453,7 +7481,9 @@ async def streaming_chat_response_handler(response, ctx):
                                 summary_form_data = None
                                 if not filter_functions and not task_attachment_refs:
                                     summary_form_data = normalize_messages_for_model(
-                                        await convert_url_images_to_base64({**new_form_data}, user=user, media_protocol=task_protocol)
+                                        await convert_url_images_to_base64(
+                                            {**new_form_data}, user=user, media_protocol=task_protocol, metadata=metadata,
+                                        )
                                     )
                                 try:
                                     # Summarize the user's text, then restore source context for the model.
