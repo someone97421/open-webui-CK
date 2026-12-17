@@ -15,14 +15,14 @@ from test_native_media import media, middleware, model
 
 
 def load_audio():
-    path = SOURCE / 'utils/audio_enhancement.py'
+    path = SOURCE / 'utils/media_enhancement.py'
     namespace = {
         **vars(media), **vars(misc), 'hashlib': hashlib, 'asyncio': asyncio, 'json': json, 're': re,
         'Request': lambda scope: SimpleNamespace(scope=scope), 'HTTPException': ValueError, 'aclosing': aclosing,
         'is_saved_chat_id': lambda chat: chat == 'saved', 'Chats': SimpleNamespace(upsert_message_to_chat_by_id_and_message_id=AsyncMock()),
         '_inflight': {}, '_recent': {},
     }
-    names = {'resolve_audio_model', 'is_audio', '_hash', '_clip', '_plain_text', 'audio_history', '_infer', '_once', 'BranchAudio'}
+    names = {'resolve_media_model', 'media_kind', '_hash', '_clip', '_plain_text', 'media_history', '_infer', '_once', 'BranchMedia'}
     exec(_compile(path, [node for node in _parse(path).body if getattr(node, 'name', None) in names]), namespace)
     return SimpleNamespace(**namespace)
 
@@ -46,8 +46,8 @@ class AudioEnhancement(unittest.IsolatedAsyncioTestCase):
         network.start()
         self.addCleanup(network.stop)
 
-    def session(self, messages):
-        return self.audio.BranchAudio(self.request, self.user, self.meta, self.config, messages, self.emit)
+    def session(self, messages, configs=None):
+        return self.audio.BranchMedia(self.request, self.user, self.meta, configs or {'audio': self.config}, messages, self.emit)
 
     async def send(self, messages):
         session = self.session(messages)
@@ -77,7 +77,7 @@ class AudioEnhancement(unittest.IsolatedAsyncioTestCase):
         child, body, _ = self.post.await_args.args
         self.assertEqual(body['reasoning_effort'], 'omit')
         self.assertEqual([m['content'] for m in body['messages'][:-1]], ['听取原声', '术语', '答复', '曲子', '正文'])
-        self.assertTrue(child.scope['state']['audio_inference'])
+        self.assertTrue(child.scope['state']['media_inference'])
         self.assertEqual(self.request.scope['state'], {'model_id': 'main'})
         for protocol in ('chat', 'responses', 'gemini'):
             converted = route_payload(body, protocol)
@@ -92,7 +92,7 @@ class AudioEnhancement(unittest.IsolatedAsyncioTestCase):
                                           {'role': 'user', 'id': 'next', 'content': '再听'}])
         self.assertIn('吉他', clean[-3]['content'])
         self.post.assert_awaited_once()
-        tool = session.tool()['callable']
+        tool = session.tool('audio')['callable']
         self.assertIn('error', await tool('/other/clip', '回听'))
         self.assertIn('error', await self.session([]).understand_audio(audio_id, '回听'))
         self.assertEqual(await tool(audio_id, '分析调性'), '人声之后有吉他')
@@ -100,7 +100,7 @@ class AudioEnhancement(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(len(replay), 2)
         self.assertEqual(replay[0]['content'], '分析调性')
         self.assertIn('AQID', str(replay[1]))
-        self.assertFalse(session.current)
+        self.assertFalse(session.current['audio'])
 
     async def test_temp_retry_dedup_and_config_change(self):
         self.meta['chat_id'] = 'temporary'
@@ -108,7 +108,7 @@ class AudioEnhancement(unittest.IsolatedAsyncioTestCase):
         messages = [{'role': 'user', 'id': 'before', 'content': '不应带入'},
                     {'role': 'user', 'id': 'u', 'content': '', 'files': [clip(), clip('two')]}]
         first, _ = await self.send(messages)
-        self.assertEqual(len(first.current), 2)
+        self.assertEqual(len(first.current['audio']), 2)
         self.assertNotIn('不应带入', str(self.post.await_args.args[1]))
         self.audio.Chats.upsert_message_to_chat_by_id_and_message_id.assert_not_awaited()
         await self.send(messages)
@@ -141,7 +141,7 @@ class AudioEnhancement(unittest.IsolatedAsyncioTestCase):
         self.assertIn('吉他', label)
         _, clean = await self.send([{'role': 'assistant', 'output': [
             {'type': 'open_webui:user_input', 'id': 'extra', 'text': '请听', 'files': files},
-        ], 'meta': {'audio_understanding': session.current}}])
+        ], 'meta': {'audio_understanding': session.current['audio']}}])
         self.assertIn(label, clean[0]['content'])
         self.post.assert_awaited_once()
 
@@ -149,23 +149,23 @@ class AudioEnhancement(unittest.IsolatedAsyncioTestCase):
         original = {'role': 'user', 'id': 'u', 'files': [clip()], 'content': '请听'}
         session, _ = await self.send([original])
         self.audio._recent.clear()
-        previous = {'role': 'assistant', 'id': 'previous', 'content': '旧答复', 'meta': {'audio_understanding': session.current}}
+        previous = {'role': 'assistant', 'id': 'previous', 'content': '旧答复', 'meta': {'audio_understanding': session.current['audio']}}
         new, _ = await self.send([original, previous])
         self.assertEqual(new.current, session.current)
         self.assertEqual(self.audio.Chats.upsert_message_to_chat_by_id_and_message_id.await_count, 2)
         files = [clip('more', 'BAUG')]
         label = await new.prepare('extra', files, '', current=True)
-        pending = {'role': 'assistant', 'id': 'a', 'model': 'relay-alias', 'meta': {'audio_understanding': new.current},
+        pending = {'role': 'assistant', 'id': 'a', 'model': 'relay-alias', 'meta': {'audio_understanding': new.current['audio']},
                    'output': [{'type': 'open_webui:user_input', 'id': 'extra', 'text': '', 'files': files}]}
         self.audio._recent.clear()
         restored = self.session([original, pending])
-        self.request.scope['open_webui.audio'] = {'a': restored}
+        self.request.scope['open_webui.media'] = {'a': restored}
         payload = {'messages': []}
         await middleware.append_resumed_tool_messages(
             self.request, payload, self.user, model(), self.meta, json.loads(json.dumps(pending)), 'chat',
         )
         self.assertIn(label, str(payload['messages'][0]['content']))
-        self.assertIn(new.current[-1]['audio_id'], restored.clips)
+        self.assertIn(new.current['audio'][-1]['audio_id'], restored.clips)
         self.assertEqual(restored.current, new.current)
         self.assertEqual(self.post.await_count, 2)
 
@@ -178,3 +178,73 @@ class AudioEnhancement(unittest.IsolatedAsyncioTestCase):
             await self.send([{'role': 'user', 'id': 'u', 'files': [clip()]}])
         self.assertFalse(self.audio._recent)
         self.audio.Chats.upsert_message_to_chat_by_id_and_message_id.assert_not_awaited()
+
+    async def test_mixed_media_keep_order_separate_models_history_and_replay(self):
+        video = {'type': 'file', 'itemId': 'v', 'name': 'clip.mp4', 'url': 'data:video/mp4;base64,BAUG'}
+        self.state.MODELS['viewer'] = {'id': 'viewer', 'info': {'meta': {'capabilities': {'native_video': True}}}}
+        self.state.OPENAI_MODELS['viewer'] = {'api_type': 'responses'}
+        viewer = SimpleNamespace(model='viewer', prompt='看画面', contextTurns=0, effort='low', model_dump=lambda: ['viewer'])
+        configs = {'audio': self.config, 'video': viewer}
+        messages = [{'role': 'user', 'id': 'old', 'content': '之前'},
+                    {'role': 'user', 'id': 'u', 'files': [video, clip()], 'content': '比较'}]
+        session = self.session(messages, configs)
+        refs = {}
+        clean = process_messages_with_output(messages, attachment_refs=refs)
+        await session.apply(clean, refs)
+        self.assertFalse(any(refs.values()))
+        self.assertEqual(self.post.await_count, 2)
+        requests = {call.args[1]['model']: call.args[1] for call in self.post.await_args_list}
+        self.assertNotIn('之前', str(requests['viewer']))
+        self.assertIn('之前', str(requests['relay-alias']))
+        self.assertIn('input_video', str(route_payload(requests['viewer'], 'responses')))
+        self.assertNotIn('BAUG', str(requests['relay-alias']))
+        self.assertNotIn('AQID', str(requests['viewer']))
+        meta = self.audio.Chats.upsert_message_to_chat_by_id_and_message_id.await_args.args[2]['meta']
+        video_id = meta['video_understanding'][0]['video_id']
+        audio_id = meta['audio_understanding'][0]['audio_id']
+        self.assertEqual(audio_id, 'audio_' + self.audio._hash('u', 'one', clip()['url'], None)[:24])
+        self.assertLess(clean[-1]['content'].index(video_id), clean[-1]['content'].index(audio_id))
+        self.audio._recent.clear()
+        self.meta = {**self.meta, 'user_message_id': 'next', 'message_id': 'new'}
+        replay = self.session([*messages, {'role': 'assistant', 'meta': meta}], configs)
+        label = await replay.prepare('u', messages[-1]['files'], '', current=False)
+        self.assertIn(video_id, label)
+        self.assertEqual(self.post.await_count, 2)
+        view = replay.tool('video')['callable']
+        self.assertIn('error', await view(audio_id, '回看'))
+        self.assertIn('error', await view('/tmp/a.mp4', '回看'))
+        self.assertIn('error', await self.session([], configs).understand_video(video_id, '回看'))
+        await view(video_id, '只看字幕')
+        self.assertEqual(len(self.post.await_args.args[1]['messages']), 2)
+        self.assertIn('BAUG', str(self.post.await_args.args[1]))
+        self.assertFalse(replay.current['video'])
+
+    async def test_only_video_enhancement_leaves_native_audio_and_tool_replay(self):
+        video = {'type': 'file', 'name': 'clip.mp4', 'itemId': 'v', 'url': 'data:video/mp4;base64,BAUG'}
+        messages = [{'role': 'user', 'id': 'u', 'content': '', 'files': [clip(), video]}]
+        session = self.session(messages, {'video': self.config})
+        refs = {}
+        clean = process_messages_with_output(messages, attachment_refs=refs)
+        await session.apply(clean, refs)
+        self.assertEqual(refs[id(clean[0])], [clip()])
+        self.assertNotIn('audio_id', str(clean))
+        self.assertIn('video_id', str(clean))
+        parts = [
+            {'type': 'input_text', 'text': '已读取'},
+            {'type': 'input_video', 'video_url': video['url'], 'mime_type': 'application/octet-stream'},
+        ]
+        await session.prepare_tool('call', parts)
+        items = [{'type': 'function_call_output', 'call_id': 'call', 'output': parts}]
+        meta = self.audio.Chats.upsert_message_to_chat_by_id_and_message_id.await_args.args[2]['meta']
+        self.assertNotIn('BAUG', str(meta))
+        self.audio._recent.clear()
+        restored = self.session([{'role': 'assistant', 'meta': meta}], {'video': self.config})
+        result = middleware.strip_tool_images(items, {}, 'chat', restored)
+        self.assertNotIn('BAUG', str(result))
+        self.assertIn('吉他', str(result))
+        self.assertEqual(middleware.strip_tool_images(items, model(), 'responses'), items)
+        self.assertNotIn('video_id', str(middleware.strip_tool_images(items, {}, 'chat')))
+        self.post.assert_awaited_once()
+        self.assertIn(meta['video_understanding'][-1]['video_id'], str(result))
+        await restored.understand_video(meta['video_understanding'][-1]['video_id'], '再看')
+        self.assertEqual(self.post.await_count, 2)

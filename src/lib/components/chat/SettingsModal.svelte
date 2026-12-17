@@ -457,7 +457,7 @@
 			title: $i18n.t('Images & Videos'),
 			searchPrefixes: ['settings.admin.images.', 'settings.admin.videos.']
 		},
-		{ id: 'admin:audio', titleKey: '语音', title: $mobile ? '语音增强' : '语音', searchPrefixes: [] },
+		{ id: 'admin:audio', titleKey: '多模态', title: '多模态', searchPrefixes: [] },
 		{
 			id: 'admin:functions',
 			titleKey: 'Functions',

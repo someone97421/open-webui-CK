@@ -373,7 +373,7 @@ def model_native_media_capabilities(model: dict | None, protocol: str | None) ->
     return {
         'image': caps.get('vision', True) is not False,
         'audio': native and caps.get('native_audio') is True,
-        'video': native and protocol != 'responses' and caps.get('native_video') is True,
+        'video': native and caps.get('native_video') is True,
     }
 
 
@@ -507,8 +507,6 @@ async def inline_native_attachments(
         return {'type': 'text', 'text': f'[{notice}]' + (f'\n已有文本（可能截断）：\n{text}' if text else '')}
 
     def unavailable(name, mime, size=None, text='', *, charge=True):
-        if protocol == 'responses' and mime.startswith('video/'):
-            return omitted(name, 'Responses 未启用视频整文件内联', text)
         if not is_media_allowed_for_model(mime, model, protocol):
             return skipped_disabled(name, mime, text)
         if isinstance(size, int) and size > file_limit(mime):
@@ -653,6 +651,8 @@ async def inline_native_attachments(
                 continue
             file_id = _uploaded_file_id(url)
             if not gemini and not file_id and url.startswith(('http://', 'https://')):
+                if protocol == 'responses' and kind in ('input_video', 'video_url'):
+                    parts[index] = unavailable('媒体', 'video/url') or part
                 continue
             name = ref_names.get(file_id) or ref_names.get(url) or '媒体'
             seen.add(file_id or url)

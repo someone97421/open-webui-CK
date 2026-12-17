@@ -21,7 +21,9 @@ from open_webui.events import EVENTS, publish_event
 from open_webui.models.config import Config
 from open_webui.models.models import Models
 from open_webui.models.oauth_sessions import OAuthSessions
-from open_webui.utils.audio_enhancement import AudioEnhancementConfig, get_audio_config, resolve_audio_model
+from open_webui.utils.media_enhancement import (
+    AudioEnhancementConfig, VideoEnhancementConfig, get_media_config, resolve_media_model,
+)
 from open_webui.utils.auth import get_admin_user, get_verified_user
 from open_webui.utils.headers import bearer_auth_header, get_custom_headers
 from open_webui.utils.terminal_client import (
@@ -163,23 +165,39 @@ async def get_config_namespace(namespace: str, user=Depends(get_admin_user)):
     return _active_config_values(await Config.get_namespace(namespace))
 
 
+async def _save_media_enhancement(request, user, kind, form_data):
+    if form_data.enabled:
+        if not request.app.state.MODELS:
+            from open_webui.utils.models import get_all_models
+
+            await get_all_models(request, user=user)
+        resolve_media_model(request, form_data.model, kind)
+    await Config.upsert({f'chat.{kind}_enhancement': form_data.model_dump()})
+    return form_data
+
+
 @router.get('/audio/enhancement')
 async def get_audio_enhancement(user=Depends(get_admin_user)) -> AudioEnhancementConfig:
-    return await get_audio_config()
+    return await get_media_config('audio')
 
 
 @router.post('/audio/enhancement')
 async def set_audio_enhancement(
     request: Request, form_data: AudioEnhancementConfig, user=Depends(get_admin_user)
 ) -> AudioEnhancementConfig:
-    if form_data.enabled:
-        if not request.app.state.MODELS:
-            from open_webui.utils.models import get_all_models
+    return await _save_media_enhancement(request, user, 'audio', form_data)
 
-            await get_all_models(request, user=user)
-        resolve_audio_model(request, form_data.model)
-    await Config.upsert({'chat.audio_enhancement': form_data.model_dump()})
-    return form_data
+
+@router.get('/video/enhancement')
+async def get_video_enhancement(user=Depends(get_admin_user)) -> VideoEnhancementConfig:
+    return await get_media_config('video')
+
+
+@router.post('/video/enhancement')
+async def set_video_enhancement(
+    request: Request, form_data: VideoEnhancementConfig, user=Depends(get_admin_user)
+) -> VideoEnhancementConfig:
+    return await _save_media_enhancement(request, user, 'video', form_data)
 
 
 class InterfaceVisibilityForm(BaseModel):

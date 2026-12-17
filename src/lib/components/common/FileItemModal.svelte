@@ -1,5 +1,6 @@
 <script lang="ts">
 	import type { WorkBook } from 'xlsx';
+	import { isInlineMedia, mediaContentType } from '$lib/utils/mediaAttachments';
 	import ExcelPreview from './ExcelPreview.svelte';
 
 	import { getContext, tick } from 'svelte';
@@ -38,7 +39,6 @@
 	let externalKnowledge = false;
 
 	let isPDF = false;
-	let isAudio = false;
 	let isImage = false;
 	let isExcel = false;
 	let isDocx = false;
@@ -95,14 +95,12 @@
 			item.name.toLowerCase().endsWith('.php') ||
 			item.name.toLowerCase().endsWith('.rb'));
 
-	$: localAudio = !item?.id && item?.url?.startsWith('data:audio/') ? item.url : null;
-	$: isAudio =
-		(item?.content_type ?? item?.meta?.content_type ?? '').startsWith('audio/') ||
-		(item?.name && item?.name.toLowerCase().endsWith('.mp3')) ||
-		(item?.name && item?.name.toLowerCase().endsWith('.wav')) ||
-		(item?.name && item?.name.toLowerCase().endsWith('.ogg')) ||
-		(item?.name && item?.name.toLowerCase().endsWith('.m4a')) ||
-		(item?.name && item?.name.toLowerCase().endsWith('.webm'));
+	$: mediaType = mediaContentType({
+		type: item?.content_type ?? item?.meta?.content_type ?? '', name: item?.name ?? ''
+	});
+	$: directMedia = !item?.id && mediaType && (isInlineMedia(item?.url) || /^(https?:\/\/|blob:|\/)/i.test(item?.url ?? ''))
+		? item.url : null;
+	$: mediaSrc = directMedia ?? `${WEBUI_API_BASE_URL}/files/${item?.id ?? item?.tempId}/content`;
 
 	$: isImage =
 		(item?.meta?.content_type ?? '').startsWith('image/') ||
@@ -180,7 +178,7 @@
 	};
 
 	const loadContent = async () => {
-		selectedTab = isAudio ? 'preview' : '';
+		selectedTab = mediaType ? 'preview' : '';
 		expandedContent = false;
 		docxData = null;
 		externalKnowledge = false;
@@ -197,7 +195,7 @@
 				externalKnowledge = knowledge.meta?.source === 'external';
 			}
 			loading = false;
-		} else if (item?.type === 'file' && !localAudio) {
+		} else if (item?.type === 'file' && item.id) {
 			loading = true;
 
 			const file = await getFileById(localStorage.token, item.id).catch((e) => {
@@ -239,13 +237,13 @@
 					<div class="text-sm font-medium dark:text-base-100">
 						<a
 							href={item?.type === 'file'
-								? localAudio || item?.url?.startsWith('http')
+								? directMedia || item?.url?.startsWith('http')
 									? item.url
 									: `${WEBUI_API_BASE_URL}/files/${item?.id ?? item?.tempId}/content`
 								: item?.type === 'collection' && item?.id
 									? `/workspace/knowledge/${item.id}`
 									: safeLinkUrl(item?.url)}
-							download={localAudio ? item.name : undefined}
+							download={mediaType ? item.name : undefined}
 							target="_blank"
 							rel="noreferrer"
 							class="hover:underline line-clamp-1"
@@ -343,7 +341,7 @@
 					</div>
 				{/if}
 
-				{#if isAudio || isPDF || isExcel || isCode || isMarkdown || isDocx || isPptx}
+				{#if mediaType || isPDF || isExcel || isCode || isMarkdown || isDocx || isPptx}
 					<div
 						class="flex mb-2.5 scrollbar-none overflow-x-auto w-full border-b border-base-50 dark:border-base-850/30 text-center text-sm font-normal bg-transparent dark:text-base-200"
 					>
@@ -455,9 +453,12 @@
 						{/if}
 					{/if}
 				{:else if selectedTab === 'preview'}
-					{#if isAudio}
+					{#if mediaType.startsWith('video/')}
+						<!-- svelte-ignore a11y_media_has_caption -->
+						<video src={mediaSrc} class="w-full max-h-[60dvh] rounded-lg mb-2" controls playsinline></video>
+					{:else if mediaType}
 						<audio
-							src={localAudio ?? `${WEBUI_API_BASE_URL}/files/${item.id}/content`}
+							src={mediaSrc}
 							class="w-full border-0 rounded-lg mb-2"
 							controls
 							playsinline

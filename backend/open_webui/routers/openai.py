@@ -1189,9 +1189,12 @@ def _normalize_stored_item(item: dict) -> dict:
 def openai_media_part(part: dict, *, responses: bool = False) -> dict:
     kind = part.get('type')
     if kind in ('video_url', 'input_video'):
-        if responses:
-            return {'type': 'input_text', 'text': '[Responses 未发送视频原件：当前连接不支持内联视频。]'}
         video = part.get('video_url')
+        if responses:
+            url = video.get('url') if isinstance(video, dict) else video
+            if isinstance(url, str) and url:
+                return {'type': 'input_video', 'video_url': url}
+            return {'type': 'input_text', 'text': '[视频地址无效，未发送原件。]'}
         if isinstance(video, str):
             video = {'url': video}
         return {**part, 'type': 'video_url', 'video_url': video} if video else part
@@ -1696,8 +1699,8 @@ async def generate_chat_completion_with_lookup(request, form_data, user, get_mod
     elif tether_model is None:
         await check_model_access(user, None, bypass_filter)
 
-    audio_inference = getattr(request.state, 'audio_inference', False)
-    if audio_inference:
+    media_inference = getattr(request.state, 'media_inference', False)
+    if media_inference:
         payload['stream'] = False
         if 'reasoning_effort' in form_data:
             omit_reasoning_params(payload, force=True)
@@ -1899,7 +1902,8 @@ async def generate_chat_completion_with_lookup(request, form_data, user, get_mod
 
     protocol = 'gemini' if is_gemini else 'messages' if is_messages else 'responses' if is_responses else 'chat'
     scope = (user.id, idx, url.rstrip('/'), prefix_id, protocol, form_data['model'], requested_model)
-    payload, _ = media_recovery.prepare(payload, protocol, scope, metadata or {})
+    if not media_inference:
+        payload, _ = media_recovery.prepare(payload, protocol, scope, metadata or {})
 
     def encode(data):
         return gemini_transport.encode_request(data, gemini_limit) if is_gemini else JSONCodec.dumps(data)
@@ -1920,8 +1924,8 @@ async def generate_chat_completion_with_lookup(request, form_data, user, get_mod
             )
 
         r = await post(body)
-        # 代听必须拿到原声，不能把拒收后仅凭文件名生成的文字当成理解结果。
-        if not audio_inference:
+        # 增强请求必须收到原件，不能把拒收后仅凭文件名生成的文字当成理解结果。
+        if not media_inference:
             r = await _retry_rejected_media(r, payload, protocol, scope, metadata or {}, post, encode)
 
         # Check if response is SSE
@@ -1972,7 +1976,7 @@ async def generate_chat_completion_with_lookup(request, form_data, user, get_mod
             elif is_messages:
                 iterator = _native_stream_wrapper(r, convert_anthropic_stream_to_chat_completions)
             elif (
-                relay is None and metadata and not metadata.get('task')
+                not media_inference and relay is None and metadata and not metadata.get('task')
                 and (state := metadata.get('_media_recovery')) and not state.get('pending')
                 and media_recovery.has_media(payload, protocol)
             ):
@@ -2011,6 +2015,8 @@ async def generate_chat_completion_with_lookup(request, form_data, user, get_mod
 
             # Convert Responses API result to simple format
             if is_responses and isinstance(response, dict):
+                if media_inference and (response.get('error') or response.get('status') in ('failed', 'cancelled', 'incomplete')):
+                    raise HTTPException(status_code=502, detail='音视频增强模型未完成理解。')
                 response = convert_responses_result(response)
             elif is_messages and isinstance(response, dict):
                 response = convert_anthropic_to_chat_completion(response)

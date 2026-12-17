@@ -4,6 +4,7 @@
 	import { WEBUI_API_BASE_URL } from '$lib/constants';
 	import { getFileById, getFileContentResultById } from '$lib/apis/files';
 	import { safeLinkUrl } from '$lib/utils';
+	import { mediaContentType } from '$lib/utils/mediaAttachments';
 	import {
 		QUOTE_CONTEXT_LENGTH,
 		quoteLines,
@@ -42,8 +43,6 @@
 	$: fileExt = fileName.split('.').pop()?.toLowerCase() ?? '';
 
 	const IMAGE_EXTS = new Set(['jpg', 'jpeg', 'png', 'gif', 'webp', 'bmp', 'ico', 'avif']);
-	const VIDEO_EXTS = new Set(['mp4', 'webm', 'mov', 'ogv', 'avi', 'mkv']);
-	const AUDIO_EXTS = new Set(['mp3', 'wav', 'ogg', 'oga', 'flac', 'm4a', 'aac', 'wma', 'opus']);
 	const SQLITE_EXTS = new Set(['db', 'sqlite', 'sqlite3', 'db3']);
 	const MODEL_EXTS = new Set(['glb', 'gltf', 'stl', 'obj', 'ply']);
 	const EXCEL_EXTS = new Set(['xlsx', 'xls']);
@@ -66,9 +65,12 @@
 		if (!id) return;
 		try {
 			const url = `${WEBUI_API_BASE_URL}/files/${id}/content`;
+			const mediaType = mediaContentType({
+				name: fileName, type: embed?.file?.attachment?.content_type ?? ''
+			});
 			if (IMAGE_EXTS.has(ext)) fileImageUrl = url;
-			else if (VIDEO_EXTS.has(ext)) fileVideoUrl = url;
-			else if (AUDIO_EXTS.has(ext)) fileAudioUrl = url;
+			else if (mediaType.startsWith('video/')) fileVideoUrl = url;
+			else if (mediaType) fileAudioUrl = url;
 			if (fileVideoUrl || fileAudioUrl) {
 				const file = await getFileById(localStorage.token, id).catch(() => null);
 				if (fileId === id) fileText = file?.data?.content ?? '';

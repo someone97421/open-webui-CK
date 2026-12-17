@@ -66,7 +66,8 @@ class NativeMedia(unittest.IsolatedAsyncioTestCase):
         for protocol in ('chat', 'responses', 'gemini'):
             base['api_type'] = protocol
             self.assertEqual(media.model_media_protocol(request, alias), protocol)
-            self.assertEqual(media.is_native_attachment(video, protocol, alias), protocol != 'responses')
+            self.assertTrue(media.is_native_attachment(video, protocol, alias))
+        self.assertFalse(media.is_native_attachment(video, 'responses', {}))
         alias['info']['meta']['capabilities']['native_video'] = False
         self.assertFalse(media.is_native_attachment(video, 'chat', alias))
         base['api_type'] = 'messages'
@@ -75,7 +76,7 @@ class NativeMedia(unittest.IsolatedAsyncioTestCase):
     def test_protocol_caps_apply_to_terminal_and_tool_history(self):
         output = [{'type': 'function_call_output', 'output': [{'type': 'input_audio'}, {'type': 'input_video'}]}]
         for protocol, pipe, audio, video in (
-            ('chat', False, True, True), ('gemini', False, True, True), ('responses', False, True, False),
+            ('chat', False, True, True), ('gemini', False, True, True), ('responses', False, True, True),
             (None, False, False, False), (None, True, True, True),
         ):
             with self.subTest(protocol=protocol, pipe=pipe):
@@ -170,7 +171,7 @@ class NativeMedia(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(chat, [{'type': 'input_audio', 'input_audio': {'format': 'mp3', 'data': 'AQID'}}, video])
         parts = route_payload(payload, 'responses')['input'][0]['content']
         self.assertEqual(parts[0], {'type': 'input_audio', 'audio_url': url})
-        self.assertEqual(parts[1]['type'], 'input_text')
+        self.assertEqual(parts[1], {'type': 'input_video', 'video_url': video['video_url']['url']})
         self.assertEqual(source['type'], 'audio_url')
         payload['messages'][0]['content'] = chat
         self.assertEqual(route_payload(payload, 'chat')['messages'][0]['content'], chat)
@@ -214,14 +215,33 @@ class NativeMedia(unittest.IsolatedAsyncioTestCase):
                     fetch.assert_awaited_once_with(None, None, metadata, '/clip.mp4', max_bytes=20_000_000, search_by_name=False)
                     self.assertEqual(message['content'][-1]['type'], 'video_url')
 
-    def test_stateful_tool_audio(self):
+    async def test_responses_video_attachment_limits_and_switch(self):
+        url = 'data:video/mp4;base64,AQID'
+        remote = 'https://example.invalid/clip.mp4'
+        for enabled, limit, expected in ((True, 3, [remote, url]), (True, 2, [remote]), (False, 3, [])):
+            current = model(video_mb=limit / 1_000_000)
+            current['info']['meta']['capabilities']['native_video'] = enabled
+            message = {'role': 'user', 'content': [{'type': 'input_video', 'video_url': remote}]}
+            refs = {id(message): [{'name': 'clip.mp4', 'url': url}]}
+            await media.inline_native_attachments(
+                [message], None, refs, model=current, protocol='responses', request=None, metadata={},
+            )
+            sent = route_payload({'model': 'alias', 'messages': [message]}, 'responses')['input'][0]['content']
+            self.assertEqual([p['video_url'] for p in sent if p['type'] == 'input_video'], expected)
+            if not enabled or limit < 3:
+                self.assertIn('单文件上限' if enabled else '原生视频', sent[-1]['text'])
+            else:
+                self.assertTrue(sent[-2]['text'].endswith(media_recovery.NATIVE_SUFFIX))
+
+    def test_stateful_tool_media(self):
         audio = {'type': 'input_audio', 'audio_url': 'data:audio/wav;base64,AQID'}
-        result = {'type': 'function_call_output', 'call_id': 'one', 'output': [audio]}
+        video = {'type': 'input_video', 'video_url': 'data:video/mp4;base64,BAUG'}
+        result = {'type': 'function_call_output', 'call_id': 'one', 'output': [audio, video]}
         payload = route_payload({
             'model': 'alias', 'messages': middleware.responses_tool_media([result]), 'previous_response_id': 'prev',
         }, 'responses')
         self.assertEqual(payload['input'][0]['call_id'], 'one')
         self.assertEqual(payload['input'][0]['output'], '')
         self.assertEqual(payload['input'][1]['role'], 'user')
-        self.assertEqual(payload['input'][1]['content'][-1], audio)
-        self.assertEqual(result['output'], [audio])
+        self.assertEqual(payload['input'][1]['content'][1::2], [audio, video])
+        self.assertEqual(result['output'], [audio, video])

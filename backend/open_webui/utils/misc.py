@@ -608,7 +608,9 @@ def convert_output_to_messages(
                     if url:
                         media_parts.append(('audio', url, part.get('name') or '', part.get('mime_type') or ''))
                 elif part_type == 'input_video':
-                    url = part.get('video_url', '')
+                    url = part.get('video_url')
+                    if isinstance(url, dict):
+                        url = url.get('url')
                     if url:
                         media_parts.append(('video', url, part.get('name') or '', part.get('mime_type') or ''))
 

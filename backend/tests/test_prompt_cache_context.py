@@ -93,7 +93,7 @@ class PromptCacheContextTests(unittest.IsolatedAsyncioTestCase):
             'get_last_user_message_item': message_utils.get_last_user_message_item,
             'user_message_id': user_id, 'pending_assistant_message': None,
             'media_protocol': None, 'model': {'id': 'model'},
-            'strip_reasoning_details': lambda output: output, 'strip_tool_images': lambda output, model, protocol: output,
+            'strip_reasoning_details': lambda output: output, 'strip_tool_images': lambda output, model, protocol, enhancement: output,
             'process_messages_with_output': process_messages_with_output,
             'get_reasoning_format': lambda model: None, 'sanitize_tool_pairs': lambda messages: messages,
             'request': None, 'user': None, 'features': {'memory': True}, 'use_builtin_tools': builtin,

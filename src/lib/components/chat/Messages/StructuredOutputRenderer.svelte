@@ -183,7 +183,7 @@
 				{:else}
 					<FileItem
 						item={file}
-						audioMessageId={displayItem.id}
+						mediaMessageId={displayItem.id}
 						chatId={compactPreview ? null : chatId}
 						url={file.url}
 						name={file.name}

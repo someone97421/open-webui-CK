@@ -1,3 +1,5 @@
+export type MediaKind = 'audio' | 'video';
+
 export type AudioEnhancement = {
 	enabled: boolean;
 	model: string;
@@ -12,3 +14,5 @@ export const DEFAULT_AUDIO_ENHANCEMENT_PROMPT = `你是音频理解助手。将�
 按实际内容决定详略，必要时使用时间标记，保留声音的先后、重叠和关联。信息完整优先，不套用固定模板。
 近期对话及当前文字仅供理解指代、术语和语境。以实际音频为准，区分直接听到的内容和推测，标明听不清或无法确定之处，不根据上下文补造信息。
 只传递音频信息，不代替主智能体回答问题或执行任务。`;
+
+export const DEFAULT_VIDEO_ENHANCEMENT_PROMPT = '你是视频理解助手。按时间顺序描述实际可见的场景、人物、动作、屏幕文字和关键变化，必要时标注时间。若有音轨，保留可辨识的讲话原文、语气、音乐和环境声，说明它们与画面的关系。区分观察与推测，标明看不清或听不清的部分，不用上下文补造。近期对话和当前文字只供理解指代，不代替主智能体回答或执行任务。';

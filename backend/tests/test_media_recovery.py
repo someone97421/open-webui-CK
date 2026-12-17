@@ -73,6 +73,32 @@ def response(status, error=GENERIC):
 
 
 class MediaRecovery(unittest.IsolatedAsyncioTestCase):
+    async def test_responses_video_rejection_keeps_audio_and_removes_marker(self):
+        video = 'data:video/mp4;base64,BwgJ'
+        original = payload('responses')
+        original['input'][0]['content'].extend([
+            {'type': 'input_text', 'text': '[以下为附件 clip.mp4' + recovery.NATIVE_SUFFIX},
+            {'type': 'input_video', 'video_url': video},
+        ])
+        error = {'type': 'error', 'code': 'invalid_video_data', 'message': 'Unsupported input_video'}
+        for status in (400, 'stream'):
+            meta = {'_media_recovery': recovery.history([])}
+            recovery.record_source(meta, video, path='/work/clip.mp4')
+            if status == 'stream':
+                post = AsyncMock(return_value=stream_response(b'data: [DONE]\n\n'))
+                await collect(stream_response(sse(error)), original, 'responses', meta, post)
+            else:
+                post = AsyncMock(return_value=response(200))
+                await retry(response(status, json.dumps(error)), original, 'responses', SCOPE, meta, post, json.dumps)
+            post.assert_awaited_once()
+            sent = json.loads(post.await_args.args[0])
+            self.assertIn(AUDIO, str(sent))
+            self.assertIn('/work/clip.mp4', str(sent))
+            self.assertNotIn(video, str(sent))
+            self.assertNotIn(recovery.NATIVE_SUFFIX, str(sent))
+            self.assertIn(video, str(original))
+            self.assertTrue(recovery.confirm(meta)['media_fallbacks'])
+
     async def test_stream_audio_rejection_retries_final_request_once(self):
         for protocol, preamble, failure in (
             ('responses', sse({'type': 'response.created', 'response': {'id': 'old', 'output': []}}),

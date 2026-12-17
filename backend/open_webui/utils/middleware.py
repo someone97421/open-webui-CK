@@ -94,7 +94,7 @@ from open_webui.utils.context_compaction import (
     apply_summary_checkpoint, compact_messages, estimate_context_breakdown, split_messages,
 )
 from open_webui.utils import media_recovery
-from open_webui.utils.audio_enhancement import BranchAudio, get_audio_config, is_audio
+from open_webui.utils.media_enhancement import BranchMedia, get_media_config
 from open_webui.utils.files import (
     _uploaded_file_id,
     convert_markdown_base64_images,
@@ -1142,7 +1142,7 @@ async def process_tool_result(
                             except JSONCodec.JSONDecodeError:
                                 pass
                         tool_response.append(text)
-                    elif item.get('type') in ['image', 'audio']:
+                    elif item.get('type') in ('image', 'audio', 'video'):
                         if tool_type == 'browse':
                             mime_type = item.get('mimeType')
                             if item['type'] == 'image' and mime_type in ('image/png', 'image/jpeg', 'image/webp'):
@@ -1150,23 +1150,20 @@ async def process_tool_result(
                                     {'type': 'image', 'url': f'data:{mime_type};base64,{item["data"]}'}
                                 )
                             continue
-                        file_url = await get_file_url_from_base64(
-                            request,
-                            f'data:{item.get("mimeType")};base64,{item.get("data", item.get("blob", ""))}',
-                            {
-                                'chat_id': metadata.get('chat_id', None),
-                                'message_id': metadata.get('message_id', None),
-                                'session_id': metadata.get('session_id', None),
-                            },
-                            user,
-                        )
-
-                        tool_result_files.append(
-                            {
-                                'type': item.get('type', 'data'),
-                                'url': file_url,
-                            }
-                        )
+                        mime = (item.get('mimeType') or '').partition(';')[0].strip().lower()
+                        data = item.get('data') or item.get('blob')
+                        if not isinstance(data, str) or not data.strip() or not mime.startswith(item['type'] + '/'):
+                            tool_response.append(f'[{item["type"]} 媒体内容为空或类型不匹配]')
+                            continue
+                        url = f'data:{mime};base64,{data}'
+                        if item['type'] == 'image' or is_saved_chat_id((metadata or {}).get('chat_id')):
+                            url = await get_file_url_from_base64(
+                                request, url, {key: (metadata or {}).get(key) for key in ('chat_id', 'message_id', 'session_id')}, user,
+                            )
+                        if url:
+                            tool_result_files.append({'type': item['type'], 'mime_type': mime, 'url': url})
+                        else:
+                            tool_response.append(f'[{item["type"]} 媒体内容无法读取]')
                     elif item.get('type') == 'resource':
                         resource = item.get('resource', {})
                         text = resource.get('text', '')
@@ -1177,7 +1174,7 @@ async def process_tool_result(
                                 pass
                             tool_response.append(text)
                         elif resource.get('blob'):
-                            resource_mime_type = resource.get('mimeType') or 'application/octet-stream'
+                            resource_mime_type = (resource.get('mimeType') or 'application/octet-stream').partition(';')[0].strip().lower()
                             resource_blob = resource.get('blob', '')
                             if resource_mime_type.startswith('image/'):
                                 tool_result_files.append(
@@ -1186,6 +1183,11 @@ async def process_tool_result(
                                         'url': f'data:{resource_mime_type};base64,{resource_blob}',
                                     }
                                 )
+                            elif tool_type == 'mcp' and resource_mime_type.startswith(('audio/', 'video/')):
+                                tool_result_files.append({
+                                    'type': resource_mime_type.partition('/')[0], 'mime_type': resource_mime_type,
+                                    'url': f'data:{resource_mime_type};base64,{resource_blob}',
+                                })
                             else:
                                 resource_uri = resource.get('uri', 'resource')
                                 tool_response.append(
@@ -2343,7 +2345,9 @@ def saved_replay_message(message: dict, viewer_id: str, owner_id: str | None = N
         result['user_id'] = owner_id
     meta = result.get('meta')
     if result.get('user_id') != viewer_id and meta:
-        result['meta'] = {k: v for k, v in meta.items() if k not in ('input_context', 'media_fallbacks', 'audio_understanding')}
+        result['meta'] = {k: v for k, v in meta.items() if k not in (
+            'input_context', 'media_fallbacks', 'audio_understanding', 'video_understanding'
+        )}
     return result
 
 
@@ -2473,7 +2477,7 @@ def strip_reasoning_details(output: list) -> list:
     ]
 
 
-def strip_tool_images(output: list, model: dict, protocol: str | None) -> list:
+def strip_tool_images(output: list, model: dict, protocol: str | None, enhancement=None) -> list:
     """只回放当前连接和模型都支持的工具媒体。"""
     caps = model_native_media_capabilities(model, protocol)
     if caps['image'] and caps['audio'] and caps['video']:
@@ -2482,14 +2486,13 @@ def strip_tool_images(output: list, model: dict, protocol: str | None) -> list:
     for item in output:
         if isinstance(item, dict) and item.get('type') == 'function_call_output':
             parts = []
-            for part in item.get('output', []):
+            for index, part in enumerate(item.get('output', [])):
                 part_type = part.get('type') if isinstance(part, dict) else None
                 if part_type == 'input_image' and not caps['image']:
                     parts.append({'type': 'input_text', 'text': '\n[image]'})
-                elif part_type == 'input_audio' and not caps['audio']:
-                    parts.append({'type': 'input_text', 'text': '\n[audio]'})
-                elif part_type == 'input_video' and not caps['video']:
-                    parts.append({'type': 'input_text', 'text': '\n[video]'})
+                elif part_type in ('input_audio', 'input_video') and not caps[part_type[6:]]:
+                    label = enhancement.tool_label(item.get('call_id'), part, index) if enhancement else None
+                    parts.append({'type': 'input_text', 'text': '\n' + (label or f'[{part_type[6:]}]')})
                 else:
                     parts.append(part)
             item = {**item, 'output': parts}
@@ -2920,22 +2923,25 @@ async def process_chat_payload(request, form_data, user, metadata, model, *, bro
             message for message in form_data['messages'] if message.get('id') != pending_assistant_message.get('id')
         ]
 
-    audio = None
+    enhancement = None
     if (
         user_message_id and metadata.get('message_id') and metadata.get('session_id')
         and (is_saved_chat_id(chat_id) or is_temporary_chat_id(chat_id))
         and not metadata.get('task') and not model.get('pipe')
-        and not model_native_media_capabilities(model, media_protocol)['audio']
     ):
-        audio_config = await get_audio_config()
-        if audio_config.enabled:
+        caps = model_native_media_capabilities(model, media_protocol)
+        configs = {}
+        for kind in ('audio', 'video'):
+            if not caps[kind] and (config := await get_media_config(kind)).enabled:
+                configs[kind] = config
+        if configs:
             branch = form_data['messages']
             if pending_assistant_message is not None:
                 branch = [*branch, pending_assistant_message]
-            audio = BranchAudio(request, user, metadata, audio_config, branch, event_emitter)
+            enhancement = BranchMedia(request, user, metadata, configs, branch, event_emitter)
             # 并行回答共享 HTTP 请求，但不能共享分支附件；也不把配置或对象放进模型 metadata。
-            request.scope.setdefault('open_webui.audio', {})[metadata['message_id']] = audio
-    media_refs = {} if media_protocol or audio else None
+            request.scope.setdefault('open_webui.media', {})[metadata['message_id']] = enhancement
+    media_refs = {} if media_protocol or enhancement else None
 
     # Process messages with OR-aligned output items for clean LLM messages
     for message in form_data.get('messages', []):
@@ -2945,7 +2951,7 @@ async def process_chat_payload(request, form_data, user, metadata, model, *, bro
         if message.get('role') == 'assistant' and message.get('model') != model['id'] and isinstance(output, list):
             message['output'] = strip_reasoning_details(output)
         if message.get('role') == 'assistant' and isinstance(output, list):
-            message['output'] = strip_tool_images(message['output'], model, media_protocol)
+            message['output'] = strip_tool_images(message['output'], model, media_protocol, enhancement)
 
     form_data['messages'] = process_messages_with_output(
         form_data.get('messages', []),
@@ -3148,8 +3154,8 @@ async def process_chat_payload(request, form_data, user, metadata, model, *, bro
         selected_machine_id = None
     form_data['machine_id'] = form_data['terminal_id'] = selected_machine_id
     metadata['machine_id'] = metadata['terminal_id'] = selected_machine_id
-    if audio:
-        await audio.apply(form_data['messages'], media_refs)
+    if enhancement:
+        await enhancement.apply(form_data['messages'], media_refs)
         if not media_protocol:
             media_refs = None
     if media_refs is not None and compaction_messages is None:
@@ -3727,8 +3733,9 @@ async def process_chat_payload(request, form_data, user, metadata, model, *, bro
                 model,
                 is_note_chat=is_note_chat,
             )
-            if audio:
-                builtin_tools['understand_audio'] = audio.tool()
+            if enhancement:
+                for kind in enhancement.configs:
+                    builtin_tools[f'understand_{kind}'] = enhancement.tool(kind)
             if (
                 not terminal_chat and saved_chat and saved_chat.user_id == user.id and not saved_chat.folder_id
                 and not (saved_chat.meta or {}).get('internal')
@@ -3844,11 +3851,11 @@ async def process_chat_payload(request, form_data, user, metadata, model, *, bro
 
     if file_context_enabled and not replay_retrieval:
         try:
-            if media_protocol or audio:
+            if media_protocol or enhancement:
                 rag_files = [
                     item
                     for item in (metadata.get('files') or [])
-                    if not (audio and is_audio(item))
+                    if not (enhancement and enhancement.handles(item))
                     and not (media_protocol and isinstance(item, dict) and is_native_attachment(item, media_protocol, model=model))
                 ]
                 _, flags = await chat_completion_files_handler(
@@ -4229,18 +4236,18 @@ async def execute_tool_call(form_data, metadata, event_caller, tool_call, histor
 async def append_resumed_tool_messages(request, form_data, user, model, metadata, message, protocol, event_emitter=None):
     assistant = dict(message)
     output = assistant.get('output')
+    enhancement = getattr(request, 'scope', {}).get('open_webui.media', {}).get(metadata.get('message_id'))
     if isinstance(output, list):
         if assistant.get('model') != model['id']:
             output = strip_reasoning_details(output)
-        assistant['output'] = strip_tool_images(output, model, protocol)
-    audio = getattr(request, 'scope', {}).get('open_webui.audio', {}).get(metadata.get('message_id'))
-    refs = {} if audio or protocol else None
+        assistant['output'] = strip_tool_images(output, model, protocol, enhancement)
+    refs = {} if enhancement or protocol else None
     resumed = process_messages_with_output(
         [assistant], reasoning_format=get_reasoning_format(model), context_tools=metadata.setdefault('context_tools', {}),
         attachment_refs=refs,
     )
-    if audio:
-        await audio.apply(resumed, refs, resumed=assistant)
+    if enhancement:
+        await enhancement.apply(resumed, refs, resumed=assistant)
     form_data['messages'].extend(resumed)
     await convert_url_images_to_base64({'messages': resumed}, user=user, media_protocol=protocol, metadata=metadata)
     if protocol:
@@ -4382,6 +4389,8 @@ async def resume_tool_calls(request, form_data, user, model, metadata, message) 
                             **({'name': file_item['name']} if file_item.get('name') else {}),
                             **({'mime_type': file_item['mime_type']} if file_item.get('mime_type') else {}),
                         })
+            if enhancement := request.scope.get('open_webui.media', {}).get(message_id):
+                await enhancement.prepare_tool(item['call_id'], output_parts)
             result_item = {
                 'type': 'function_call_output',
                 'id': output_id('fco'),
@@ -7091,8 +7100,7 @@ async def streaming_chat_response_handler(response, ctx):
 
                 task_model = request.app.state.MODELS.get(form_data['model'], model)
                 task_protocol = model_media_protocol(request, task_model)
-                audio = request.scope.get('open_webui.audio', {}).get(metadata.get('message_id'))
-                prepare_audio = audio.prepare if audio else None
+                enhancement = request.scope.get('open_webui.media', {}).get(metadata.get('message_id'))
 
                 async def prepare_task_request(payload, attachment_refs):
                     await convert_url_images_to_base64(payload, user=user, media_protocol=task_protocol, metadata=metadata)
@@ -7122,7 +7130,7 @@ async def streaming_chat_response_handler(response, ctx):
                                 file for file in attached
                                 if file.get('type') not in ('image', 'filesystem')
                                 and not is_raster_image_content_type(file.get('content_type'))
-                                and not (prepare_audio and is_audio(file))
+                                and not (enhancement and enhancement.handles(file))
                                 and not (task_protocol and is_native_attachment(file, task_protocol, model=task_model))
                             ]
                             if documents and is_file_context_enabled(model, metadata):
@@ -7142,11 +7150,13 @@ async def streaming_chat_response_handler(response, ctx):
                             elif documents and not metadata.get('include_file_context'):
                                 raise ValueError('Attachments are unavailable for this response')
                             if attached and not metadata.get('include_file_context') and any(
-                                file.get('type') == 'filesystem' and not (prepare_audio and is_audio(file)) for file in attached
+                                file.get('type') == 'filesystem' and not (enhancement and enhancement.handles(file))
+                                and not (task_protocol and is_native_attachment(file, task_protocol, model=task_model))
+                                for file in attached
                             ):
                                 raise ValueError('Workspace attachments are unavailable for this response')
-                            if prepare_audio and any(is_audio(file) for file in attached):
-                                label = await prepare_audio(item['id'], attached, item['content'], current=True)
+                            if enhancement and any(enhancement.handles(file) for file in attached):
+                                label = await enhancement.prepare(item['id'], attached, item['content'], current=True)
                                 input_context[item['id']] = input_context.get(item['id'], item['content']) + '\n\n' + label
                             accepted.append(item)
                         except Exception:
@@ -7162,8 +7172,8 @@ async def streaming_chat_response_handler(response, ctx):
                         content = input_context.get(item['id'])
                         if content is None:
                             continue
-                        if prepare_audio and message.get('files'):
-                            message['files'] = [file for file in message['files'] if not is_audio(file)]
+                        if enhancement and message.get('files'):
+                            message['files'] = [file for file in message['files'] if not enhancement.handles(file)]
                         if isinstance(message.get('content'), list):
                             message['content'] = [
                                 {**part, 'text': content} if part.get('type') == 'text' else part
@@ -7412,6 +7422,8 @@ async def streaming_chat_response_handler(response, ctx):
                                         **({'name': file_item['name']} if file_item.get('name') else {}),
                                         **({'mime_type': file_item['mime_type']} if file_item.get('mime_type') else {}),
                                     })
+                        if enhancement:
+                            await enhancement.prepare_tool(result.get('tool_call_id'), output_parts)
                         output.append(
                             {
                                 'type': 'function_call_output',
@@ -7464,7 +7476,7 @@ async def streaming_chat_response_handler(response, ctx):
                         if ENABLE_RESPONSES_API_STATEFUL and last_response_id:
                             system_message = get_system_message(form_data['messages'])
                             tool_outputs = [
-                                item for item in strip_tool_images(output, task_model, task_protocol)
+                                item for item in strip_tool_images(output, task_model, task_protocol, enhancement)
                                 if item.get('type') == 'function_call_output'
                             ]
                             input_messages = convert_output_to_messages(input_output, raw=True, flatten_tool_images=True)
@@ -7480,7 +7492,7 @@ async def streaming_chat_response_handler(response, ctx):
                             new_form_data['previous_response_id'] = last_response_id
                         else:
                             tool_messages = convert_output_to_messages(
-                                strip_tool_images(output, task_model, task_protocol),
+                                strip_tool_images(output, task_model, task_protocol, enhancement),
                                 raw=True,
                                 reasoning_format=get_reasoning_format(model),
                                 flatten_tool_images=True,
@@ -7818,7 +7830,7 @@ async def streaming_chat_response_handler(response, ctx):
 
                         try:
                             ci_messages = convert_output_to_messages(
-                                strip_tool_images(output, task_model, task_protocol),
+                                strip_tool_images(output, task_model, task_protocol, enhancement),
                                 raw=True,
                                 reasoning_format=get_reasoning_format(model),
                                 flatten_tool_images=True,

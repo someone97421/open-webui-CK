@@ -4,7 +4,7 @@
 	import { refreshChatList } from '$lib/stores/chatList';
 	import { tick, getContext, setContext, onMount, onDestroy, createEventDispatcher } from 'svelte';
 	import { writable } from 'svelte/store';
-	import { audioUnderstandingContext, branchAudio } from '$lib/utils/audioUnderstanding';
+	import { mediaUnderstandingContext, branchMedia } from '$lib/utils/mediaUnderstanding';
 	const dispatch = createEventDispatcher();
 
 	import { toast } from 'svelte-sonner';
@@ -34,9 +34,9 @@
 	export let atSelectedModel;
 
 	let messages = [];
-	const audioResults = writable<ReturnType<typeof branchAudio>>();
-	setContext(audioUnderstandingContext, audioResults);
-	$: audioResults.set(branchAudio(chatId, messages));
+	const mediaResults = writable<ReturnType<typeof branchMedia>>();
+	setContext(mediaUnderstandingContext, mediaResults);
+	$: mediaResults.set(branchMedia(chatId, messages));
 
 	export let setInputText: Function = () => {};
 

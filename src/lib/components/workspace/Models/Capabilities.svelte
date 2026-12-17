@@ -19,8 +19,7 @@
 	const i18n: Writable<i18nType> = getContext('i18n');
 
 	export let mediaProtocol: 'chat' | 'responses' | 'messages' | 'gemini' | 'ollama' | null = null;
-	$: supportsAudio = mediaProtocol !== 'messages' && mediaProtocol !== 'ollama';
-	$: supportsVideo = supportsAudio && mediaProtocol !== 'responses';
+	$: supportsNativeMedia = mediaProtocol !== 'messages' && mediaProtocol !== 'ollama';
 
 	let capabilityLabels;
 	$: capabilityLabels = {
@@ -31,12 +30,12 @@
 		native_audio: {
 			label: $i18n.t('settings.admin.models.capabilities.nativeAudio.label'),
 			description: $i18n.t('settings.admin.models.capabilities.nativeAudio.description'),
-			enabled: supportsAudio
+			enabled: supportsNativeMedia
 		},
 		native_video: {
 			label: $i18n.t('settings.admin.models.capabilities.nativeVideo.label'),
 			description: $i18n.t('settings.admin.models.capabilities.nativeVideo.description'),
-			enabled: supportsVideo
+			enabled: supportsNativeMedia
 		},
 		file_upload: {
 			label: $i18n.t('settings.admin.models.capabilities.fileUpload.label'),

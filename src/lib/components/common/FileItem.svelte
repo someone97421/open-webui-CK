@@ -8,12 +8,12 @@
 	import { machineIdOf } from '$lib/utils/machines';
 
 	import FileItemModal from './FileItemModal.svelte';
-	import AudioUnderstandingModal from './AudioUnderstandingModal.svelte';
+	import MediaUnderstandingModal from './MediaUnderstandingModal.svelte';
 	import {
-		audioUnderstandingContext,
-		originalAudioUrl,
-		type AudioUnderstandingStore
-	} from '$lib/utils/audioUnderstanding';
+		mediaUnderstandingContext,
+		originalMediaUrl,
+		type MediaUnderstandingStore
+	} from '$lib/utils/mediaUnderstanding';
 	import GarbageBin from '../icons/GarbageBin.svelte';
 	import Spinner from './Spinner.svelte';
 	import Tooltip from './Tooltip.svelte';
@@ -37,11 +37,11 @@
 	export let loading = false;
 
 	export let item: any = null;
-	export let audioMessageId = '';
-	const audioResults = getContext<AudioUnderstandingStore | undefined>(audioUnderstandingContext);
-	let showAudio = false;
-	$: understanding = audioMessageId && item && $audioResults?.lookup(audioMessageId, item);
-	$: if (!understanding) showAudio = false;
+	export let mediaMessageId = '';
+	const mediaResults = getContext<MediaUnderstandingStore | undefined>(mediaUnderstandingContext);
+	let showUnderstanding = false;
+	$: understanding = mediaMessageId && item && $mediaResults?.lookup(mediaMessageId, item);
+	$: if (!understanding) showUnderstanding = false;
 	export let edit = false;
 	export let small = false;
 
@@ -100,7 +100,7 @@
 	};
 
 	const openOriginal = () => {
-		showAudio = false;
+		showUnderstanding = false;
 		const filesystemPath = item?.type === 'filesystem' ? (item.path ?? item.url ?? item.id) : null;
 		if (filesystemPath) {
 			showFileNavPath.set({ path: filesystemPath, machineId: machineIdOf(item), chatId: item.session_id ?? chatId });
@@ -132,12 +132,13 @@
 {#if item}
 	<FileItemModal bind:show={showModal} bind:item {edit} />
 {/if}
-{#if showAudio && understanding && $audioResults}
-	<AudioUnderstandingModal
-		bind:show={showAudio}
+{#if showUnderstanding && understanding && $mediaResults}
+	<MediaUnderstandingModal
+		bind:show={showUnderstanding}
 		name={decodeString(name)}
-		src={originalAudioUrl(item, $audioResults.chatId)}
-		text={understanding}
+		src={originalMediaUrl(item, $mediaResults.chatId)}
+		kind={understanding.kind}
+		text={understanding.text}
 		{openOriginal}
 	/>
 {/if}
@@ -149,7 +150,7 @@
 			: 'gap-1 rounded-2xl p-1.5'} text-start"
 		type="button"
 		on:click={() => {
-			if (understanding) showAudio = true;
+			if (understanding) showUnderstanding = true;
 			else openOriginal();
 		}}
 	>

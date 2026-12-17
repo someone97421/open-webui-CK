@@ -64,7 +64,7 @@ def select_deferred_tools(tools_dict: dict[str, dict], config: dict) -> list[str
         name
         for name, tool in tools_dict.items()
         if not (name == 'browse_snapshot' and tool.get('type') == 'browse')
-        and tool.get('tool_id') not in ('builtin:continue_in_project', 'builtin:understand_audio')
+        and tool.get('tool_id') not in ('builtin:continue_in_project', 'builtin:understand_audio', 'builtin:understand_video')
         and (config['defer_builtin_tools'] or tool.get('type') != 'builtin')
         and not any(fnmatch.fnmatchcase(name, pattern) for pattern in patterns)
         and len(JSONCodec.dumps(tool.get('spec') or {})) > config['defer_threshold']

@@ -1,13 +1,13 @@
 import { WEBUI_API_BASE_URL, WEBUI_BASE_URL } from '$lib/constants';
 import type { Banner } from '$lib/types';
 import type { Visibility } from '$lib/utils/ui-visibility';
-import type { AudioEnhancement } from '$lib/utils/audioEnhancement';
+import type { AudioEnhancement, MediaKind } from '$lib/utils/audioEnhancement';
 
-export const requestAudioEnhancement = async (
+const requestEnhancement = (kind: MediaKind) => async (
 	token: string,
 	config?: AudioEnhancement
 ): Promise<AudioEnhancement> => {
-	const res = await fetch(`${WEBUI_API_BASE_URL}/configs/audio/enhancement`, {
+	const res = await fetch(`${WEBUI_API_BASE_URL}/configs/${kind}/enhancement`, {
 		method: config ? 'POST' : 'GET',
 		headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${token}` },
 		body: JSON.stringify(config)
@@ -18,6 +18,9 @@ export const requestAudioEnhancement = async (
 	}
 	return res.json();
 };
+
+export const requestAudioEnhancement = requestEnhancement('audio');
+export const requestVideoEnhancement = requestEnhancement('video');
 
 export const setInterfaceVisibility = async (
 	token: string,

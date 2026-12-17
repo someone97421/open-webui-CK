@@ -1,6 +1,7 @@
 <script lang="ts">
 	import { resolveMachineTarget } from '$lib/apis/machines';
 	import type { MachineContext } from '$lib/types';
+	import { mediaContentType } from '$lib/utils/mediaAttachments';
 	import { estimateRequestTokens, getContextBreakdown } from '$lib/utils/contextUsage';
 	import { resolveLocalizedFunction } from '$lib/utils/localizedContent';
 	import { functions as localizedFunctions } from '$lib/stores';
@@ -1169,19 +1170,6 @@
 		if ($embed?.file?.attachedFiles === attachedFiles) embed.set(null);
 	});
 
-	const audioTypes = new Map(Object.entries({
-		mp3: 'audio/mpeg', wav: 'audio/wav', wave: 'audio/wav',
-		m4a: 'audio/mp4', m4b: 'audio/mp4', aac: 'audio/aac', flac: 'audio/flac',
-		oga: 'audio/ogg', ogg: 'audio/ogg', opus: 'audio/opus', weba: 'audio/webm',
-		aif: 'audio/aiff', aiff: 'audio/aiff', amr: 'audio/amr', wma: 'audio/x-ms-wma'
-	}));
-	const audioContentType = (file: File) => {
-		const mime = file.type.split(';')[0].trim().toLowerCase();
-		if (mime.startsWith('audio/')) return mime;
-		const extension = file.name.match(/\.([^.]+)$/)?.[1].toLowerCase();
-		return audioTypes.get(extension ?? '') ?? '';
-	};
-
 	const uploadFileHandler = async (file, process = true, itemData = {}, fromWorkspace = false) => {
 		const uploadHistory = history;
 		const uploadUserId = $_user?.id;
@@ -1201,9 +1189,9 @@
 		}
 
 		const tempItemId = uuidv4();
-		const temporaryAudio = $temporary && audioContentType(file);
-		const fileItem: any = temporaryAudio ? {
-			type: 'file', itemId: tempItemId, name: file.name, content_type: temporaryAudio,
+		const temporaryMedia = $temporary && mediaContentType(file);
+		const fileItem: any = temporaryMedia ? {
+			type: 'file', itemId: tempItemId, name: file.name, content_type: temporaryMedia,
 			url: '', size: file.size, status: 'uploading'
 		} : {
 			type: 'file',
@@ -1231,14 +1219,14 @@
 		const currentUpload = () => !uploadDisposed && history === uploadHistory &&
 			$_user?.id === uploadUserId && chatId === uploadChatId && files.includes(fileItem) &&
 			($chatMode?.project?.terminal_id ?? null) === uploadProjectId;
-		if (temporaryAudio) {
-			// 临时音频只在本地读取，不能写入文件库、工作区或交给正文提取。
+		if (temporaryMedia) {
+			// 临时音视频只在本地读取，不能写入文件库、工作区或交给正文提取。
 			const reader = new FileReader();
 			reader.onloadend = () => {
 				if (!currentUpload()) return;
 				if (!$temporary || typeof reader.result !== 'string') {
 					files = files.filter((item) => item !== fileItem);
-					if ($temporary) toast.error('无法读取音频文件');
+					if ($temporary) toast.error('无法读取音视频文件');
 					return;
 				}
 				fileItem.url = reader.result;
@@ -1246,7 +1234,7 @@
 				files = files;
 				onUpdate({ file: fileItem });
 			};
-			reader.readAsDataURL(file.slice(0, file.size, temporaryAudio));
+			reader.readAsDataURL(file.slice(0, file.size, temporaryMedia));
 			return;
 		}
 		if (filesystemUploadMachine) {
@@ -1347,9 +1335,9 @@
 	};
 
 	export const addWorkspaceFile = (file: File) => inputFilesHandler([file], true);
-	const pasteAudio = (event: ClipboardEvent) => {
+	const pasteMedia = (event: ClipboardEvent) => {
 		const pasted = Array.from(event.clipboardData?.files ?? []);
-		if (!pasted.some(audioContentType)) return;
+		if (!pasted.some(mediaContentType)) return;
 		// 文件可能同时带有纯文本路径，优先接收整批原件，避免编辑器插入路径或重复上传。
 		event.preventDefault();
 		event.stopPropagation();
@@ -1401,7 +1389,7 @@
 				);
 				return;
 			}
-			if ($chatMode?.terminalChat || audioContentType(file)) {
+			if ($chatMode?.terminalChat || mediaContentType(file)) {
 				if (currentInput()) void uploadFileHandler(file, false, {}, fromWorkspace);
 				return;
 			}
@@ -2407,7 +2395,7 @@
 										: ''}"
 									id={`${inputId}-container`}
 									on:input={handleTypingInput}
-									on:paste|capture={pasteAudio}
+									on:paste|capture={pasteMedia}
 								>
 									{#if suggestions}
 										{#key $settings?.richTextInput ?? true}

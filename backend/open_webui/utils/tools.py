@@ -1957,12 +1957,20 @@ async def get_machine_tools(
     media_model = extra_params.get('__model__') or {}
     media_caps = model_native_media_capabilities(media_model, model_media_protocol(request, media_model))
     limits = media_limits((media_model.get('info') or {}).get('meta'))
+    enhancement = request.scope.get('open_webui.media', {}).get(metadata.get('message_id'))
+    if enhancement:
+        for kind, config in enhancement.configs.items():
+            helper = request.app.state.MODELS.get(config.model)
+            protocol = model_media_protocol(request, helper)
+            if protocol and model_native_media_capabilities(helper, protocol)[kind]:
+                media_caps[kind] = True
+                limits[kind] = media_limits((helper.get('info') or {}).get('meta'))[kind]
     enabled_media = [kind for kind in ('audio', 'video') if media_caps.get(kind)]
     media_caps_header = ','.join(enabled_media)
     if 'read_file' in tool_names and enabled_media:
         kinds_cn = '、'.join(f'{"音频" if k == "audio" else "视频"} {limits[k] / 1_000_000:g} MB' for k in enabled_media)
         guidance.append(
-            f'可直接用 read_file 原生理解工作区媒体（模型单文件上限：{kinds_cn}，仍受终端和请求总量限制）。'
+            f'可直接用 read_file 理解工作区媒体（模型单文件上限：{kinds_cn}，仍受终端和请求总量限制）。'
             '文件超限时可先用 ffmpeg 分段或压缩。'
         )
     guidance.append(

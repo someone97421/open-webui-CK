@@ -1,5 +1,6 @@
 <script lang="ts">
 	import { resolveToolApprovalMode } from '$lib/utils/toolPermissions';
+	import { isInlineMedia } from '$lib/utils/mediaAttachments';
 	import type { AppLayoutContext, MachineContext } from '$lib/types';
 	import { setChatContext } from './context';
 	import {
@@ -4198,14 +4199,8 @@
 			context_breakdown
 		} = data;
 
-		if (data.meta?.audio_understanding) {
-			message.meta = { ...message.meta, audio_understanding: data.meta.audio_understanding };
-		}
-		if (data.meta?.media_fallbacks) {
-			message.meta = { ...message.meta, media_fallbacks: data.meta.media_fallbacks };
-		}
-		if (data.meta?.input_context) {
-			message.meta = { ...message.meta, input_context: data.meta.input_context };
+		for (const key of ['audio_understanding', 'video_understanding', 'media_fallbacks', 'input_context']) {
+			if (data.meta?.[key]) message.meta = { ...message.meta, [key]: data.meta[key] };
 		}
 
 		if (error) {
@@ -4375,7 +4370,7 @@
 				(item) =>
 					['doc', 'text', 'note', 'chat', 'folder', 'collection'].includes(item.type) ||
 					(item.type === 'file' && !isRasterImageContentType(item?.content_type) &&
-						!($temporaryChat && item.url?.startsWith('data:audio/')))
+						!($temporaryChat && isInlineMedia(item.url)))
 			)
 		);
 		chatFiles = chatFiles.filter(
@@ -5473,7 +5468,7 @@
 				(item) =>
 					['doc', 'text', 'note', 'chat', 'collection', 'folder'].includes(item.type) ||
 					(item.type === 'file' && !isRasterImageContentType(item?.content_type) &&
-						!($temporaryChat && item.url?.startsWith('data:audio/')))
+						!($temporaryChat && isInlineMedia(item.url)))
 			)
 		);
 		// One copy per attachment; the model does not need an encore.
