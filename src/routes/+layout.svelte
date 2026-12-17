@@ -884,39 +884,48 @@
 		window.addEventListener('message', windowMessageEventHandler);
 		window.addEventListener('storage', storageEventHandler);
 
-		let touchstartY = 0;
+		let refreshStart = null;
 
-		function isNavOrDescendant(el) {
-			const nav = document.querySelector('nav'); // change selector if needed
-			return nav && (el === nav || nav.contains(el));
-		}
+		const cancelRefresh = () => {
+			refreshStart = null;
+			showRefresh = false;
+		};
 
 		const touchstartHandler = (e) => {
-			if (!isNavOrDescendant(e.target)) return;
-			touchstartY = e.touches[0].clientY;
+			cancelRefresh();
+			if (e.touches.length !== 1 || window.scrollY !== 0 || e.defaultPrevented) return;
+			const nav = e.target.closest('nav');
+			if (!nav || e.target.closest('.modal, [role="dialog"]')) return;
+
+			// 公告等内部列表即使已经滚到顶部，也不接管它的下拉手势。
+			for (let node = e.target; node; node = node.parentElement) {
+				const { overflowY } = getComputedStyle(node);
+				if (overflowY === 'auto' || overflowY === 'scroll') return;
+				if (node === nav) break;
+			}
+			refreshStart = e.touches[0];
 		};
 
 		const touchmoveHandler = (e) => {
-			if (!isNavOrDescendant(e.target)) return;
-			const touchY = e.touches[0].clientY;
-			const touchDiff = touchY - touchstartY;
-			if (touchDiff > 50 && window.scrollY === 0) {
-				showRefresh = true;
-				e.preventDefault();
-			}
+			if (!refreshStart) return;
+			if (e.touches.length !== 1 || window.scrollY !== 0 || e.defaultPrevented) return cancelRefresh();
+			const dx = e.touches[0].clientX - refreshStart.clientX;
+			const dy = e.touches[0].clientY - refreshStart.clientY;
+			if (Math.abs(dx) > 8 && Math.abs(dx) >= Math.abs(dy)) return cancelRefresh();
+			showRefresh = dy > 50;
+			if (showRefresh && e.cancelable) e.preventDefault();
 		};
 
 		const touchendHandler = (e) => {
-			if (!isNavOrDescendant(e.target)) return;
-			if (showRefresh) {
-				showRefresh = false;
-				location.reload();
-			}
+			const reload = showRefresh && !e.touches.length && window.scrollY === 0;
+			cancelRefresh();
+			if (reload) location.reload();
 		};
 
 		document.addEventListener('touchstart', touchstartHandler);
 		document.addEventListener('touchmove', touchmoveHandler, { passive: false });
 		document.addEventListener('touchend', touchendHandler);
+		document.addEventListener('touchcancel', cancelRefresh);
 
 		if (typeof window !== 'undefined') {
 			if (window.applyTheme) {
@@ -1152,6 +1161,7 @@
 			document.removeEventListener('touchstart', touchstartHandler);
 			document.removeEventListener('touchmove', touchmoveHandler);
 			document.removeEventListener('touchend', touchendHandler);
+			document.removeEventListener('touchcancel', cancelRefresh);
 			document.removeEventListener('visibilitychange', handleVisibilityChange);
 			window.removeEventListener('pagehide', handlePageHidden);
 			window.removeEventListener('pageshow', handlePageVisible);

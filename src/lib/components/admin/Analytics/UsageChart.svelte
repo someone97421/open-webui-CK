@@ -538,7 +538,7 @@
 				bind:this={activityViewport}
 				bind:clientHeight={activityHeight}
 				bind:clientWidth={activityWidth}
-				class="overflow-y-auto overscroll-contain"
+				class="overflow-y-auto md:overscroll-contain"
 				style:height={`${Math.min(visibleIds.length * activityRowHeight, 336)}px`}
 				style:max-height="50vh"
 				on:scroll={(e) => {

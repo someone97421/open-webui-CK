@@ -2016,7 +2016,7 @@
 							</Dropdown>
 						</svelte:fragment>
 
-						<div class="max-h-[50dvh] overflow-y-auto overscroll-contain scrollbar-hidden">
+						<div class="max-h-[50dvh] overflow-y-auto md:overscroll-contain scrollbar-hidden">
 						{#if $pinnedChats.length > 0}
 							<div class="mb-1">
 								<div class="flex flex-col space-y-1 rounded-xl">

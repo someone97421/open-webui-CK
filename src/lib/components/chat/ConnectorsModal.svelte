@@ -165,7 +165,7 @@
 										>
 									</div>
 								{:else if toolSpecs?.length > 0}
-									<div class="max-h-64 space-y-2 overflow-y-auto overscroll-contain py-1">
+									<div class="max-h-64 space-y-2 overflow-y-auto md:overscroll-contain py-1">
 										{#each toolSpecs as toolSpec}
 											<div class="min-w-0">
 												<div
@@ -226,7 +226,7 @@
 
 							<div
 								slot="content"
-								class="max-h-64 space-y-2 overflow-y-auto overscroll-contain py-1"
+								class="max-h-64 space-y-2 overflow-y-auto md:overscroll-contain py-1"
 							>
 								{#each toolServer?.specs ?? [] as tool_spec}
 									<div class="min-w-0">
