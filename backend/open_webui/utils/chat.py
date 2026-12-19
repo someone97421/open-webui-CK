@@ -132,13 +132,8 @@ async def dispatch_chat_completion(
     request.state.bypass_system_prompt = bypass_system_prompt
 
     if hasattr(request.state, 'metadata'):
-        if 'metadata' not in form_data:
-            form_data['metadata'] = request.state.metadata
-        else:
-            form_data['metadata'] = {
-                **form_data['metadata'],
-                **request.state.metadata,
-            }
+        # 入口快照仅补缺；路由、项目归属及附件已由当前分支重新解析。
+        form_data['metadata'] = {**request.state.metadata, **(form_data.get('metadata') or {})}
 
     model_id = form_data['model']
     models = await add_tether_model(request, user, model_id)

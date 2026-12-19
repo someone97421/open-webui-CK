@@ -1934,7 +1934,8 @@ async def get_machine_tools(
             directory_hint = f'{current_directory} {directory_hint}'
         else:
             context['terminal_working_directory'] = current_directory
-            directory_hint += ' Use the latest terminal_working_directory context for the current path.'
+    if context is not None and connection_config.get('working_directory_context', True):
+        directory_hint += ' Use the latest terminal_working_directory context for the current path when available.'
     tool_names = {spec['name'] for spec in specs}
     guidance = [directory_hint]
     if 'display_file' in tool_names:

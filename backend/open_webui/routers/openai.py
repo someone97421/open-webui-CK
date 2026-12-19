@@ -71,6 +71,7 @@ from open_webui.utils.payload import (
     apply_model_params_to_body_openai,
     apply_system_prompt_to_body,
     omit_reasoning_params,
+    sort_function_tool_definitions,
 )
 from open_webui.utils.response import convert_responses_usage_to_chat_completions, get_responses_finish_reason
 from open_webui.utils.session_pool import (
@@ -177,13 +178,11 @@ def openai_reasoning_model_handler(payload):
         del payload['max_tokens']
 
     # Handle system role conversion based on model type
-    if payload['messages'][0]['role'] == 'system':
-        model_lower = payload['model'].lower()
-        # Legacy models use "user" role instead of "system"
-        if model_lower.startswith('o1-mini') or model_lower.startswith('o1-preview'):
-            payload['messages'][0]['role'] = 'user'
-        else:
-            payload['messages'][0]['role'] = 'developer'
+    messages = payload['messages']
+    if messages and messages[0].get('role') == 'system':
+        # 只改协议出站副本，压缩、续聊和重试仍按 system 查找原始提示。
+        legacy = payload['model'].lower().startswith(('o1-mini', 'o1-preview'))
+        payload['messages'] = [{**messages[0], 'role': 'user' if legacy else 'developer'}, *messages[1:]]
 
     return payload
 
@@ -1508,22 +1507,6 @@ def convert_responses_result(response: dict) -> dict:
     }
 
 
-def _sort_function_tool_definitions(tools: list) -> list:
-    """Sort standard function definitions by name without moving provider-specific tools."""
-    names_by_index = {
-        index: function['name']
-        for index, tool in enumerate(tools)
-        if isinstance(tool, dict)
-        and tool.get('type') == 'function'
-        and isinstance(function := tool.get('function'), dict)
-        and isinstance(function.get('name'), str)
-    }
-    ordered = list(tools)
-    for index, source_index in zip(names_by_index, sorted(names_by_index, key=names_by_index.__getitem__)):
-        ordered[index] = tools[source_index]
-    return ordered
-
-
 @router.post('/chat/completions')
 async def generate_chat_completion(
     request: Request,
@@ -1815,7 +1798,7 @@ async def generate_chat_completion_with_lookup(request, form_data, user, get_mod
 
     omit_reasoning = omit_reasoning_params(payload)
     if isinstance(payload.get('tools'), list):
-        payload['tools'] = _sort_function_tool_definitions(payload['tools'])
+        payload['tools'] = sort_function_tool_definitions(payload['tools'])
 
     # Socket ID 会随重连变化；同一聊天的首轮、工具续聊及重试共用稳定的匿名标识。
     if (
@@ -1899,17 +1882,27 @@ async def generate_chat_completion_with_lookup(request, form_data, user, get_mod
         for message in payload['messages']:
             # Responses reasoning items mean nothing to a Chat Completions provider.
             message.pop('reasoning_items', None)
+            # Messages 的工具块标记不能作为 Chat 的工具调用或消息顶层字段发送。
+            if message.get('role') == 'tool':
+                message.pop('cache_control', None)
+            calls = message.get('tool_calls') or []
+            if any('cache_control' in call for call in calls):
+                message['tool_calls'] = [
+                    {key: value for key, value in call.items() if key != 'cache_control'} for call in calls
+                ]
             if message.get('role') == 'user' and isinstance(message.get('content'), list):
                 message['content'] = [openai_media_part(part) for part in message['content']]
             if message.get('role') == 'tool' and isinstance(message.get('content'), list):
+                # 带缓存标记的结果不能把断点后的文本合并到断点前。
                 parts = message['content']
-                text = ''.join(part.get('text', '') for part in parts if part.get('type') in ('input_text', 'text'))
-                cache_control = next(
-                    (part['cache_control'] for part in reversed(parts) if part.get('cache_control')), None
-                )
-                # Prompt-cache markers only work on a content block, so keep the text as one
+                blocks = []
+                for part in parts:
+                    if part.get('type') in ('input_text', 'text') and part.get('text'):
+                        blocks.append({'type': 'text', 'text': part['text']})
+                    if blocks and part.get('cache_control'):
+                        blocks[-1]['cache_control'] = part['cache_control']
                 message['content'] = (
-                    [{'type': 'text', 'text': text, 'cache_control': cache_control}] if cache_control and text else text
+                    blocks if any('cache_control' in b for b in blocks) else ''.join(b['text'] for b in blocks)
                 )
 
     if not is_streaming_request:

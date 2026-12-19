@@ -1,4 +1,3 @@
-import logging
 from copy import deepcopy
 from typing import Callable, Optional
 
@@ -8,13 +7,10 @@ from open_webui.utils.chat_variables import render_chat_variables, render_user_v
 from open_webui.utils.json_codec import JSONCodec
 from open_webui.utils.misc import (
     add_or_update_system_message,
-    convert_logit_bias_input_to_json,
     deep_update,
     replace_system_message_content,
 )
 from open_webui.utils.task import prompt_template, prompt_variables_template
-
-log = logging.getLogger(__name__)
 
 
 def apply_model_controls(params: dict, controls: dict, model_options: dict) -> dict:
@@ -121,56 +117,35 @@ def omit_reasoning_params(payload: dict, *, force: bool = False) -> bool:
     return True
 
 
-def apply_params_to_form_data(form_data: dict, model: dict, params: dict | None = None) -> dict:
-    payload_params = form_data.pop('params', {}) or {}
-    params = payload_params if params is None else dict(params)
+def _provider_params(params: dict) -> dict:
+    """只展开本次请求的副本，避免默认参数、重试和并行回答共享可变对象。"""
+    params = remove_open_webui_params(deepcopy(params))
     omit_reasoning = params.get('reasoning_effort') == 'omit'
-    custom_params = params.pop('custom_params', {})
-
-    open_webui_params = {
-        'stream_response': bool,
-        'stream_delta_chunk_size': int,
-        'function_calling': str,
-        'reasoning_tags': list,
-        'compact_token_threshold': int,
-        'system': str,
-        'note_id': str,
-        'tool_approval_mode': str,
-        'model_controls': dict,
-    }
-
-    for key in list(params.keys()):
-        if key in open_webui_params:
-            del params[key]
-
-    if custom_params:
-        for key, value in custom_params.items():
+    custom = params.pop('custom_params', None)
+    if custom:
+        for key, value in custom.items():
             if isinstance(value, str):
                 try:
-                    custom_params[key] = JSONCodec.loads(value)
+                    custom[key] = JSONCodec.loads(value)
                 except JSONCodec.JSONDecodeError:
-                    pass
+                    pass  # 普通字符串无需转换。
+        deep_update(params, custom)
+    if omit_reasoning:
+        params['reasoning_effort'] = 'omit'
+    return params
 
-        params = deep_update(params, custom_params)
 
+def apply_params_to_form_data(form_data: dict, model: dict, params: dict | None = None) -> dict:
+    payload_params = form_data.pop('params', None) or {}
+    params = _provider_params(payload_params if params is None else params)
     if model.get('owned_by') == 'ollama':
         form_data['options'] = {**params, **(form_data.get('options') or {})}
     else:
-        if isinstance(params, dict):
-            for key, value in params.items():
-                if value is not None and key not in form_data:
-                    form_data[key] = value
+        for key, value in params.items():
+            if value is not None and key not in form_data:
+                form_data[key] = value
 
-        if 'logit_bias' in params and params['logit_bias'] is not None and 'logit_bias' not in form_data:
-            try:
-                logit_bias = convert_logit_bias_input_to_json(params['logit_bias'])
-
-                if logit_bias:
-                    form_data['logit_bias'] = JSONCodec.loads(logit_bias)
-            except Exception as e:
-                log.exception(f'Error parsing logit_bias: {e}')
-
-    if omit_reasoning:
+    if params.get('reasoning_effort') == 'omit':
         form_data['reasoning_effort'] = 'omit'
         if model.get('owned_by') == 'ollama':
             form_data['options']['reasoning_effort'] = 'omit'
@@ -209,25 +184,7 @@ def remove_open_webui_params(params: dict) -> dict:
 
 # inplace function: form_data is modified
 def apply_model_params_to_body_openai(params: dict, form_data: dict) -> dict:
-    params = remove_open_webui_params(params)
-    omit_reasoning = params.get('reasoning_effort') == 'omit'
-
-    custom_params = params.pop('custom_params', {})
-    if custom_params:
-        # Attempt to parse custom_params if they are strings
-        for key, value in custom_params.items():
-            if isinstance(value, str):
-                try:
-                    # Attempt to parse the string as JSON
-                    custom_params[key] = JSONCodec.loads(value)
-                except JSONCodec.JSONDecodeError:
-                    # If it fails, keep the original string
-                    pass
-
-        # If there are custom parameters, we need to apply them first
-        params = deep_update(params, custom_params)
-    if omit_reasoning:
-        params['reasoning_effort'] = 'omit'
+    params = _provider_params(params)
 
     mappings = {
         'temperature': float,
@@ -246,25 +203,7 @@ def apply_model_params_to_body_openai(params: dict, form_data: dict) -> dict:
 
 
 def apply_model_params_to_body_ollama(params: dict, form_data: dict) -> dict:
-    params = remove_open_webui_params(params)
-    omit_reasoning = params.get('reasoning_effort') == 'omit'
-
-    custom_params = params.pop('custom_params', {})
-    if custom_params:
-        # Attempt to parse custom_params if they are strings
-        for key, value in custom_params.items():
-            if isinstance(value, str):
-                try:
-                    # Attempt to parse the string as JSON
-                    custom_params[key] = JSONCodec.loads(value)
-                except JSONCodec.JSONDecodeError:
-                    # If it fails, keep the original string
-                    pass
-
-        # If there are custom parameters, we need to apply them first
-        params = deep_update(params, custom_params)
-    if omit_reasoning:
-        params['reasoning_effort'] = 'omit'
+    params = _provider_params(params)
 
     # Convert OpenAI parameter names to Ollama parameter names if needed.
     name_differences = {
@@ -342,21 +281,29 @@ def convert_chat_completions_messages_to_ollama(messages: list[dict]) -> list[di
         elif reasoning_content := (message.get('reasoning_content') or message.get('reasoning')):
             new_message['thinking'] = reasoning_content
 
-        content = message.get('content', [])
-        tool_calls = message.get('tool_calls', None)
-        tool_call_id = message.get('tool_call_id', None)
-
-        # Plain text without tool calls gets the express lane.
-        if isinstance(content, str) and not tool_calls:
-            # If the content is a string, it's pure text
+        # 助手可以在同一条消息里先说明操作再调用工具，不能二选一。
+        content = message.get('content') or ''
+        if isinstance(content, str):
             new_message['content'] = content
+        else:
+            separator = '\n' if message['role'] == 'system' else ''
+            new_message['content'] = separator.join(
+                item.get('text', '') for item in content if item.get('type') in ('text', 'input_text', 'output_text')
+            )
+            images = []
+            for item in content:
+                if item.get('type') != 'image_url':
+                    continue
+                image = item.get('image_url')
+                url = image.get('url') if isinstance(image, dict) else image
+                if url:
+                    images.append(url.split(',', 1)[-1] if url.startswith('data:') else url)
+            if images:
+                new_message['images'] = images
 
-            # Preserve the tool response's link to the call it answers.
-            if tool_call_id:
-                new_message['tool_call_id'] = tool_call_id
-
-        elif tool_calls:
-            # If tool calls are present, add them to the message
+        if message.get('tool_call_id'):
+            new_message['tool_call_id'] = message['tool_call_id']
+        if tool_calls := message.get('tool_calls'):
             ollama_tool_calls = []
             for tool_call in tool_calls:
                 arguments = tool_call.get('function', {}).get('arguments')
@@ -377,41 +324,22 @@ def convert_chat_completions_messages_to_ollama(messages: list[dict]) -> list[di
                 ollama_tool_calls.append(ollama_tool_call)
             new_message['tool_calls'] = ollama_tool_calls
 
-            # Tool calls get an empty content string; Ollama insists on the blank name tag.
-            new_message['content'] = ''
-
-        else:
-            # Otherwise, assume the content is a list of dicts, e.g., text followed by an image URL
-            content_text = ''
-            images = []
-
-            # Iterate through the list of content items
-            for item in content:
-                # Check if it's a text type
-                if item.get('type') == 'text':
-                    content_text += item.get('text', '')
-
-                # Check if it's an image URL type
-                elif item.get('type') == 'image_url':
-                    img_url = item.get('image_url', {}).get('url', '')
-                    if img_url:
-                        # Peel the data-URL label off the base64 image before packing it for Ollama.
-                        if img_url.startswith('data:'):
-                            img_url = img_url.split(',')[-1]
-                        images.append(img_url)
-
-            # Add content text (if any)
-            if content_text:
-                new_message['content'] = content_text.strip()
-
-            # Add images (if any)
-            if images:
-                new_message['images'] = images
-
-        # Add the repacked message to the outgoing mail.
         ollama_messages.append(new_message)
 
     return ollama_messages
+
+
+def sort_function_tool_definitions(tools: list) -> list:
+    """只在标准函数槽位按名称排序，保留供应商工具位置和同名函数顺序。"""
+    indices = [
+        index for index, tool in enumerate(tools)
+        if isinstance(tool, dict) and tool.get('type') == 'function'
+        and isinstance(tool.get('function'), dict) and isinstance(tool['function'].get('name'), str)
+    ]
+    ordered = list(tools)
+    for index, tool in zip(indices, sorted((tools[i] for i in indices), key=lambda t: t['function']['name'])):
+        ordered[index] = tool
+    return ordered
 
 
 def convert_chat_completions_payload_to_ollama(openai_payload: dict) -> dict:
@@ -437,7 +365,8 @@ def convert_chat_completions_payload_to_ollama(openai_payload: dict) -> dict:
     ollama_payload['messages'] = convert_chat_completions_messages_to_ollama(openai_payload.get('messages'))
     ollama_payload['stream'] = openai_payload.get('stream', False)
     if 'tools' in openai_payload and openai_payload.get('tool_choice') != 'none':
-        ollama_payload['tools'] = openai_payload['tools']
+        tools = openai_payload['tools']
+        ollama_payload['tools'] = sort_function_tool_definitions(tools) if isinstance(tools, list) else tools
 
     # If there are advanced parameters in the payload, format them in Ollama's options field
     if openai_payload.get('options'):

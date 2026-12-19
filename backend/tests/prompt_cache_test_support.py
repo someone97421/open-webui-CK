@@ -79,11 +79,11 @@ headers = _load(
     'utils/anthropic.py', 'ANTHROPIC_VERSION is_anthropic_url uses_anthropic_messages prepare_anthropic_headers',
     urlparse=urlsplit,
 )
-omit_reasoning_params = _load('utils/payload.py', 'omit_reasoning_params').omit_reasoning_params
+provider = _load('utils/payload.py', 'omit_reasoning_params sort_function_tool_definitions')
+omit_reasoning_params = provider.omit_reasoning_params
 responses = _load(
     'routers/openai.py',
-    'is_openai_new_model RESPONSES_ALLOWED_FIELDS _normalize_stored_item openai_media_part convert_to_responses_payload '
-    '_sort_function_tool_definitions',
+    'is_openai_new_model RESPONSES_ALLOWED_FIELDS _normalize_stored_item openai_media_part convert_to_responses_payload',
     **vars(misc), omit_reasoning_params=omit_reasoning_params,
 )
 
@@ -116,7 +116,7 @@ def route_payload(form_data, api_type, *, user_id='test-user', request_headers=N
         'is_gemini': api_type == 'gemini',
         'is_responses': api_type == 'responses',
         'omit_reasoning_params': omit_reasoning_params,
-        '_sort_function_tool_definitions': responses._sort_function_tool_definitions,
+        'sort_function_tool_definitions': provider.sort_function_tool_definitions,
         'convert_chat_completions_to_anthropic': anthropic.convert_chat_completions_to_anthropic,
         'convert_chat_completions_to_gemini': gemini.convert_chat_completions_to_gemini,
         'convert_to_responses_payload': responses.convert_to_responses_payload,

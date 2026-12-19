@@ -85,8 +85,10 @@ class MediaRecovery(unittest.IsolatedAsyncioTestCase):
             meta = {'_media_recovery': recovery.history([])}
             recovery.record_source(meta, video, path='/work/clip.mp4')
             if status == 'stream':
-                post = AsyncMock(return_value=stream_response(b'data: [DONE]\n\n'))
-                await collect(stream_response(sse(error)), original, 'responses', meta, post)
+                success = sse({'type': 'response.output_text.delta', 'delta': 'ok'}) + b'data: [DONE]\n\n'
+                post = AsyncMock(return_value=stream_response(success))
+                result = await collect(stream_response(sse(error)), original, 'responses', meta, post)
+                self.assertIn(b'response.output_text.delta', result)
             else:
                 post = AsyncMock(return_value=response(200))
                 await retry(response(status, json.dumps(error)), original, 'responses', SCOPE, meta, post, json.dumps)

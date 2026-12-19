@@ -5485,18 +5485,10 @@
 			});
 		}
 
-		const stream =
-			model?.info?.params?.stream_response ??
-			params?.stream_response ??
-			$settings?.params?.stream_response ??
-			true;
-		// Always include system prompt — backend extracts it and prepends to DB messages.
-		// Only temp chats need conversation messages (persisted chats load from DB).
-		let messages: any[] = [
-			params?.system || $settings.system
-				? { role: 'system', content: `${params?.system || $settings?.system || ''}` }
-				: undefined
-		].filter(Boolean);
+		// 同一请求可能包含多个模型，各模型默认值由后端独立合并。
+		const stream = params?.stream_response ?? $settings?.params?.stream_response ?? true;
+		const system = params?.system || $settings?.system;
+		let messages: any[] = system ? [{ role: 'system', content: system }] : [];
 
 		if ($temporaryChat) {
 			messages = [

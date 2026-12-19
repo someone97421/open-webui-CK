@@ -205,6 +205,24 @@ class PromptCacheContextTests(unittest.IsolatedAsyncioTestCase):
         user['content'] = 'edited'
         self.assertEqual(contexts.get_input_contexts([user, answer]), {})
 
+    async def test_browser_request_checks_each_target_before_dispatch(self):
+        path = SOURCE / 'main.py'
+        check = next(n for n in ast.walk(_parse(path)) if isinstance(n, ast.If)
+                     and ast.unparse(n.test) == 'browser_binding_id is not None' and isinstance(n.body[0], ast.For))
+        for params in ({'stream_response': False}, {'function_calling': 'legacy'}, {'stream_response': True}):
+            lookup = AsyncMock(return_value=params)
+            run = load_async_statements(path, [check.body[0]], {
+                'message_ids': [{'model_id': 'first'}, {'model_id': 'second'}],
+                'model_id': 'first', 'entry_params': {'stream_response': True}, 'form_data': {'stream': True},
+                'model_params': lambda info: info, 'get_entry_model_info': lookup, 'HTTPException': ValueError,
+            })
+            if params.get('stream_response'):
+                await run()
+            else:
+                with self.assertRaisesRegex(ValueError, 'Browse requires streaming native tools'):
+                    await run()
+            lookup.assert_awaited_once_with('second')
+
     async def test_terminal_cwd_moves_to_context_only_for_opted_in_callers(self):
         path = SOURCE / 'utils/tools.py'
         function = next(node for node in _parse(path).body if _node_name(node) == 'get_machine_tools')
@@ -225,6 +243,9 @@ class PromptCacheContextTests(unittest.IsolatedAsyncioTestCase):
         first_prompt, first_context = await directory('/a', {})
         second_prompt, second_context = await directory('/b', {})
         self.assertEqual(first_prompt, second_prompt)
+        missing_prompt, missing_context = await directory(None, {})
+        self.assertEqual(missing_prompt, first_prompt)
+        self.assertEqual(missing_context, {})
         self.assertEqual(first_context, {'terminal_working_directory': 'Current session working directory: "/a".'})
         self.assertEqual(second_context, {'terminal_working_directory': 'Current session working directory: "/b".'})
         legacy_prompt, _ = await directory('/a', None)

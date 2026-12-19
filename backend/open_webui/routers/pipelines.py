@@ -46,8 +46,7 @@ def get_sorted_filters(model_id, models):
             or any(model_id == target_model_id for target_model_id in model['pipeline']['pipelines'])
         )
     ]
-    sorted_filters = sorted(filters, key=lambda x: x['pipeline']['priority'])
-    return sorted_filters
+    return sorted(filters, key=lambda model: (model['pipeline']['priority'], model['id']))
 
 
 async def get_openai_connection(url_idx: int) -> tuple[str, str]:

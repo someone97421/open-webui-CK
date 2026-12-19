@@ -205,12 +205,12 @@ def convert_chat_completions_to_anthropic(payload: dict, *, context_tools: dict[
                         raise ValueError('Anthropic 仅支持 function 工具调用')
                     function = call['function']
                     blocks.append(
-                        {
+                        _cache_control(call, {
                             'type': 'tool_use',
                             'id': call['id'],
                             'name': function['name'],
                             'input': _tool_input(function.get('arguments', '{}')),
-                        }
+                        })
                     )
         else:
             raise ValueError(f'不支持的消息角色: {role}')

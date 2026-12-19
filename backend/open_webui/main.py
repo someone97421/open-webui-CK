@@ -1122,16 +1122,7 @@ async def chat_completion(
             except Exception as e:
                 raise e
 
-        # Read before the fallback below can rebind model to a different one.
-        model_capabilities = ((model.get('info') or {}).get('meta') or {}).get('capabilities') or {}
-
-        # Model params: global defaults as base, per-model overrides win
-        default_model_params = copy.deepcopy(await Config.get('models.default_params', {}) or {})
-        model_info_params = merge_model_params(
-            default_model_params,
-            model_info.params.model_dump() if model_info and model_info.params else {},
-        )
-        model_info_params.pop('model_controls', None)
+        default_model_params = await Config.get('models.default_params', {}) or {}
         request_params = {key: value for key, value in (form_data.get('params') or {}).items() if value is not None}
         model_controls = request_params.pop('model_controls', {})
         if not isinstance(model_controls, dict):
@@ -1139,8 +1130,20 @@ async def chat_completion(
         model_controls = {} if form_data.get('automation_id') else model_controls
         if missing_base_model and model_controls.get(model_id):
             raise HTTPException(400, 'Model control options cannot be applied to the fallback model.')
-        if model_info_params or request_params:
-            form_data['params'] = merge_model_params(model_info_params, request_params)
+
+        def model_params(info):
+            defaults = merge_model_params(
+                default_model_params, info.params.model_dump() if info and info.params else {}
+            )
+            defaults.pop('model_controls', None)
+            params = merge_model_params(defaults, request_params)
+            # 这些是模型运行策略，不能被前端混入的用户全局偏好反向覆盖。
+            for key in ('stream_response', 'stream_delta_chunk_size', 'reasoning_tags', 'compact_token_threshold'):
+                if defaults.get(key) is not None:
+                    params[key] = defaults[key]
+            return params
+
+        entry_params = model_params(model_info)
 
         # Check base model existence for custom models
         if missing_base_model:
@@ -1149,28 +1152,6 @@ async def chat_completion(
             # Update model and form_data so routing uses the fallback model's type
             model = fallback_model
             form_data['model'] = fallback_model['id']
-
-        # Chat Params
-        stream_delta_chunk_size = form_data.get('params', {}).get('stream_delta_chunk_size')
-        reasoning_tags = form_data.get('params', {}).get('reasoning_tags')
-        compact_token_threshold = form_data.get('params', {}).get('compact_token_threshold')
-
-        # Model Params
-        if model_info_params.get('stream_response') is not None:
-            form_data['stream'] = model_info_params.get('stream_response')
-
-        # Providers only report token counts when asked, so ask on every caller's behalf.
-        if form_data.get('stream') and model_capabilities.get('usage'):
-            form_data['stream_options'] = {**(form_data.get('stream_options') or {}), 'include_usage': True}
-
-        if model_info_params.get('stream_delta_chunk_size'):
-            stream_delta_chunk_size = model_info_params.get('stream_delta_chunk_size')
-
-        if model_info_params.get('reasoning_tags') is not None:
-            reasoning_tags = model_info_params.get('reasoning_tags')
-
-        if model_info_params.get('compact_token_threshold') is not None:
-            compact_token_threshold = model_info_params.get('compact_token_threshold')
 
         # parent_id signals intent:
         #   null   → new chat (root message, no parent)
@@ -1212,7 +1193,7 @@ async def chat_completion(
         from open_webui.utils.tool_permissions import resolve_tool_approval_mode
 
         tool_approval_mode = await resolve_tool_approval_mode(
-            form_data.get('params', {}).get('tool_approval_mode'),
+            entry_params.get('tool_approval_mode'),
             is_channel_chat=chat_id.startswith('channel:'),
         )
         approval_resume = getattr(request.state, 'tool_approval_resume', None)
@@ -1256,26 +1237,24 @@ async def chat_completion(
             },
             'model': model,
             'params': {
-                'stream_delta_chunk_size': stream_delta_chunk_size,
-                'reasoning_tags': reasoning_tags,
-                'compact_token_threshold': compact_token_threshold,
-                'function_calling': (
-                    form_data.get('params', {}).get('function_calling')
-                    or model_info_params.get('function_calling')
-                    or 'native'
-                ),
+                'function_calling': entry_params.get('function_calling') or 'native',
                 'tool_approval_mode': tool_approval_mode,
                 'model_controls': model_controls,
             },
         }
 
         if browser_binding_id is not None:
-            if (
-                not form_data.get('stream')
-                or metadata['params']['function_calling'] == 'legacy'
-                or form_data.get('tools') is not None
-            ):
-                raise HTTPException(400, 'Browse requires streaming native tools without a caller-supplied tools list')
+            # 浏览器工具要求每个参与派发的模型都能流式执行原生调用。
+            for entry in message_ids:
+                selected_id = entry['model_id']
+                selected_params = (
+                    entry_params if selected_id == model_id else model_params(await get_entry_model_info(selected_id))
+                )
+                stream = selected_params.get('stream_response')
+                if stream is None:
+                    stream = form_data.get('stream')
+                if not stream or selected_params.get('function_calling') == 'legacy' or form_data.get('tools') is not None:
+                    raise HTTPException(400, 'Browse requires streaming native tools without a caller-supplied tools list')
             manager = request.app.state.browse
             manager.require_enabled()
             claims = require_login_claims(request, user.id)
@@ -1652,12 +1631,25 @@ async def chat_completion(
                     if target_id in entry_model_infos
                     else await Models.get_model_by_id(target_id)
                 )
+                # 同一请求可扇出到不同协议，不能让第一个模型的默认值或能力污染其他分支。
+                params = entry_params if metadata['model_id'] == model_id else model_params(target)
                 controls = target.params.model_dump().get('model_controls', {}) if target else {}
                 form_data['params'] = apply_model_controls(
-                    copy.deepcopy(form_data.get('params') or {}),
-                    controls,
-                    model_controls.get(form_data['model'], {}),
+                    copy.deepcopy(params), controls, model_controls.get(target_id, {})
                 )
+                if params.get('stream_response') is not None:
+                    form_data['stream'] = params['stream_response']
+                capabilities = ((model.get('info') or {}).get('meta') or {}).get('capabilities') or {}
+                if form_data.get('stream') and capabilities.get('usage'):
+                    form_data['stream_options'] = {**(form_data.get('stream_options') or {}), 'include_usage': True}
+                metadata['params'].update(
+                    stream_delta_chunk_size=params.get('stream_delta_chunk_size'),
+                    reasoning_tags=params.get('reasoning_tags'),
+                    compact_token_threshold=params.get('compact_token_threshold'),
+                    function_calling=params.get('function_calling') or 'native',
+                )
+                # 后台任务只继承入口快照，不能提前取走路由模型稍后写入的 selected_model_id。
+                request.state.metadata = dict(metadata)
                 ctx = None
                 # Saved chats load the message after approved tool calls run, so their results are kept
                 if metadata.get('assistant_message_id') and not is_saved_chat_id(metadata.get('chat_id')):
@@ -1683,8 +1675,14 @@ async def chat_completion(
                     asyncio.create_task(run_router_title_generation())
 
                 retry_budget = RetryBudget()
+                # 首次派发会把模型系统提示写入消息，供工具续聊复用；重试不能在其上再次拼接。
+                original_messages = form_data['messages']
 
                 def generate_attempt():
+                    messages = original_messages.copy()
+                    if messages and messages[0]['role'] == 'system':
+                        messages[0] = copy.deepcopy(messages[0])
+                    form_data['messages'] = messages
                     # Keep model configuration local to the matching first dispatch. Retries reload it.
                     model_infos = (
                         {target_id: target}
@@ -1850,11 +1848,13 @@ async def chat_completion(
             if fallback_model is not None and target_model_id == model_id:
                 target_model_id = fallback_model['id']
 
-            # Per-model metadata: own message_id + model
+            resolved_model = request.app.state.MODELS.get(target_model_id, model)
+            # 请求过滤器和工具会原地修改消息、附件和 request.state；仅多模型需要隔离整棵请求。
+            model_form_data = copy.deepcopy(form_data) if len(message_ids) > 1 else dict(form_data)
             per_model_metadata = {
-                **metadata,
+                **model_form_data['metadata'],
                 'model_id': assistant_message['model_id'],
-                'chat_context': copy.deepcopy(metadata['chat_context']),
+                'model': resolved_model,
                 'message_id': assistant_message_id,
                 'run_id': assistant_message['meta']['run_id'],
             }
@@ -1868,20 +1868,16 @@ async def chat_completion(
             # New replies were saved with their run; a continuation is saved before its run starts.
             await continue_assistant_message(assistant_message_id, assistant_message['meta']['run_id'])
 
-            # Per-model form_data: own model
-            model_form_data = {
-                **form_data,
-                'model': target_model_id,
-                'metadata': per_model_metadata,
-            }
-
-            # Resolve the model object for this specific model
-            resolved_model = request.app.state.MODELS.get(target_model_id, model)
+            model_form_data.update(model=target_model_id, metadata=per_model_metadata)
+            model_request = request
+            if len(message_ids) > 1:
+                state = {**request.scope['state'], 'model_id': assistant_message['model_id']}
+                model_request = Request({**request.scope, 'state': state}, receive=request.receive)
 
             # Only the first model runs chat-level background tasks;
             # subsequent models only run follow-ups.
             process = process_chat(
-                request,
+                model_request,
                 model_form_data,
                 user,
                 per_model_metadata,

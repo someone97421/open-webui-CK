@@ -278,6 +278,27 @@ def with_empty_reply_nudge(form_data: dict, empty_replies: int) -> dict:
     }
 
 
+def apply_tool_summary(messages: list[dict], previous: str | None, summary: str) -> None:
+    """更新出站副本中的已知摘要，保留检查点之前的原始历史供后续轮次使用。"""
+    current = f'[CONVERSATION SUMMARY]\n{summary}'
+    system = get_system_message(messages)
+    if system and previous:
+        old = f'[CONVERSATION SUMMARY]\n{previous}'
+        content = system['content']
+        blocks = content if isinstance(content, list) else [{'type': 'text', 'text': content}]
+        for index in range(len(blocks) - 1, -1, -1):
+            text = blocks[index].get('text', '')
+            before, match, after = text.rpartition(old)
+            if match and (not before or before.endswith('\n')) and (not after or after.startswith('\n')):
+                updated = before + current + after
+                if isinstance(content, list):
+                    system['content'] = [*blocks[:index], {**blocks[index], 'text': updated}, *blocks[index + 1:]]
+                else:
+                    system['content'] = updated
+                return
+    messages.insert(1 if system else 0, {'role': 'system', 'content': current})
+
+
 def normalize_messages_for_model(form_data: dict) -> dict:
     form_data['messages'] = strip_empty_content_blocks(form_data.get('messages', []))
     form_data['messages'] = merge_system_messages(form_data.get('messages', []))
@@ -2251,7 +2272,7 @@ async def convert_url_images_to_base64(form_data, user=None, *, media_protocol=N
                         image_url_payload['detail'] = image_url_data['detail']
                     new_content.append(
                         {
-                            'type': item['type'],
+                            **item,
                             'image_url': image_url_payload,
                         }
                     )
@@ -3448,9 +3469,10 @@ async def process_chat_payload(request, form_data, user, metadata, model, *, bro
             skill for skill in scoped_terminal_skills
             if (use_builtin_tools and model_builtin_tools.get('skills', True)) or skill['id'] in selected_terminal_ids
         ]
+        terminal_skills.sort(key=lambda skill: skill['id'])
         metadata['skill_ids'] = [*[skill.id for skill in available_skills], *[skill['id'] for skill in terminal_skills]]
 
-        for skill in sorted(terminal_skills, key=lambda skill: skill['id']):
+        for skill in terminal_skills:
             sid = skill['id']
             if skill_tools_enabled:
                 skill_manifest += format_terminal_skill_manifest_entry(skill)
@@ -3950,7 +3972,7 @@ async def process_chat_payload(request, form_data, user, metadata, model, *, bro
         if context_summary:
             summary_form_data['messages'] = add_or_update_system_message(
                 f'[CONVERSATION SUMMARY]\n{context_summary}',
-                [dict(message) for message in form_data['messages']],
+                [copy.deepcopy(m) if m.get('role') == 'system' else m for m in form_data['messages']],
                 append=True,
             )
         try:
@@ -3982,19 +4004,22 @@ async def process_chat_payload(request, form_data, user, metadata, model, *, bro
     # Added after compaction: it can summarize away the copy the model had, and it should not summarize this turn's.
     if use_builtin_tools and not metadata.get('assistant_message_id') and await memory_context_enabled(user, features):
         initial_output.extend(
-            await preload_memory(request, form_data['messages'], user, model, await get_memory_folder(user, metadata))
+            await preload_memory(
+                request, form_data['messages'], user, model, await get_memory_folder(user, metadata), metadata=metadata
+            )
         )
     for name, manifest in manifests.items():
         if name == 'terminal_working_directory' and metadata.get('assistant_message_id'):
             continue
         if get_last_tool_result(form_data['messages'], name) != manifest:
-            initial_output.extend(hidden_tool_result(name, manifest))
+            initial_output.extend(hidden_tool_result(name, manifest, metadata=metadata))
     if skill_tools_enabled and not metadata.get('assistant_message_id'):
         initial_output.extend(
             await preload_skills(
                 form_data['messages'],
                 activated_skill_ids & resolved_skill_ids,
                 metadata.get('tools', {}).get('view_skill'),
+                metadata=metadata,
             )
         )
     if initial_output:
@@ -4026,7 +4051,7 @@ async def process_chat_payload(request, form_data, user, metadata, model, *, bro
     return form_data, metadata, events, False
 
 
-async def preload_memory(request, messages: list[dict], user, model: dict, folder=None) -> list[dict]:
+async def preload_memory(request, messages: list[dict], user, model: dict, folder=None, *, metadata: dict) -> list[dict]:
     """Keep automatic recall in ordinary tool history so later turns replay it unchanged.
 
     Memories whose line is still in an earlier recall are left out, so each is sent again only once
@@ -4034,33 +4059,39 @@ async def preload_memory(request, messages: list[dict], user, model: dict, folde
     """
     sent = ''.join(f'{result}\n' for result in get_tool_results(messages, 'recall_memories'))
     result = await recall_memories(request, messages, user, model, sent=sent, folder=folder)
-    return hidden_tool_result('recall_memories', result) if result else []
+    return hidden_tool_result('recall_memories', result, metadata=metadata) if result else []
 
 
-def hidden_tool_result(name: str, result: str) -> list[dict]:
-    """Use ordinary saved tool output for internal context without displaying it in chat."""
-    call_id = output_id('fc')
+def hidden_tool_result(
+    name: str, result: str, *, metadata: dict, arguments: str = '{}', status: str = 'completed'
+) -> list[dict]:
+    # 同一问题重新生成时只有合成上下文复用调用 ID；界面输出项和真实工具仍独立编号。
+    if metadata.get('chat_id') and metadata.get('user_message_id'):
+        seed = JSONCodec.dumps([metadata['chat_id'], metadata['user_message_id'], name, arguments, result])
+        call_id = 'fc_' + hashlib.sha256(seed.encode()).hexdigest()[:24]
+    else:
+        call_id = output_id('fc')
     return [
         {
             'type': 'function_call',
-            'id': call_id,
+            'id': output_id('fc'),
             'call_id': call_id,
             'name': name,
             'hidden': True,
-            'arguments': '{}',
-            'status': 'completed',
+            'arguments': arguments,
+            'status': status,
         },
         {
             'type': 'function_call_output',
             'id': output_id('fco'),
             'call_id': call_id,
             'output': [{'type': 'input_text', 'text': result}],
-            'status': 'completed',
+            'status': status,
         },
     ]
 
 
-async def preload_skills(messages: list[dict], skill_ids: set[str], tool: dict | None) -> list[dict]:
+async def preload_skills(messages: list[dict], skill_ids: set[str], tool: dict | None, *, metadata: dict) -> list[dict]:
     """Record explicit activation as ordinary tool history for saved and temporary chats."""
     if not tool or not skill_ids:
         return []
@@ -4081,27 +4112,11 @@ async def preload_skills(messages: list[dict], skill_ids: set[str], tool: dict |
     output = []
     for skill_id in sorted(skill_ids - loaded):
         result = await tool['callable'](id=skill_id)
-        call_id = output_id('fc')
-        status = 'failed' if _is_tool_result_error(result) else 'completed'
         output.extend(
-            [
-                {
-                    'type': 'function_call',
-                    'id': call_id,
-                    'call_id': call_id,
-                    'name': 'view_skill',
-                    'hidden': True,
-                    'arguments': JSONCodec.dumps({'id': skill_id}),
-                    'status': status,
-                },
-                {
-                    'type': 'function_call_output',
-                    'id': output_id('fco'),
-                    'call_id': call_id,
-                    'output': [{'type': 'input_text', 'text': result}],
-                    'status': status,
-                },
-            ]
+            hidden_tool_result(
+                'view_skill', result, metadata=metadata, arguments=JSONCodec.dumps({'id': skill_id}),
+                status='failed' if _is_tool_result_error(result) else 'completed',
+            )
         )
     return output
 
@@ -7027,7 +7042,10 @@ async def streaming_chat_response_handler(response, ctx):
                 output_start = len(prior_output)
 
                 def generate_first_round(empty_replies):
-                    return generate_chat_completion(request, with_empty_reply_nudge(form_data, empty_replies), user)
+                    # 首次派发已将模型提示写入本轮消息，断流或空回复重试不再叠加。
+                    return generate_chat_completion(
+                        request, with_empty_reply_nudge(form_data, empty_replies), user, bypass_system_prompt=True
+                    )
 
                 retry_response, round_notice = await stream_round(
                     response, form_data, generate_first_round, ctx.get('retry_budget') or RetryBudget()
@@ -7522,10 +7540,7 @@ async def streaming_chat_response_handler(response, ctx):
                                     None,
                                 )
                                 if context_summary:
-                                    request_messages.insert(
-                                        1 if request_messages and request_messages[0].get('role') == 'system' else 0,
-                                        {'role': 'system', 'content': f'[CONVERSATION SUMMARY]\n{context_summary}'},
-                                    )
+                                    apply_tool_summary(request_messages, metadata.get('context_summary'), context_summary)
                                 return request_messages
 
                             new_form_data['messages'] = get_request_messages(messages)
@@ -7539,12 +7554,6 @@ async def streaming_chat_response_handler(response, ctx):
                                     and message.get('content') == user_prompt.get('content')
                                 ]
                                 summary_form_data = None
-                                if not filter_functions and not task_attachment_refs:
-                                    summary_form_data = normalize_messages_for_model(
-                                        await convert_url_images_to_base64(
-                                            {**new_form_data}, user=user, media_protocol=task_protocol, metadata=metadata,
-                                        )
-                                    )
                                 try:
                                     # Summarize the user's text, then restore source context for the model.
                                     for message, _ in user_messages:
@@ -7554,6 +7563,13 @@ async def streaming_chat_response_handler(response, ctx):
                                         )
                                     split = await split_messages(messages, metadata)
                                     if split.compacted:
+                                        if not filter_functions and not task_attachment_refs:
+                                            summary_form_data = normalize_messages_for_model(
+                                                await convert_url_images_to_base64(
+                                                    {**new_form_data, 'messages': [dict(m) for m in new_form_data['messages']]},
+                                                    user=user, media_protocol=task_protocol, metadata=metadata,
+                                                )
+                                            )
                                         item = {
                                             'type': 'open_webui:context_compaction',
                                             'id': output_id('cc'),

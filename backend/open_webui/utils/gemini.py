@@ -256,6 +256,8 @@ def convert_chat_completions_to_gemini(
     """接收含模型和 OpenAI messages 的请求。model 与 stream 由调用方用于选路。"""
     contents = []
     result = {'contents': contents}
+    if cached_content := payload.get('cachedContent', payload.get('cached_content')):
+        result['cachedContent'] = cached_content
     system = []
     model = _model_name(payload.get('model') or '')
     context_tools = context_tools or {}

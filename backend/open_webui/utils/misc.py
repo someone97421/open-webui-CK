@@ -250,6 +250,8 @@ def is_user_text_part(item: object) -> bool:
 def get_content_from_message(message: dict) -> str | None:
     content = message.get('content')
     if isinstance(content, list):
+        if message.get('role') == 'system':
+            return '\n'.join(item['text'] for item in content if isinstance(item, dict) and item.get('type') == 'text')
         for item in content:
             if is_user_text_part(item):
                 return item.get('text')
@@ -900,27 +902,25 @@ def merge_system_messages(messages: list[dict]) -> list[dict]:
     insert their own system message; this function consolidates
     them.
     """
-    system_contents: list[str] = []
+    system_blocks = []
     other_messages: list[dict] = []
 
     for message in messages:
         if message.get('role') == 'system':
             content = message.get('content')
             if isinstance(content, list):
-                content = '\n'.join(
-                    item['text'] for item in content if isinstance(item, dict) and item.get('type') == 'text'
-                )
-            else:
-                content = get_content_from_message(message)
-            if content:
-                system_contents.append(content)
+                system_blocks.extend(dict(item) for item in content if isinstance(item, dict) and item.get('type') == 'text')
+            elif text := get_content_from_message(message):
+                system_blocks.append({'type': 'text', 'text': text})
         else:
             other_messages.append(message)
 
-    if not system_contents:
+    if not system_blocks:
         return other_messages
 
-    merged = {'role': 'system', 'content': '\n'.join(system_contents)}
+    # 显式缓存断点属于对应文本块；没有断点时仍发送原有的合并字符串。
+    marked = any('cache_control' in block for block in system_blocks)
+    merged = {'role': 'system', 'content': system_blocks if marked else '\n'.join(b['text'] for b in system_blocks)}
     return [merged, *other_messages]
 
 
@@ -929,6 +929,9 @@ def update_message_content(message: dict, content: str, append: bool = True) -> 
         parts = message['content']
         for item in reversed(parts) if append else parts:
             if item['type'] == 'text':
+                if append and 'cache_control' in item:
+                    parts.append({'type': 'text', 'text': content})
+                    break
                 item['text'] = f'{item["text"]}\n{content}' if append else f'{content}\n{item["text"]}'
                 break
         else:

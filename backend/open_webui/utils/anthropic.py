@@ -254,7 +254,7 @@ def convert_anthropic_payload_to_chat_completions(
                         )
                 elif block_type == 'tool_use':
                     tool_calls.append(
-                        {
+                        _copy_cache_control(block, {
                             'id': block.get('id', ''),
                             'type': 'function',
                             'function': {
@@ -265,7 +265,7 @@ def convert_anthropic_payload_to_chat_completions(
                                     else str(block.get('input', '{}'))
                                 ),
                             },
-                        }
+                        })
                     )
                 elif block_type == 'tool_result':
                     # Tool results become separate tool messages in OpenAI format
@@ -375,11 +375,11 @@ def convert_anthropic_payload_to_chat_completions(
                             )
 
                     messages.append(
-                        {
+                        _copy_cache_control(block, {
                             'role': 'tool',
                             'tool_call_id': block.get('tool_use_id', ''),
                             'content': tool_content,
-                        }
+                        })
                     )
 
             # Build the message
