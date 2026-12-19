@@ -166,6 +166,73 @@ class PromptCacheProtocolTests(unittest.TestCase):
         self.assertNotIn('prompt_cache_key', default)
         self.assertNotIn('prompt_cache_retention', default)
 
+    def test_responses_chat_identity_and_prefix_survive_tool_rounds_and_replay(self):
+        base = [{'role': 'system', 'content': '项目说明'}, {'role': 'user', 'content': '检查文件'}]
+        meta = {'chat_id': 'chat-original', 'session_id': 'socket-one', 'message_id': 'reply-one'}
+        tools = [{'type': 'function', 'function': {'name': name}} for name in ('search', 'read_file')]
+        call, result = tool_pair('c1', 'read_file', '图片', arguments='{"path":"a.png"}')
+        result['output'].append({'type': 'input_image', 'image_url': 'data:image/png;base64,YQ=='})
+        rounds = [
+            tool_pair('ctx', 'recall_memories', '上下文', hidden=True),
+            [{'type': 'reasoning', 'id': 'rs_1', 'summary': [], 'encrypted_content': 'opaque'}, call, result],
+            tool_pair('c2', 'search', '结果'),
+        ]
+        messages = list(base)
+        history = []
+        previous = None
+        for items in rounds:
+            history.extend(items)
+            messages.extend(convert_output_to_messages(items, raw=True, flatten_tool_images=True))
+            headers = {}
+            current = route_payload({
+                'model': 'gpt-6.3-astra', 'messages': process_messages_with_output(messages),
+                'metadata': meta, 'tools': tools,
+            }, 'responses', request_headers=headers)
+            if previous:
+                self.assertEqual(previous['input'], current['input'][:len(previous['input'])])
+                self.assertEqual(previous['tools'], current['tools'])
+                self.assertEqual(previous.get('prompt_cache_key'), current.get('prompt_cache_key'))
+            previous = current
+
+        replay = route_payload({
+            'model': 'gpt-6.3-astra', 'tools': tools[::-1],
+            'messages': process_messages_with_output([
+                *base, {'role': 'assistant', 'output': history}, {'role': 'user', 'content': '继续'},
+            ]),
+            'metadata': {**meta, 'session_id': 'socket-two', 'message_id': 'reply-two'},
+        }, 'responses')
+        self.assertEqual(previous['input'], replay['input'][:-1])
+        self.assertEqual(previous['tools'], replay['tools'])
+        self.assertIn('prompt_cache_key', previous)
+        self.assertEqual(headers['session_id'], previous['prompt_cache_key'])
+        self.assertEqual(replay['prompt_cache_key'], previous['prompt_cache_key'])
+        self.assertNotIn('chat-original', replay['prompt_cache_key'])
+        self.assertNotIn('prompt_cache_retention', replay)
+
+    def test_responses_automatic_identity_is_scoped_to_chat_and_respects_overrides(self):
+        meta = {'chat_id': 'chat-one'}
+        form = {'model': 'gpt-6.3-astra', 'messages': [{'role': 'user', 'content': 'hi'}], 'metadata': meta}
+        key = route_payload(form, 'responses')['prompt_cache_key']
+        self.assertNotEqual(key, route_payload(form, 'responses', user_id='other')['prompt_cache_key'])
+        other = {**form, 'metadata': {'chat_id': 'chat-two'}}
+        self.assertNotEqual(key, route_payload(other, 'responses')['prompt_cache_key'])
+        self.assertNotIn('prompt_cache_key', form)
+        for protocol, metadata, media in [
+            ('chat', meta, False), ('messages', meta, False), ('gemini', meta, False),
+            ('responses', {}, False), ('responses', {**meta, 'task': 'context_compaction'}, False),
+            ('responses', meta, True),
+        ]:
+            headers = {}
+            routed = route_payload({**form, 'metadata': metadata}, protocol, request_headers=headers, media_inference=media)
+            self.assertNotIn('prompt_cache_key', routed)
+            self.assertNotIn('session_id', headers)
+        headers = {'Session-Id': 'configured'}
+        routed = route_payload(form, 'responses', request_headers=headers)
+        self.assertEqual(headers, {'Session-Id': 'configured'})
+        self.assertNotIn('prompt_cache_key', routed)
+        explicit = route_payload({**form, 'prompt_cache_key': 'explicit'}, 'responses', request_headers={})
+        self.assertEqual(explicit['prompt_cache_key'], 'explicit')
+
     def test_tool_definitions_sort_without_moving_native_slots_or_tool_history(self):
         alpha = {'type': 'function', 'function': {'name': 'alpha'}}
         zulu = {'type': 'function', 'function': {'name': 'zulu', 'cache_control': {'type': 'ephemeral'}}}

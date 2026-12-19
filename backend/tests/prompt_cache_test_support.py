@@ -9,6 +9,7 @@ from copy import deepcopy
 from pathlib import Path
 from types import SimpleNamespace
 from urllib.parse import quote, urlsplit
+from uuid import NAMESPACE_URL, uuid5
 
 
 SOURCE = Path(__file__).resolve().parents[1] / 'open_webui'
@@ -100,12 +101,16 @@ def _compile_route_preprocessing():
 _ROUTE_PREPROCESSING = _compile_route_preprocessing()
 
 
-def route_payload(form_data, api_type):
+def route_payload(form_data, api_type, *, user_id='test-user', request_headers=None, media_inference=False):
     namespace = {
         'form_data': form_data,
         'api_config': {'api_type': api_type},
         'url': 'https://relay.example.invalid/v1',
-        'headers': {},
+        'headers': request_headers if request_headers is not None else {},
+        'user': SimpleNamespace(id=user_id),
+        'media_inference': media_inference,
+        'NAMESPACE_URL': NAMESPACE_URL,
+        'uuid5': uuid5,
         'key': '',
         'is_messages': api_type == 'messages',
         'is_gemini': api_type == 'gemini',

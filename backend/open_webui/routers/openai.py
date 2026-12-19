@@ -7,6 +7,7 @@ import time
 from contextlib import aclosing
 from typing import Optional
 from urllib.parse import quote, urlparse
+from uuid import NAMESPACE_URL, uuid5
 
 import aiohttp
 from aiocache import cached
@@ -1815,6 +1816,20 @@ async def generate_chat_completion_with_lookup(request, form_data, user, get_mod
     omit_reasoning = omit_reasoning_params(payload)
     if isinstance(payload.get('tools'), list):
         payload['tools'] = _sort_function_tool_definitions(payload['tools'])
+
+    # Socket ID 会随重连变化；同一聊天的首轮、工具续聊及重试共用稳定的匿名标识。
+    if (
+        is_responses
+        and not media_inference
+        and metadata
+        and metadata.get('chat_id')
+        and not metadata.get('task')
+        and 'prompt_cache_key' not in payload
+        and not any(name.lower().replace('-', '_') in {'session_id', 'conversation_id'} for name in headers)
+    ):
+        session_id = str(uuid5(NAMESPACE_URL, f"open-webui:{user.id}:{metadata['chat_id']}"))
+        payload['prompt_cache_key'] = session_id
+        headers['session_id'] = session_id
 
     requested_model = payload.get('model')
     is_streaming_request = bool(payload.get('stream', False))
