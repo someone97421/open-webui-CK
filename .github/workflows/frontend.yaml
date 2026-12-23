@@ -1,8 +1,5 @@
 name: 前端构建验证
 
-permissions:
-  contents: read
-
 on:
   workflow_dispatch:
 
