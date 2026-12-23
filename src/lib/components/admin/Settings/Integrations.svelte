@@ -1,4 +1,5 @@
 <script lang="ts">
+	import { getAccessToken, hasSession } from '$lib/stores/session';
 	import { toast } from 'svelte-sonner';
 	import { createEventDispatcher, onMount, getContext, tick } from 'svelte';
 	import { v4 as uuidv4 } from 'uuid';
@@ -62,7 +63,7 @@
 	};
 
 	const updateHandler = async () => {
-		const res = await setToolServerConnections(localStorage.token, {
+		const res = await setToolServerConnections(getAccessToken(), {
 			TOOL_SERVER_CONNECTIONS: servers
 		}).catch((err) => {
 			toast.error($i18n.t('Failed to save connections'));
@@ -75,7 +76,7 @@
 	};
 
 	const saveTerminalServers = async () => {
-		const res = await setMachineConnections(localStorage.token, {
+		const res = await setMachineConnections(getAccessToken(), {
 			MACHINE_CONNECTIONS: terminalConnections
 		}).catch((err) => {
 			toast.error($i18n.t('Failed to save terminal servers'));
@@ -87,7 +88,7 @@
 			await config.set(await getBackendConfig());
 
 			// Refresh the machines store so changes are reflected immediately
-			const token = localStorage.token;
+			const token = getAccessToken();
 			const userId = $user?.id;
 			const systemEntries = await Promise.all((await getMachines(token)).map(async (t) => {
 				const url = `${WEBUI_API_BASE_URL}/machines/${encodeURIComponent(t.id)}`;
@@ -100,7 +101,7 @@
 					features: t.features ?? (t.template_id ? {} : await getMachineFeatures({ baseUrl: url, key: token }))
 				};
 			}));
-			if ($user?.id !== userId || localStorage.token !== token) return;
+			if ($user?.id !== userId || !hasSession()) return;
 			machines.set(systemEntries as any);
 		}
 	};
@@ -123,11 +124,11 @@
 	};
 
 	onMount(async () => {
-		const res = await getToolServerConnections(localStorage.token);
+		const res = await getToolServerConnections(getAccessToken());
 		servers = res.TOOL_SERVER_CONNECTIONS as ToolServerConnection[];
 
 		try {
-			const terminalRes = await getMachineConnections(localStorage.token);
+			const terminalRes = await getMachineConnections(getAccessToken());
 			if (terminalRes?.MACHINE_CONNECTIONS) {
 				terminalConnections = terminalRes.MACHINE_CONNECTIONS as MachineConnection[];
 				showAddTerminalModal = addMachine === 'url';

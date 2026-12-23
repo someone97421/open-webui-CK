@@ -1,3 +1,4 @@
+import { getAccessToken } from '$lib/stores/session';
 import { get } from 'svelte/store';
 import { selectedMachineId, selectedFolder, chatId } from '$lib/stores';
 import { WEBUI_BASE_URL } from '$lib/constants';
@@ -287,7 +288,7 @@ export const submitTaskInput = async (
 	const res = await fetch(`${WEBUI_BASE_URL}/api/tasks/${encodeURIComponent(taskId)}/input`, {
 		method: 'POST',
 		signal: AbortSignal.timeout(15000),
-		headers: { Authorization: `Bearer ${token}`, 'Content-Type': 'application/json' },
+		headers: { ...(token && { Authorization: `Bearer ${token}` }), 'Content-Type': 'application/json' },
 		body: JSON.stringify(input)
 	});
 	if (!res.ok) throw { ...(await res.json()), status: res.status };
@@ -300,7 +301,7 @@ export const getTaskInputStatus = async (
 	const query = new URLSearchParams({ chat_id: chatId, message_id: messageId });
 	const res = await fetch(`${WEBUI_BASE_URL}/api/tasks/${encodeURIComponent(taskId)}/input/${encodeURIComponent(inputId)}?${query}`, {
 		signal: AbortSignal.timeout(15000),
-		headers: { Authorization: `Bearer ${token}` }
+		headers: { ...(token && { Authorization: `Bearer ${token}` }) }
 	});
 	if (!res.ok) throw { ...(await res.json()), status: res.status };
 	return res.json();
@@ -311,7 +312,10 @@ export const resumeTemporaryChat = async (token: string, chatId: string, session
 		`${WEBUI_BASE_URL}/api/v1/chats/${encodeURIComponent(chatId)}/runs/resume`,
 		{
 			method: 'POST',
-			headers: { Authorization: `Bearer ${token}`, 'Content-Type': 'application/json' },
+			headers: {
+				...(token && { Authorization: `Bearer ${token}` }),
+				'Content-Type': 'application/json'
+			},
 			body: JSON.stringify({ session_id: sessionId })
 		}
 	);
@@ -393,7 +397,7 @@ export const generateTitle = async (
 		headers: {
 			Accept: 'application/json',
 			'Content-Type': 'application/json',
-			Authorization: `Bearer ${token}`
+			...(token && { Authorization: `Bearer ${token}` })
 		},
 		body: JSON.stringify({
 			model: model,
@@ -465,7 +469,7 @@ export const generateTags = async (
 		headers: {
 			Accept: 'application/json',
 			'Content-Type': 'application/json',
-			Authorization: `Bearer ${token}`
+			...(token && { Authorization: `Bearer ${token}` })
 		},
 		body: JSON.stringify({
 			model: model,
@@ -537,7 +541,7 @@ export const generateEmoji = async (
 		headers: {
 			Accept: 'application/json',
 			'Content-Type': 'application/json',
-			Authorization: `Bearer ${token}`
+			...(token && { Authorization: `Bearer ${token}` })
 		},
 		body: JSON.stringify({
 			model: model,
@@ -587,7 +591,7 @@ export const generateQueries = async (
 		headers: {
 			Accept: 'application/json',
 			'Content-Type': 'application/json',
-			Authorization: `Bearer ${token}`
+			...(token && { Authorization: `Bearer ${token}` })
 		},
 		body: JSON.stringify({
 			model: model,
@@ -660,7 +664,7 @@ export const generateAutoCompletion = async (
 		headers: {
 			Accept: 'application/json',
 			'Content-Type': 'application/json',
-			Authorization: `Bearer ${token}`
+			...(token && { Authorization: `Bearer ${token}` })
 		},
 		body: JSON.stringify({
 			model: model,
@@ -731,7 +735,7 @@ export const generateMoACompletion = async (
 		headers: {
 			Accept: 'application/json',
 			'Content-Type': 'application/json',
-			Authorization: `Bearer ${token}`
+			...(token && { Authorization: `Bearer ${token}` })
 		},
 		body: JSON.stringify({
 			model: model,
@@ -1071,7 +1075,7 @@ export const getUsage = async (token: string = '') => {
 };
 
 export const getBackendConfig = async (
-	token: string = typeof window !== 'undefined' ? localStorage.getItem('token') ?? '' : ''
+	token: string = getAccessToken()
 ) => {
 	let error = null;
 
@@ -1159,7 +1163,7 @@ export const getVersion = async (token: string) => {
 		method: 'GET',
 		headers: {
 			'Content-Type': 'application/json',
-			Authorization: `Bearer ${token}`
+			...(token && { Authorization: `Bearer ${token}` })
 		}
 	})
 		.then(async (res) => {
@@ -1186,7 +1190,7 @@ export const getVersionUpdates = async (token: string) => {
 		method: 'GET',
 		headers: {
 			'Content-Type': 'application/json',
-			Authorization: `Bearer ${token}`
+			...(token && { Authorization: `Bearer ${token}` })
 		}
 	})
 		.then(async (res) => {
@@ -1237,7 +1241,7 @@ export const getEvents = async (
 		method: 'GET',
 		headers: {
 			'Content-Type': 'application/json',
-			Authorization: `Bearer ${token}`
+			...(token && { Authorization: `Bearer ${token}` })
 		}
 	})
 		.then(async (res) => {
@@ -1264,7 +1268,7 @@ export const getEventWebhooks = async (token: string): Promise<EventWebhook[]> =
 		method: 'GET',
 		headers: {
 			'Content-Type': 'application/json',
-			Authorization: `Bearer ${token}`
+			...(token && { Authorization: `Bearer ${token}` })
 		}
 	})
 		.then(async (res) => {
@@ -1294,7 +1298,7 @@ export const createEventWebhook = async (
 		method: 'POST',
 		headers: {
 			'Content-Type': 'application/json',
-			Authorization: `Bearer ${token}`
+			...(token && { Authorization: `Bearer ${token}` })
 		},
 		body: JSON.stringify(webhook)
 	})
@@ -1326,7 +1330,7 @@ export const updateEventWebhook = async (
 		method: 'PUT',
 		headers: {
 			'Content-Type': 'application/json',
-			Authorization: `Bearer ${token}`
+			...(token && { Authorization: `Bearer ${token}` })
 		},
 		body: JSON.stringify(webhook)
 	})
@@ -1354,7 +1358,7 @@ export const deleteEventWebhook = async (token: string, id: string) => {
 		method: 'DELETE',
 		headers: {
 			'Content-Type': 'application/json',
-			Authorization: `Bearer ${token}`
+			...(token && { Authorization: `Bearer ${token}` })
 		}
 	})
 		.then(async (res) => {

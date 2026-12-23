@@ -51,6 +51,11 @@
 	let settleTimers: number[] = [];
 	let resolvedMaxHeight = maxHeight ?? DEFAULT_MAX_HEIGHT;
 	let lastContentHeight = 0;
+	let heightConstrained = false;
+	$: if (show) {
+		resolvedMaxHeight = effectiveMaxHeight;
+		schedulePositionUpdate();
+	}
 
 	/** Svelte action: moves the node to document.body and keeps it positioned as it resizes */
 	function portal(node: HTMLElement) {
@@ -64,6 +69,9 @@
 		});
 		resizeObserver.observe(node);
 
+		const triggerResizeObserver = new ResizeObserver(positionContent);
+		if (triggerEl) triggerResizeObserver.observe(anchorElement ?? triggerEl);
+
 		// Items can render after the menu opens, e.g. an async list.
 		const mutationObserver = new MutationObserver(markMenuItems);
 		mutationObserver.observe(node, { childList: true, subtree: true });
@@ -72,6 +80,13 @@
 			destroy() {
 				resizeObserver.disconnect();
 				mutationObserver.disconnect();
+				triggerResizeObserver.disconnect();
+				mutationObserver?.disconnect();
+				window.removeEventListener('click', handleOutsideInteraction, true);
+				window.removeEventListener('dragstart', handleOutsideInteraction, true);
+				window.removeEventListener('keydown', handleKeydown);
+				window.removeEventListener('scroll', positionContent, true);
+				window.removeEventListener('resize', positionContent);
 				lastContentHeight = 0;
 				if (node.parentNode) {
 					node.parentNode.removeChild(node);
@@ -130,7 +145,11 @@
 	 */
 	function naturalContentHeight() {
 		if (!contentEl) return 0;
-		return Math.max(contentEl.scrollHeight || 0, contentEl.offsetHeight || 0);
+		const previousMaxHeight = contentEl.style.maxHeight;
+		contentEl.style.maxHeight = effectiveMaxHeight;
+		const height = Math.max(contentEl.scrollHeight || 0, contentEl.getBoundingClientRect().height);
+		contentEl.style.maxHeight = previousMaxHeight;
+		return height;
 	}
 
 	function visualViewportRect() {
@@ -177,6 +196,18 @@
 			openAbove = false;
 		}
 
+		const pane = (anchorElement ?? triggerEl)
+			.closest('[data-panel-group]')
+			?.getBoundingClientRect();
+		if (pane) {
+			const fitsAboveInPane = rect.top - Math.max(pane.top, 0) - sideOffset >= contentHeight;
+			const fitsBelowInPane =
+				Math.min(pane.bottom, window.innerHeight) - rect.bottom - sideOffset >= contentHeight;
+			if (openAbove ? !fitsAboveInPane && fitsBelowInPane : !fitsBelowInPane && fitsAboveInPane) {
+				openAbove = !openAbove;
+			}
+		}
+
 		if (openAbove) {
 			let bottom = window.innerHeight - rect.top + effectiveSideOffset;
 			if (anchorPoint && contentHeight && bottom + contentHeight + 8 > window.innerHeight) {
@@ -193,8 +224,8 @@
 			contentEl.style.bottom = 'auto';
 		}
 
+		const contentWidth = contentEl.offsetWidth || 0;
 		if (anchorPoint) {
-			const contentWidth = contentEl.offsetWidth || 0;
 			const pad = 8;
 			let left = rect.left;
 			if (left + contentWidth + pad > window.innerWidth) {
@@ -206,7 +237,6 @@
 		} else if (align === 'end') {
 			let right = window.innerWidth - rect.right;
 			// Shift if overflowing left edge
-			const contentWidth = contentEl.offsetWidth || 0;
 			if (right + contentWidth > window.innerWidth) {
 				right = window.innerWidth - contentWidth - 16;
 			}
@@ -215,7 +245,6 @@
 		} else {
 			let left = rect.left;
 			// Shift if overflowing right edge
-			const contentWidth = contentEl.offsetWidth || 0;
 			if (left + contentWidth + 16 > window.innerWidth) {
 				left = window.innerWidth - contentWidth - 16;
 			}
@@ -249,21 +278,32 @@
 			openAbove = false;
 		}
 
+		const pane = (anchorElement ?? triggerEl)
+			.closest('[data-panel-group]')
+			?.getBoundingClientRect();
+		if (pane) {
+			const fitsAboveInPane =
+				rect.top - Math.max(pane.top, viewport.top + pad) - sideOffset >= contentHeight;
+			const fitsBelowInPane =
+				Math.min(pane.bottom, viewportBottom - pad) - rect.bottom - sideOffset >= contentHeight;
+			if (openAbove ? !fitsAboveInPane && fitsBelowInPane : !fitsBelowInPane && fitsAboveInPane) {
+				openAbove = !openAbove;
+			}
+		}
+
 		const availableHeight = Math.max(0, openAbove ? spaceAbove : spaceBelow);
 		const constrainedHeight = contentHeight
 			? Math.min(contentHeight, availableHeight)
 			: contentHeight;
 		const preferredTop = openAbove
-			? rect.top - constrainedHeight - effectiveSideOffset
-			: rect.bottom + effectiveSideOffset;
-		const contentWidth = Math.max(contentEl.scrollWidth || 0, contentEl.offsetWidth || 0);
-		const preferredLeft = anchorPoint
-			? rect.left + contentWidth + pad > viewportRight
-				? rect.left - contentWidth
-				: rect.left
-			: align === 'end' && contentWidth
-				? rect.right - contentWidth
-				: rect.left;
+			? rect.top - constrainedHeight - sideOffset
+			: rect.bottom + sideOffset;
+		const contentWidth = Math.max(
+			contentEl.scrollWidth || 0,
+			parseFloat(getComputedStyle(contentEl).width) || 0
+		);
+		const alignRight = (align === 'end') !== (document.documentElement.dir === 'rtl');
+		const preferredLeft = alignRight && contentWidth ? rect.right - contentWidth : rect.left;
 		const maxLeft = contentWidth ? viewportRight - contentWidth - pad : preferredLeft;
 
 		const top = Math.max(
@@ -287,6 +327,7 @@
 	}
 
 	function positionContent() {
+		if (!show) return;
 		if (visualViewportAware) {
 			positionContentVisualViewport();
 		} else {

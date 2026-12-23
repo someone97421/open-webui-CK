@@ -1,4 +1,5 @@
 <script lang="ts">
+	import { getAccessToken } from '$lib/stores/session';
 	import ModelSettingsLabel from './ModelSettingsLabel.svelte';
 	import { getContext, onMount } from 'svelte';
 	import type { AppLayoutContext } from '$lib/types';
@@ -71,7 +72,7 @@
 		selectedItems = [...selectedItems, fileItem];
 
 		try {
-			const uploadedFile = await uploadFile(localStorage.token, file);
+			const uploadedFile = await uploadFile(getAccessToken(), file);
 
 			if (uploadedFile) {
 				console.log('File upload completed:', {

@@ -1,4 +1,7 @@
 <script lang="ts">
+	import { getAccessToken } from '$lib/stores/session';
+	import { canUseNotificationTargets } from '$lib/utils/settings-access';
+	import { CONTROL_LABELS } from '$lib/utils/ui-visibility';
 	import english from '$lib/i18n/locales/en-US/translation.json';
 	import {
 		buildSettingsSearchIndex,
@@ -13,7 +16,15 @@
 	import { getContext, onMount, tick } from 'svelte';
 	import type { Writable } from 'svelte/store';
 	import { toast } from 'svelte-sonner';
-	import { config, mobile, settings, sidebarWidth, user, visibleControls } from '$lib/stores';
+	import {
+		config,
+		mobile,
+		settings,
+		sidebarWidth,
+		user,
+		visibleControls,
+		WEBUI_NAME
+	} from '$lib/stores';
 	import type { SettingsModalRequest } from '$lib/stores';
 	import { getUserSettings, updateUserSettings } from '$lib/apis/users';
 	import { getBackendConfig } from '$lib/apis';
@@ -67,7 +78,7 @@
 	};
 
 	const loadPersonalUiSettings = async () => {
-		const userSettings = await getUserSettings(localStorage.token, true).catch((error) => {
+		const userSettings = await getUserSettings(getAccessToken(), true).catch((error) => {
 			console.error(error);
 			return null;
 		});
@@ -204,6 +215,13 @@
 			id: 'general',
 			titleKey: 'settings.personal.general.title',
 			title: $i18n.t('settings.personal.general.title'),
+			searchKeys: [
+				'settings.personal.general.themeColors.background',
+				'settings.personal.general.themeColors.text',
+				...($i18n.dir($i18n.language) === 'rtl'
+					? ['Layout direction', 'Right to left', 'Left to right']
+					: [])
+			],
 			searchPrefixes: [
 				'settings.personal.general.sections.themeAndLanguage.',
 				'settings.personal.general.theme',
@@ -223,6 +241,7 @@
 			id: 'account',
 			titleKey: 'settings.personal.account.title',
 			title: $i18n.t('settings.personal.account.title'),
+			searchKeys: ['Advanced', 'User Variables'],
 			searchPrefixes: [
 				'settings.personal.account.',
 				'settings.personal.general.sections.systemPrompt.',
@@ -242,6 +261,9 @@
 			id: 'notifications',
 			titleKey: 'settings.personal.notifications.title',
 			title: $i18n.t('settings.personal.notifications.title'),
+			searchKeys: canUseNotificationTargets({ user: $user, config: $config })
+				? ['Webhook', 'Target ID for notify']
+				: [],
 			searchPrefixes: ['settings.personal.notifications.']
 		},
 		{
@@ -260,6 +282,19 @@
 			id: 'usage',
 			titleKey: 'settings.personal.usage.title',
 			title: $i18n.t('settings.personal.usage.title'),
+			searchKeys: [
+				'Lifetime tokens',
+				'Peak tokens',
+				'Longest active chat',
+				'Current streak',
+				'Longest streak',
+				'Token activity',
+				'Average tokens per chat',
+				'Average messages per active day',
+				'User messages',
+				'Assistant messages',
+				'Total chats'
+			],
 			searchPrefixes: ['settings.personal.usage.']
 		},
 		{
@@ -275,6 +310,7 @@
 			id: 'admin:general',
 			titleKey: 'settings.admin.general.title',
 			title: $i18n.t('settings.admin.general.title'),
+			searchKeys: ['Add webhook', 'Send events for'],
 			searchPrefixes: [
 				'settings.admin.general.version.',
 				'settings.admin.general.checkForUpdates.',
@@ -289,6 +325,13 @@
 			id: 'admin:authentication',
 			titleKey: 'settings.admin.authentication.title',
 			title: $i18n.t('settings.admin.authentication.title'),
+			searchKeys: [
+				'Multi-factor authentication',
+				'MFA',
+				'Require an authenticator for all users',
+				'Allow OAuth sign-in without an authenticator',
+				'Allow trusted-header sign-in without an authenticator'
+			],
 			searchPrefixes: ['settings.admin.authentication.']
 		},
 		{
@@ -307,12 +350,13 @@
 			id: 'admin:teams',
 			titleKey: 'Teams',
 			title: $i18n.t('Teams'),
-			searchPrefixes: []
+			searchPrefixes: ['settings.team.']
 		},
 		{
 			id: 'admin:features',
 			titleKey: 'settings.admin.features.title',
 			title: $i18n.t('settings.admin.features.title'),
+			searchKeys: ['Chats', 'Notifications', 'Skills'],
 			searchPrefixes: [
 				'settings.admin.general.sections.features.',
 				'settings.admin.general.communitySharing.',
@@ -326,14 +370,19 @@
 				'settings.admin.general.skillPreviewMaxChars.',
 				'settings.admin.general.viewChatMaxChars.',
 				'settings.admin.general.toolOutputMaxChars.',
+				'settings.admin.general.toolSandbox',
 				'settings.admin.general.notes.',
 				'settings.admin.general.comments.',
 				'settings.admin.general.notifications.',
 				'settings.admin.general.channels.',
 				'settings.admin.general.encryptedChannels.',
 				'settings.admin.general.modelResponseMode.',
+				'settings.admin.general.teams.',
+				'settings.admin.general.tasks.',
+				'settings.admin.general.canvas.',
+				'settings.admin.general.artifacts.',
 				'settings.admin.general.apps.',
-				'settings.admin.general.calendar.',
+				'settings.admin.general.calendar',
 				'settings.admin.general.automations.',
 				'settings.admin.general.automationWebhooks.',
 				'settings.admin.general.automationCodeTimeout.',
@@ -351,6 +400,7 @@
 				'settings.admin.interface.toolPermissions',
 				'settings.admin.interface.toolSearch',
 				'settings.admin.interface.programmaticToolCalling',
+				'settings.admin.interface.availableVariables.',
 				'settings.admin.interface.visualizationPrompt.'
 			]
 		},
@@ -358,6 +408,7 @@
 			id: 'admin:system-model',
 			titleKey: 'settings.admin.systemModel.title',
 			title: $i18n.t('settings.admin.systemModel.title'),
+			searchKeys: ['Chats', 'Search', 'Input', 'Prompts'],
 			searchPrefixes: [
 				// $i18n.t('settings.admin.interface.sections.generation.title')
 				'settings.admin.interface.sections.generation.',
@@ -370,6 +421,7 @@
 				'settings.admin.interface.autocompleteGeneration',
 				'settings.admin.interface.retrievalQueryGeneration.',
 				'settings.admin.interface.webSearchQueryGeneration.',
+				'settings.admin.interface.queryGenerationModel.',
 				'settings.admin.interface.queryGenerationPrompt.',
 				'settings.admin.interface.imagePromptGenerationPrompt.',
 				'settings.admin.interface.toolsFunctionCallingPrompt.',
@@ -382,6 +434,7 @@
 			id: 'admin:interface',
 			titleKey: 'settings.admin.interface.title',
 			title: $i18n.t('settings.admin.interface.title'),
+			searchKeys: ['Default Interface Settings', 'Visibility', ...Object.values(CONTROL_LABELS)],
 			searchPrefixes: [
 				'settings.admin.general.sections.ui.',
 				'settings.admin.general.translations.',
@@ -410,6 +463,7 @@
 			searchPrefixes: [
 				'settings.admin.connections.openaiApi.',
 				'settings.admin.connections.ollamaApi.',
+				'settings.admin.connections.searchProviders.',
 				// $i18n.t('settings.admin.connections.manageOpenaiApiConnections.label')
 				// $i18n.t('settings.admin.connections.manageOllamaApiConnections.label')
 				'settings.admin.connections.manage',
@@ -420,6 +474,7 @@
 			id: 'admin:models',
 			titleKey: 'settings.admin.models.title',
 			title: $i18n.t('settings.admin.models.title'),
+			searchKeys: ['Model controls', 'Manage Ollama', 'Create a model', 'Patterns', 'Conditions'],
 			searchPrefixes: [
 				'settings.admin.models.',
 				'settings.admin.connections.cacheBaseModelList.',
@@ -437,24 +492,59 @@
 			id: 'admin:integrations',
 			titleKey: 'settings.admin.integrations.title',
 			title: $i18n.t('settings.admin.integrations.title'),
+			searchKeys: [
+				'Add Knowledge Connection',
+				'Endpoint',
+				'Timeout',
+				'API Key / Token',
+				'List stores as knowledge bases',
+				'Store IDs',
+				'Vector Stores',
+				'Collection Field',
+				'Content Field',
+				'Vector Field',
+				'Metadata Field',
+				'Document ID Field',
+				'Test Query',
+				'Rerank results',
+				...($config?.features?.enable_apps ? ['App URL', 'App handle', 'Public key', 'Scopes'] : [])
+			],
 			searchPrefixes: ['settings.admin.integrations.', 'settings.admin.general.apps.']
 		},
 		{
 			id: 'admin:documents',
 			titleKey: 'settings.admin.documents.title',
 			title: $i18n.t('settings.admin.documents.title'),
+			searchKeys: ['Docling Parameters', 'Mistral OCR Parameters'],
 			searchPrefixes: ['settings.admin.documents.']
 		},
 		{
 			id: 'admin:web',
 			titleKey: 'settings.admin.web.title',
 			title: $i18n.t('settings.admin.web.title'),
+			searchKeys: ['Staan API Key', 'Market', 'Max Snippets'],
 			searchPrefixes: ['settings.admin.web.']
 		},
 		{
 			id: 'admin:images',
 			titleKey: 'Images & Videos',
 			title: $i18n.t('Images & Videos'),
+			searchKeys: [
+				'Connection Type',
+				'Image Size',
+				'Edit Image Size',
+				'Steps',
+				'Endpoint Method',
+				'Generation Workflow',
+				'Edit Workflow',
+				'Video Size',
+				'Video Length',
+				'Frame Rate',
+				'Video Workflow',
+				'API Version',
+				'Headers',
+				'Additional Parameters'
+			],
 			searchPrefixes: ['settings.admin.images.', 'settings.admin.videos.']
 		},
 		{ id: 'admin:audio', titleKey: '多模态', title: '多模态', searchPrefixes: [] },
@@ -611,7 +701,7 @@
 	};
 
 	const saveSettings = async (updated: Record<string, any>) => {
-		const saved = await updateUserSettings(localStorage.token, {
+		const saved = await updateUserSettings(getAccessToken(), {
 			ui: updated
 		}).catch((error) => {
 			toast.error(`${error}`);
@@ -750,6 +840,17 @@
 
 <svelte:window on:resize={updateTabsFade} />
 
+<svelte:head>
+	<!-- LICENSE covers this Open WebUI browser-title identifier.
+	Do not alter, remove, obscure, or replace it except as LICENSE permits:
+	https://docs.openwebui.com/license. -->
+	{#if modalShow}
+		<title
+			>{availableSettings.find((tab) => tab.id === selectedTab)?.title ?? $i18n.t('Settings')} / {$WEBUI_NAME}</title
+		>
+	{/if}
+</svelte:head>
+
 <Modal
 	size="full"
 	containerClassName="p-0 [scrollbar-gutter:auto]!"
@@ -819,6 +920,12 @@
 			<div
 				bind:this={tabsElement}
 				on:scroll={updateTabsFade}
+				on:wheel={(e) => {
+					if ($mobile && e.deltaY !== 0 && !e.ctrlKey) {
+						e.preventDefault();
+						e.currentTarget.scrollLeft += e.deltaY;
+					}
+				}}
 				class="tabs scrollbar-none max-h-32 md:max-h-none flex min-w-0 flex-1 min-h-0 overflow-x-auto md:overflow-x-hidden md:overflow-y-auto md:flex-col p-1 ps-0 md:px-2 gap-px"
 			>
 				{#each searchResults as result (`${result.tabId}:${result.entry.key}`)}

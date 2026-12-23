@@ -72,6 +72,7 @@ async def get_session() -> aiohttp.ClientSession:
         timeout = get_client_timeout()
         _session = aiohttp.ClientSession(
             connector=connector,
+            cookie_jar=aiohttp.DummyCookieJar(),
             timeout=timeout,
             trust_env=True,
             middlewares=(sign_aws_request,),

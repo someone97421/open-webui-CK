@@ -1,4 +1,5 @@
 <script lang="ts">
+	import { getAccessToken } from '$lib/stores/session';
 	import { onMount, onDestroy } from 'svelte';
 	import { goto } from '$app/navigation';
 	import { toast } from 'svelte-sonner';
@@ -39,7 +40,7 @@
 		unavailable = '';
 		try {
 			if (!context.terminal_id && !context.project_id) { unavailable = '请选择可用 Terminal'; items = []; return; }
-			const result = await listSkillPackages(localStorage.token, context, '', signal);
+			const result = await listSkillPackages(getAccessToken(), context, '', signal);
 			if (signal.aborted) return;
 			items = result.items.filter((item: any) => item.source === 'terminal');
 			const failures = (result.statuses ?? []).filter((status: any) => status.available === false);
@@ -57,15 +58,15 @@
 	});
 	const reason = (item: any, action: string) => unavailable || (!item.write_access && action !== 'export' ? '此 Skill 为只读' : item.capabilities?.[action] === false ? '此 Terminal 未提供该操作' : '');
 	const exportItem = async (item: any, format: 'json' | 'zip' | 'skill') => {
-		try { downloadSkillBlob(await exportSkillPackage(localStorage.token, item.id, format, itemContext(item)), `${item.name}.${format}`); }
+		try { downloadSkillBlob(await exportSkillPackage(getAccessToken(), item.id, format, itemContext(item)), `${item.name}.${format}`); }
 		catch (error) { toast.error(skillError(error)); }
 	};
 	const toggle = async (item: any) => {
 		if (pending || reason(item, 'update')) return;
 		pending = item.id;
 		try {
-			const detail = await getSkillPackage(localStorage.token, item.id, itemContext(item));
-			await updateSkillPackage(localStorage.token, item.id, { is_active: !(item.is_active ?? true), expected_version_id: detail.version_id }, itemContext(item));
+			const detail = await getSkillPackage(getAccessToken(), item.id, itemContext(item));
+			await updateSkillPackage(getAccessToken(), item.id, { is_active: !(item.is_active ?? true), expected_version_id: detail.version_id }, itemContext(item));
 			await load();
 		} catch (error) { toast.error(skillError(error)); }
 		finally { pending = ''; }
@@ -74,8 +75,8 @@
 		if (!deleting || pending || reason(deleting, 'delete')) return;
 		pending = deleting.id;
 		try {
-			const version = deleting.version_id ?? (await getSkillPackage(localStorage.token, deleting.id, itemContext(deleting))).version_id;
-			await deleteSkillPackage(localStorage.token, deleting.id, version, itemContext(deleting));
+			const version = deleting.version_id ?? (await getSkillPackage(getAccessToken(), deleting.id, itemContext(deleting))).version_id;
+			await deleteSkillPackage(getAccessToken(), deleting.id, version, itemContext(deleting));
 			toast.success('Skill 已删除');
 			await load();
 		} catch (error) { toast.error(skillError(error)); }

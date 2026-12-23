@@ -1,4 +1,5 @@
 <script lang="ts">
+	import { getAccessToken } from '$lib/stores/session';
 	import { getContext, createEventDispatcher } from 'svelte';
 	const i18n = getContext('i18n');
 	const dispatch = createEventDispatcher();
@@ -49,7 +50,7 @@
 		const parentId = folders[targetId].parent_id;
 
 		if (folders[id].parent_id !== parentId) {
-			const res = await updateFolderParentIdById(localStorage.token, id, parentId).catch(
+			const res = await updateFolderParentIdById(getAccessToken(), id, parentId).catch(
 				(error) => {
 					toast.error(`${error}`);
 					return null;
@@ -70,7 +71,7 @@
 
 		const folderOrder = { ...$settings?.folderOrder, [key]: order };
 		settings.set({ ...$settings, folderOrder });
-		await updateUserSettings(localStorage.token, { ui: { folderOrder } }).catch((error) => {
+		await updateUserSettings(getAccessToken(), { ui: { folderOrder } }).catch((error) => {
 			toast.error(`${error}`);
 		});
 	};

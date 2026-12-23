@@ -1,4 +1,5 @@
 <script lang="ts">
+	import { getAccessToken } from '$lib/stores/session';
 	import { config, socket } from '$lib/stores';
 	import { getBackendConfig } from '$lib/apis';
 	import { toast } from 'svelte-sonner';
@@ -38,6 +39,7 @@
 	import AdminSettingRow from './AdminSettingRow.svelte';
 	import AdminSettingSection from './AdminSettingSection.svelte';
 	import AdminSettingSaveButton from './AdminSettingSaveButton.svelte';
+	import VectorCollectionsModal from './Documents/VectorCollectionsModal.svelte';
 	import { getChangedKeys } from '$lib/utils';
 
 	const i18n: any = getContext('i18n');
@@ -48,6 +50,7 @@
 	let showResetConfirm = false;
 	let showResetUploadDirConfirm = false;
 	let showReindexConfirm = false;
+	let showVectorCollections = false;
 	// The running reindex, as its last progress event reported it.
 	let reindex: { stage: string | null; done: number; total: number; failed: number } | null = null;
 	let showEmbeddingAdvanced = false;
@@ -104,7 +107,9 @@
 		RAG_AZURE_OPENAI_API_VERSION: AzureOpenAIVersion
 	};
 	$: settings = { ...RAGConfig, ...embeddingSettings };
+	$: localInference = RAGConfig?.ENABLE_LOCAL_MODEL_INFERENCE === true;
 	$: settingLabels = {
+		ENABLE_LOCAL_MODEL_INFERENCE: $i18n.t('Local model inference'),
 		CONTENT_EXTRACTION_ENGINE: $i18n.t('settings.admin.documents.contentExtractionEngine.label'),
 		CONTENT_EXTRACTION_SUPPORTED_MEDIA_MIME_TYPES: $i18n.t(
 			'settings.admin.documents.supportedMediaMimeTypes.label'
@@ -232,7 +237,7 @@
 	const textareaClass =
 		'w-full rounded-lg border border-base-100/50 bg-base-50/40 px-2 py-1.5 text-xs text-base-700 outline-hidden transition-colors placeholder:text-base-300 focus:border-blue-400 dark:border-base-0/[0.04] dark:bg-base-0/[0.03] dark:text-base-300 dark:placeholder:text-base-700 dark:focus:border-blue-500';
 
-	const embeddingModelUpdateHandler = async () => {
+	const embeddingPayload = () => {
 		if (updateEmbeddingModelLoading) return;
 		if (RAG_EMBEDDING_ENGINE === 'ollama' && RAG_EMBEDDING_MODEL === '') {
 			toast.error(
@@ -268,7 +273,6 @@
 			RAG_EMBEDDING_CONCURRENT_REQUESTS
 		});
 
-		updateEmbeddingModelLoading = true;
 		const payload: Parameters<typeof updateEmbeddingConfig>[1] = {
 			RAG_EMBEDDING_ENGINE: RAG_EMBEDDING_ENGINE,
 			RAG_EMBEDDING_MODEL: RAG_EMBEDDING_MODEL,
@@ -297,7 +301,14 @@
 			};
 		}
 
-		const res = await updateEmbeddingConfig(localStorage.token, payload).catch(async (error) => {
+		return payload;
+	};
+
+	const embeddingModelUpdateHandler = async () => {
+		const payload = embeddingPayload();
+		if (!payload) return;
+		updateEmbeddingModelLoading = true;
+		const res = await updateEmbeddingConfig(getAccessToken(), payload).catch(async (error) => {
 			toast.error(`${error}`);
 			await setEmbeddingConfig();
 			return null;
@@ -382,9 +393,12 @@
 			return;
 		}
 
-		if (!RAGConfig.BYPASS_EMBEDDING_AND_RETRIEVAL) {
-			await embeddingModelUpdateHandler();
-		}
+		const saveEmbedding =
+			!RAGConfig.BYPASS_EMBEDDING_AND_RETRIEVAL &&
+			(RAG_EMBEDDING_ENGINE !== '' || localInference) &&
+			Object.keys(embeddingSettings).some((key) => savedConfig?.[key] !== settings[key]);
+		const embedding = saveEmbedding ? embeddingPayload() : undefined;
+		if (saveEmbedding && !embedding) return;
 
 		if (RAGConfig.DOCLING_PARAMS) {
 			try {
@@ -420,8 +434,11 @@
 		}
 
 		try {
-			const res = await updateRAGConfig(localStorage.token, {
+			const res = await updateRAGConfig(getAccessToken(), {
 				...RAGConfig,
+				ENABLE_LOCAL_MODEL_INFERENCE:
+					localInference === savedConfig?.ENABLE_LOCAL_MODEL_INFERENCE ? undefined : localInference,
+				embedding,
 				// Convert null (from cleared number inputs) to empty string so the backend
 				// can distinguish "clear this field" from "don't change this field"
 				FILE_MAX_SIZE: RAGConfig.FILE_MAX_SIZE ?? '',
@@ -464,7 +481,11 @@
 			});
 			if (!res) throw new Error($i18n.t('Failed to update settings'));
 			config.set(await getBackendConfig());
-			savedConfig = { ...savedConfig, ...structuredClone(RAGConfig) };
+			savedConfig = {
+				...savedConfig,
+				...structuredClone(RAGConfig),
+				...(embedding ? structuredClone(embeddingSettings) : {})
+			};
 			dispatch('save');
 		} catch (error) {
 			toast.error(
@@ -478,7 +499,7 @@
 	};
 
 	const setEmbeddingConfig = async () => {
-		const embeddingConfig = await getEmbeddingConfig(localStorage.token);
+		const embeddingConfig = await getEmbeddingConfig(getAccessToken());
 
 		if (embeddingConfig) {
 			RAG_EMBEDDING_ENGINE = embeddingConfig.RAG_EMBEDDING_ENGINE;
@@ -504,7 +525,7 @@
 	onMount(async () => {
 		await setEmbeddingConfig();
 
-		const config = await getRAGConfig(localStorage.token);
+		const config = await getRAGConfig(getAccessToken());
 		config.ALLOWED_FILE_EXTENSIONS = (config?.ALLOWED_FILE_EXTENSIONS ?? []).join(', ');
 
 		config.DOCLING_PARAMS =
@@ -564,7 +585,7 @@
 					.join(' · ');
 
 	onMount(() => {
-		getReindexStatus(localStorage.token)
+		getReindexStatus(getAccessToken())
 			.then((res) => {
 				if (res?.running) reindex ??= { stage: null, done: 0, total: 0, failed: 0 };
 			})
@@ -609,7 +630,7 @@
 <ResetUploadDirConfirmDialog
 	bind:show={showResetUploadDirConfirm}
 	on:confirm={async () => {
-		const res = await deleteAllFiles(localStorage.token).catch((error) => {
+		const res = await deleteAllFiles(getAccessToken()).catch((error) => {
 			toast.error(`${error}`);
 			return null;
 		});
@@ -623,7 +644,7 @@
 <ResetVectorDBConfirmDialog
 	bind:show={showResetConfirm}
 	on:confirm={async () => {
-		const res = await resetVectorDB(localStorage.token).catch((error) => {
+		const res = await resetVectorDB(getAccessToken()).catch((error) => {
 			toast.error(`${error}`);
 			return null;
 		});
@@ -634,6 +655,8 @@
 	}}
 />
 
+<VectorCollectionsModal bind:show={showVectorCollections} />
+
 <ReindexEmbeddingDataConfirmDialog
 	bind:show={showReindexConfirm}
 	title={$i18n.t('Reindex Embedding Data')}
@@ -641,7 +664,7 @@
 		'Rebuild memory, knowledge search, and file vectors with the current embedding model. It runs in the background; search may return partial results until it finishes.'
 	)}
 	on:confirm={async () => {
-		const res = await startReindex(localStorage.token).catch((error) => {
+		const res = await startReindex(getAccessToken()).catch((error) => {
 			toast.error(`${error}`);
 			return null;
 		});
@@ -671,6 +694,21 @@
 				title={$i18n.t('settings.admin.documents.sections.contentExtraction.title')}
 				first
 			>
+				<AdminSettingRow
+					label={$i18n.t('Local model inference')}
+					description={!RAGConfig.LOCAL_INFERENCE_AVAILABLE
+						? $i18n.t('Requires a build with USE_LOCAL_INFERENCE=true.')
+						: RAGConfig.LOCAL_INFERENCE_LOCKED
+							? $i18n.t('Controlled by the server configuration.')
+							: $i18n.t('Allow local embeddings, reranking, Transformers tokenization and PDF OCR.')}
+					let:labelId
+				>
+					<Switch
+						bind:state={RAGConfig.ENABLE_LOCAL_MODEL_INFERENCE}
+						disabled={!RAGConfig.LOCAL_INFERENCE_AVAILABLE || RAGConfig.LOCAL_INFERENCE_LOCKED}
+						ariaLabelledbyId={labelId}
+					/>
+				</AdminSettingRow>
 				<AdminSettingRow
 					label={$i18n.t('settings.admin.documents.contentExtractionEngine.label')}
 					description={$i18n.t('settings.admin.documents.contentExtractionEngine.description')}
@@ -715,7 +753,11 @@
 						description={$i18n.t('settings.admin.documents.pdfExtractImagesOcr.description')}
 						let:labelId
 					>
-						<Switch bind:state={RAGConfig.PDF_EXTRACT_IMAGES} ariaLabelledbyId={labelId} />
+						{#if localInference}
+							<Switch bind:state={RAGConfig.PDF_EXTRACT_IMAGES} ariaLabelledbyId={labelId} />
+						{:else}
+							<Switch state={false} disabled ariaLabelledbyId={labelId} />
+						{/if}
 					</AdminSettingRow>
 
 					<AdminSettingRow
@@ -895,7 +937,7 @@
 						</Tooltip>
 						<button
 							type="button"
-							class="mt-1 text-[0.6875rem] text-base-400 transition-colors hover:text-base-700 dark:text-base-600 dark:hover:text-base-300"
+							class="header-variables-toggle mt-1 text-[0.6875rem] text-base-400 transition-colors hover:text-base-700 dark:text-base-600 dark:hover:text-base-300"
 							on:click={() =>
 								(showExternalDocumentLoaderHeadersHint = !showExternalDocumentLoaderHeadersHint)}
 						>
@@ -1236,13 +1278,13 @@
 						<SettingsSelect id={`${labelId}-control`} bind:value={RAGConfig.TEXT_SPLITTER}>
 							<option value="">{$i18n.t('Default')} ({$i18n.t('Character')})</option>
 							<option value="token">{$i18n.t('Token')} ({$i18n.t('Tiktoken')})</option>
-							<option value="token_transformers" disabled={$config?.features?.slim === true}>
+							<option value="token_transformers" disabled={!localInference}>
 								{$i18n.t('Token')} ({$i18n.t('Transformers')})
 							</option>
 						</SettingsSelect>
 					</AdminSettingRow>
 
-					{#if RAGConfig.TEXT_SPLITTER === 'token_transformers'}
+					{#if localInference && RAGConfig.TEXT_SPLITTER === 'token_transformers'}
 						<AdminSettingField
 							label={$i18n.t('settings.admin.documents.tokenizerModel.label')}
 							description={$i18n.t('settings.admin.documents.tokenizerModel.description')}
@@ -1327,7 +1369,9 @@
 				<AdminSettingSection title={$i18n.t('settings.admin.documents.sections.embedding.title')}>
 					<AdminSettingRow
 						label={$i18n.t('settings.admin.documents.embeddingModelEngine.label')}
-						description={$i18n.t('settings.admin.documents.embeddingModelEngine.description')}
+						description={!localInference && RAG_EMBEDDING_ENGINE === ''
+							? $i18n.t('Select an external embedding engine to enable semantic search. Regular attachments can still use full text.')
+							: $i18n.t('settings.admin.documents.embeddingModelEngine.description')}
 						let:labelId
 					>
 						<SettingsSelect
@@ -1346,8 +1390,8 @@
 								}
 							}}
 						>
-							<option value="" disabled={$config?.features?.slim === true}
-								>{$i18n.t('Default (SentenceTransformers)')}</option
+							<option value="" disabled={!localInference}
+								>{localInference ? $i18n.t('Default (SentenceTransformers)') : $i18n.t('Disabled')}</option
 							>
 							<option value="ollama">{$i18n.t('Ollama')}</option>
 							<option value="openai">{$i18n.t('OpenAI')}</option>
@@ -1465,10 +1509,11 @@
 											model: RAG_EMBEDDING_MODEL.slice(-40)
 										})}
 								bind:value={RAG_EMBEDDING_MODEL}
+								disabled={!localInference && RAG_EMBEDDING_ENGINE === ''}
 								required={RAG_EMBEDDING_ENGINE === 'ollama'}
 							/>
 
-							{#if RAG_EMBEDDING_ENGINE === ''}
+							{#if savedConfig?.ENABLE_LOCAL_MODEL_INFERENCE && localInference && RAG_EMBEDDING_ENGINE === ''}
 								<button
 									class="flex size-7 shrink-0 items-center justify-center rounded-lg text-base-500 transition-colors hover:bg-base-1000/5 hover:text-base-900 dark:text-base-500 dark:hover:bg-base-0/5 dark:hover:text-base-0"
 									type="button"
@@ -1514,7 +1559,7 @@
 							id={`${labelId}-control`}
 							bind:value={RAG_EMBEDDING_BATCH_SIZE}
 							type="number"
-							class="w-14 bg-transparent text-center text-xs outline-none"
+							class="{inputClass} w-28!"
 							min="-2"
 							max="16000"
 							step="1"
@@ -1540,7 +1585,7 @@
 								id={`${labelId}-control`}
 								bind:value={RAG_EMBEDDING_CONCURRENT_REQUESTS}
 								type="number"
-								class="w-14 bg-transparent text-center text-xs outline-none"
+								class="{inputClass} w-28!"
 								min="0"
 								step="1"
 							/>
@@ -1670,8 +1715,8 @@
 										}
 									}}
 								>
-									<option value="" disabled={$config?.features?.slim === true}
-										>{$i18n.t('Default (SentenceTransformers)')}</option
+									<option value="" disabled={!localInference}
+										>{localInference ? $i18n.t('Default (SentenceTransformers)') : $i18n.t('Disabled')}</option
 									>
 									<option value="external">{$i18n.t('External')}</option>
 									<option value="decisions">Decisions API</option>
@@ -1725,6 +1770,7 @@
 										model: 'BAAI/bge-reranker-v2-m3'
 									})}
 									bind:value={RAGConfig.RAG_RERANKING_MODEL}
+									disabled={!localInference && RAGConfig.RAG_RERANKING_ENGINE === ''}
 								/>
 							</AdminSettingField>
 						{/if}
@@ -1738,7 +1784,7 @@
 								id={`${labelId}-control`}
 								bind:value={RAGConfig.RAG_RERANKING_BATCH_SIZE}
 								type="number"
-								class="w-14 bg-transparent text-center text-xs outline-none"
+								class="{inputClass} w-28!"
 								min="1"
 								max="16000"
 								step="1"
@@ -1878,6 +1924,22 @@
 						</div>
 					{/if}
 				</AdminSettingField>
+				<AdminSettingRow
+					let:labelId
+					label={$i18n.t('settings.admin.documents.vectorDatabase.label')}
+					description={$i18n.t('settings.admin.documents.vectorDatabase.description')}
+				>
+					<button
+						id={`${labelId}-control`}
+						class={actionButtonClass}
+						type="button"
+						on:click={() => {
+							showVectorCollections = true;
+						}}
+					>
+						{$i18n.t('View')}
+					</button>
+				</AdminSettingRow>
 			</AdminSettingSection>
 
 			<AdminSettingSection title={$i18n.t('settings.admin.documents.sections.files.title')}>
@@ -2084,7 +2146,7 @@
 								return;
 							}
 
-							const res = await stopReindex(localStorage.token).catch((error) => {
+							const res = await stopReindex(getAccessToken()).catch((error) => {
 								toast.error(`${error}`);
 								return null;
 							});
@@ -2106,3 +2168,9 @@
 		</div>
 	{/if}
 </form>
+
+<style>
+	:global(:where(html.high-contrast)) .header-variables-toggle {
+		min-height: 1.5rem;
+	}
+</style>

@@ -1,4 +1,5 @@
 <script lang="ts">
+	import { getAccessToken } from '$lib/stores/session';
 	import { v4 as uuidv4 } from 'uuid';
 	import { getContext, onDestroy } from 'svelte';
 	import { readable, type Readable } from 'svelte/store';
@@ -79,7 +80,7 @@
 		try {
 			if (!targetChatId) throw new Error('请先打开文件所属的聊天');
 			if (ref.kind === 'stored') {
-				const meta = await getFileResultById(localStorage.token, ref.fileId);
+				const meta = await getFileResultById(getAccessToken(), ref.fileId);
 				if (!meta.ok) {
 					if (meta.notFound) {
 						if (current()) expired = true;
@@ -103,7 +104,7 @@
 				if (terminalChat && (!selector || selector !== $chatMode?.machineId))
 					throw new Error(CHAT_TERMINAL_UNAVAILABLE);
 				if (selector) {
-					const connection = resolveMachineTarget(selector, $machines ?? [], localStorage.token, { chatId: targetChatId });
+					const connection = resolveMachineTarget(selector, $machines ?? [], getAccessToken(), { chatId: targetChatId });
 					if (!connection) throw new Error('文件所属的 Terminal 不可用');
 					let path = ref.path;
 					if (!path.startsWith('/')) {
@@ -157,7 +158,7 @@
 		publishing = true;
 		try {
 			if (!copiedUrl && blob) {
-				const file = await uploadFile(localStorage.token, new File([blob], item.name, { type: blob.type }), { chat_id: targetChatId }, false, false);
+				const file = await uploadFile(getAccessToken(), new File([blob], item.name, { type: blob.type }), { chat_id: targetChatId }, false, false);
 				if (!file?.id) throw new Error('文件保存失败');
 				if (!current()) return;
 				copiedUrl = new URL(`${WEBUI_API_BASE_URL}/files/${file.id}/content`, window.location.origin).href;

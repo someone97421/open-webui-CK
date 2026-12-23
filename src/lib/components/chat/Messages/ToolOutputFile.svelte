@@ -1,4 +1,5 @@
 <script lang="ts">
+	import { getAccessToken } from '$lib/stores/session';
 	import { resolveMachineTarget } from '$lib/apis/machines';
 	// Keep keys in nested template expressions visible to i18next-parser.
 	// $i18n.t("Terminal unavailable");
@@ -81,7 +82,7 @@
 	$: selector = item?.machine_selector ?? item?.terminal_selector;
 	$: terminal =
 		selector
-			? resolveMachineTarget(selector, $machines ?? [], localStorage.token, {
+			? resolveMachineTarget(selector, $machines ?? [], getAccessToken(), {
 					chatId: effectiveChatId,
 					modelId: item?.model_id ?? modelId
 				})
@@ -239,7 +240,7 @@
 						if (preview && !preview.ok && preview.unsupported) {
 							unsupported = true;
 						} else if (!terminal && fileId) {
-							const meta = await getFileResultById(localStorage.token, fileId);
+							const meta = await getFileResultById(getAccessToken(), fileId);
 							if (!current()) return;
 							if (meta.ok) unsupported = true;
 							else if (meta.notFound) expired = true;
@@ -301,7 +302,7 @@
 					const content = await result.blob.text();
 					if (current()) fileContent = content;
 				} else if (fileId) {
-					const meta = await getFileResultById(localStorage.token, fileId);
+					const meta = await getFileResultById(getAccessToken(), fileId);
 					if (!current()) return;
 					if (meta.ok) unsupported = true;
 					else if (meta.notFound) expired = true;
@@ -384,7 +385,7 @@
 			<div
 				class="flex size-5 shrink-0 items-center justify-center text-gray-500 dark:text-gray-400"
 			>
-				<Icon name={fileIconName(name || path || '', 'file')} size={14} />
+				<Icon name={fileIconName(name || path || '', 'file')} class="size-3.5" />
 			</div>
 			<div
 				class="min-w-0 flex-1 truncate text-xs font-medium {expired
@@ -411,7 +412,7 @@
 			aria-label={t('Download')}
 			title={expired ? t('Original file has been deleted or moved.') : t('Download')}
 		>
-			<Icon name="download" size={13} />
+			<Icon name="download" class="size-3.25" />
 		</button>
 		{#if !fileId && !localBlob && selector === $selectedMachineId}
 			<button
@@ -422,7 +423,7 @@
 				aria-label={t('Open')}
 				title={expired ? t('Original file has been deleted or moved.') : t('Open')}
 			>
-				<Icon name="external-link" size={13} />
+				<Icon name="external-link" class="size-3.25" />
 			</button>
 		{/if}
 	</div>

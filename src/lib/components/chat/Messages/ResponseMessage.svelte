@@ -1,4 +1,5 @@
 <script lang="ts">
+	import { getAccessToken } from '$lib/stores/session';
 	import EditPencilIcon from '$lib/components/layout/Sidebar/icons/EditPencil.svelte';
 	import CopyIcon from '$lib/components/layout/Sidebar/icons/Copy.svelte';
 	import TrashIcon from '$lib/components/layout/Sidebar/icons/Trash.svelte';
@@ -31,7 +32,8 @@
 		formatMessageTimestampFull,
 		removeDetails,
 		removeAllDetails,
-		isInternalMessage
+		isInternalMessage,
+		autoResizeTextarea
 	} from '$lib/utils';
 	import { WEBUI_API_BASE_URL, WEBUI_BASE_URL } from '$lib/constants';
 	import { resolveLocalizedModelName } from '$lib/utils/localizedContent';
@@ -140,7 +142,7 @@
 	export let selectedModels = [];
 
 	let messageSource = history.messages[messageId];
-	let message: MessageType = structuredClone(messageSource);
+	let message: MessageType = { ...messageSource };
 	$: isAgent =
 		message.model?.startsWith('agent:') || selectedModels.some((id) => id.startsWith('agent:'));
 	// Agents regenerate on a fork of their own conversation; continuing or copying a reply has no turn to fork.
@@ -152,16 +154,16 @@
 			// Responses streams update output even when legacy content is unchanged.
 			if (source !== messageSource) {
 				messageSource = source;
-				message = structuredClone(source);
+				message = { ...source };
 			} else if (
 				message.content !== source.content ||
 				message.done !== source.done ||
-				message.output?.length !== source.output?.length
+				message.output !== source.output
 			) {
-				message = structuredClone(source);
+				message = { ...source };
 			} else if (!equal(message, source)) {
 				// Slow path: full comparison for infrequent changes (sources, annotations, status, etc.)
-				message = structuredClone(source);
+				message = { ...source };
 			}
 		}
 	}
@@ -205,7 +207,8 @@
 	export let editCodeBlock = true;
 	export let topPadding = false;
 	export let onInsertToNote: ((content: string) => void) | null = null;
-	export let onOpenArtifacts: ((code?: string) => void) | null = null;
+	export let onOpenPreview: ((code?: string) => void) | null = null;
+	export let onOpenPath: ((path: string, modelId?: string) => void) | null = null;
 
 	let citationsElement: HTMLDivElement;
 
@@ -301,13 +304,7 @@
 		await tick();
 
 		if (!editedOutput && editTextAreaElement) {
-			const messagesContainer = document.getElementById('messages-container');
-			const savedScrollTop = messagesContainer?.scrollTop ?? 0;
-
-			editTextAreaElement.style.height = '';
-			editTextAreaElement.style.height = `${editTextAreaElement.scrollHeight}px`;
-
-			if (messagesContainer) messagesContainer.scrollTop = savedScrollTop;
+			autoResizeTextarea(editTextAreaElement);
 			editTextAreaElement?.focus({ preventScroll: true });
 		}
 	};
@@ -371,7 +368,7 @@
 			}
 		};
 
-		const chat = await getChatById(localStorage.token, chatId).catch((error) => {
+		const chat = await getChatById(getAccessToken(), chatId).catch((error) => {
 			toast.error(`${error}`);
 		});
 		if (!chat) {
@@ -422,18 +419,16 @@
 
 		let feedback = null;
 		if (message?.feedbackId) {
-			feedback = await updateFeedbackById(
-				localStorage.token,
-				message.feedbackId,
-				feedbackItem
-			).catch((error) => {
-				console.error(error);
-				return null;
-			});
+			feedback = await updateFeedbackById(getAccessToken(), message.feedbackId, feedbackItem).catch(
+				(error) => {
+					console.error(error);
+					return null;
+				}
+			);
 		}
 
 		if (!feedback) {
-			feedback = await createNewFeedback(localStorage.token, feedbackItem).catch((error) => {
+			feedback = await createNewFeedback(getAccessToken(), feedbackItem).catch((error) => {
 				toast.error(`${error}`);
 			});
 
@@ -453,7 +448,7 @@
 			if (!updatedMessage.annotation?.tags && (message?.content ?? '') !== '') {
 				// attempt to generate tags
 				const tags = await generateTags(
-					localStorage.token,
+					getAccessToken(),
 					message?.selectedModelId ?? message.model,
 					messages,
 					chatId
@@ -471,13 +466,11 @@
 					feedbackItem.data = { ...feedbackItem.data, ...taggedMessage.annotation };
 
 					saveMessage(message.id, taggedMessage);
-					await updateFeedbackById(
-						localStorage.token,
-						taggedMessage.feedbackId,
-						feedbackItem
-					).catch((error) => {
-						toast.error(`${error}`);
-					});
+					await updateFeedbackById(getAccessToken(), taggedMessage.feedbackId, feedbackItem).catch(
+						(error) => {
+							toast.error(`${error}`);
+						}
+					);
 				}
 			}
 		}
@@ -593,16 +586,18 @@
 />
 
 {#key message.id}
+	{@const id = message.id}
+	{@const role = message.role}
 	<div
-		class=" flex w-full message-{message.id}"
-		id="message-{message.id}"
+		class=" flex w-full message-{id}"
+		id="message-{id}"
 		dir={$settings?.chatDirection === 'auto' ? undefined : $settings?.chatDirection}
 		style="scroll-margin-top: 3rem;"
 	>
 		<div class={`shrink-0 ltr:mr-2 rtl:ml-2 hidden @lg:flex mt-0.5 `}>
 			<ProfileImage
 				src={`${WEBUI_API_BASE_URL}/models/model/profile/image?id=${model?.id ?? message.model}&lang=${$i18n.language}&v=${model?.info?.updated_at}`}
-				className={'size-7 assistant-message-profile-image rounded-lg!'}
+				className={'size-6 assistant-message-profile-image rounded-lg!'}
 			/>
 		</div>
 
@@ -640,7 +635,7 @@
 			{/if}
 
 			<div>
-				<div class="chat-{message.role} w-full min-w-full">
+				<div class="chat-{role} w-full min-w-full">
 					<div>
 						{#if model?.info?.meta?.capabilities?.status_updates ?? true}
 							<StatusHistory statusHistory={message?.statusHistory} />
@@ -732,14 +727,7 @@
 										class=" bg-transparent outline-hidden focus-visible:outline-none! w-full resize-none text-[0.90625rem]"
 										bind:value={editedContent}
 										on:input={(e) => {
-											const messagesContainer = document.getElementById('messages-container');
-											const savedScrollTop = messagesContainer?.scrollTop ?? 0;
-											const textarea = e.currentTarget;
-
-											textarea.style.height = '';
-											textarea.style.height = `${textarea.scrollHeight}px`;
-
-											if (messagesContainer) messagesContainer.scrollTop = savedScrollTop;
+											autoResizeTextarea(e.currentTarget);
 										}}
 										on:keydown={(e) => {
 											if (e.isComposing || e.keyCode === 229) return;
@@ -809,13 +797,16 @@
 							id="response-content-container"
 						>
 							{#if message.error !== true}
-								<!-- Mount before the first chunk so artifact detection can recognize new content. -->
+								<!-- Mount before the first chunk so preview detection can recognize new content. -->
 								<!-- always show message contents even if there's an error -->
 								<!-- unless message.error === true which is legacy error handling, where the error message is stored in message.content -->
 								<ContentRenderer
 									id={`${chatId}-${message.id}`}
 									{chatId}
-									{onOpenArtifacts}
+									{onOpenPreview}
+									onOpenPath={onOpenPath && !readOnly && !compactPreview
+										? (path) => onOpenPath?.(path, message.model)
+										: null}
 									messageId={message.id}
 									content={message.content ?? ''}
 									output={message.output}

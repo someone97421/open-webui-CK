@@ -60,6 +60,7 @@ class AssemblyTests(unittest.TestCase):
             ns = dict(copy=copy, default_model_params={'top_p': 0.8},
                       request_params={'compact_token_threshold': 300, 'stream_response': True},
                       merge_model_params=messages.merge_model_params, model_controls={}, model_id='a',
+                      routed=False, tasks=None,
                       target=target, target_id=key, model=model, resolved_model=model, target_model_id=key,
                       request=request, Request=lambda scope, receive: SimpleNamespace(state=SimpleNamespace(**scope['state'])),
                       apply_model_controls=lambda p, c, o: p, form_data=source, message_ids=['a', 'b'],

@@ -1,4 +1,5 @@
 <script lang="ts">
+	import { getAccessToken } from '$lib/stores/session';
 	import { onMount } from 'svelte';
 	import { toast } from 'svelte-sonner';
 	import { updateFolderById } from '$lib/apis/folders';
@@ -18,7 +19,7 @@
 	const load = async () => {
 		loadError = '';
 		try {
-			const folder = await loadFolderDetails(localStorage.token, folderId, true);
+			const folder = await loadFolderDetails(getAccessToken(), folderId, true);
 			if (!folder) throw new Error('无法读取项目');
 			name = folder.name;
 			original = draft = folder.data?.system_prompt ?? '';
@@ -32,7 +33,7 @@
 		if (saving || original === undefined || draft === original) return;
 		saving = true;
 		try {
-			const updated = await updateFolderById(localStorage.token, folderId, { data: { system_prompt: draft } });
+			const updated = await updateFolderById(getAccessToken(), folderId, { data: { system_prompt: draft } });
 			if (!updated) throw new Error('未能保存项目系统提示词');
 			updateFolderDetails(folderId, updated);
 			if ($selectedFolder?.id === folderId) selectedFolder.set({ ...$selectedFolder, ...updated });

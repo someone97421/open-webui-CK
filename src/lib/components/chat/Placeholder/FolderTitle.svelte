@@ -1,4 +1,5 @@
 <script lang="ts">
+	import { getAccessToken } from '$lib/stores/session';
 	import { getContext } from 'svelte';
 	const i18n = getContext('i18n');
 
@@ -67,7 +68,7 @@
 
 		targetFolder.name = name;
 
-		const res = await updateFolderById(localStorage.token, targetFolder.id, {
+		const res = await updateFolderById(getAccessToken(), targetFolder.id, {
 			name,
 			...(meta ? { meta } : {}),
 			...(data ? { data } : {})
@@ -81,7 +82,7 @@
 
 		updateFolderDetails(targetFolder.id, res);
 		toast.success($i18n.t('Folder updated successfully'));
-		const latest = await loadFolderDetails(localStorage.token, targetFolder.id, true).catch((error) => {
+		const latest = await loadFolderDetails(getAccessToken(), targetFolder.id, true).catch((error) => {
 			toast.error(`${error}`);
 			return null;
 		});
@@ -94,14 +95,14 @@
 	const setProjectArchived = async (archived: boolean) => {
 		const targetFolder = folder;
 		if (!targetFolder) return null;
-		const latest = await loadFolderDetails(localStorage.token, targetFolder.id, true).catch((error) => {
+		const latest = await loadFolderDetails(getAccessToken(), targetFolder.id, true).catch((error) => {
 			toast.error(`${error}`);
 			return null;
 		});
 		const project = getFolderProject(latest);
 		if (!latest || !project) return null;
 		const data = { ...latest.data, project: { ...project, archived } };
-		const res = await updateFolderById(localStorage.token, targetFolder.id, { data }).catch((error) => {
+		const res = await updateFolderById(getAccessToken(), targetFolder.id, { data }).catch((error) => {
 			toast.error(`${error}`);
 			return null;
 		});
@@ -120,7 +121,7 @@
 		const deletedFolder = folder;
 		if (!deletedFolder) return;
 		const deletingProject = isProject;
-		const res = await deleteFolderById(localStorage.token, deletedFolder.id, deletingProject || deleteFolderContents).catch(
+		const res = await deleteFolderById(getAccessToken(), deletedFolder.id, deletingProject || deleteFolderContents).catch(
 			(error) => {
 				toast.error(`${error}`);
 				return null;
@@ -142,18 +143,18 @@
 
 	const markAllReadHandler = async () => {
 		if (!folder) return;
-		const res = await markFolderChatsReadById(localStorage.token, folder.id).catch((error) => {
+		const res = await markFolderChatsReadById(getAccessToken(), folder.id).catch((error) => {
 			toast.error(`${error}`);
 			return null;
 		});
 		if (!res) return;
 
-		await refreshSidebar(localStorage.token);
+		await refreshSidebar(getAccessToken());
 	};
 
 	const exportHandler = async () => {
 		if (!folder) return;
-		const chats = await getChatsByFolderId(localStorage.token, folder.id).catch((error) => {
+		const chats = await getChatsByFolderId(getAccessToken(), folder.id).catch((error) => {
 			toast.error(`${error}`);
 			return null;
 		});

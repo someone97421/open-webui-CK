@@ -1,4 +1,5 @@
 <script lang="ts">
+	import { getAccessToken } from '$lib/stores/session';
 	import { getContext, onDestroy } from 'svelte';
 	import { config, models, user } from '$lib/stores';
 	import { loadSkillCatalog } from './skillCatalog';
@@ -52,13 +53,13 @@
 		loadFailed = false;
 		try {
 			const [tools, attachments] = await Promise.all([
-				getTools(localStorage.token),
+				getTools(getAccessToken()),
 				(folderId || (!project && parentId))
-					? getFolderAttachments(localStorage.token, (folderId || parentId)!)
+					? getFolderAttachments(getAccessToken(), (folderId || parentId)!)
 					: Promise.resolve(null)
 			]);
 			if (disposed || sequence !== request) return;
-			const packages = await loadSkillCatalog(localStorage.token, {
+			const packages = await loadSkillCatalog(getAccessToken(), {
 				mode: folderMode(project, attachments),
 				projectId: folderId ? attachments?.project_id : (!project ? attachments?.project_id : null),
 				terminalId: project ? terminalId : attachments?.terminal_id

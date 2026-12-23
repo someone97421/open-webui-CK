@@ -1,4 +1,5 @@
 <script lang="ts">
+	import { getAccessToken } from '$lib/stores/session';
 	export let modelId: string | null = null;
 	import { getContext, tick } from 'svelte';
 	import type { Writable } from 'svelte/store';
@@ -152,7 +153,7 @@
 	let info: { target: MachineTarget; label: string } | null = null;
 	let files: { target: MachineTarget; label: string } | null = null;
 	const openFiles = async (selector: string, label: string) => {
-		const target = resolveMachineTarget(selector, systemMachines, localStorage.token ?? '', {
+		const target = resolveMachineTarget(selector, systemMachines, getAccessToken(), {
 			chatId: $activeChatId || null,
 			modelId: modelId
 		});
@@ -167,7 +168,7 @@
 			!isSavedChatId($activeChatId)
 		)
 			return;
-		const target = resolveMachineTarget(selector, systemMachines, localStorage.token ?? '', {
+		const target = resolveMachineTarget(selector, systemMachines, getAccessToken(), {
 			chatId: $activeChatId || null,
 			modelId: modelId
 		});
@@ -388,7 +389,7 @@
 			bind:machineContext
 			onSelect={async (path) => {
 				if (isSavedChatId(chatId)) {
-					await updateChatById(localStorage.token, chatId!, { working_directory: path });
+					await updateChatById(getAccessToken(), chatId!, { working_directory: path });
 				}
 			}}
 			{disabled}

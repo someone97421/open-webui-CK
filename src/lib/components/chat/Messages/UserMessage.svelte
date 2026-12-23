@@ -13,7 +13,9 @@
 		copyToClipboard as _copyToClipboard,
 		formatMessageTimestamp,
 		formatMessageTimestampFull,
-		isInternalMessage
+		isRasterImageContentType,
+		isInternalMessage,
+		autoResizeTextarea
 	} from '$lib/utils';
 	import { chatAttachmentImageUrl } from '$lib/utils/chatAttachmentImage';
 	import { WEBUI_API_BASE_URL, WEBUI_BASE_URL } from '$lib/constants';
@@ -72,9 +74,8 @@
 
 	let messageEditTextAreaElement: HTMLTextAreaElement;
 	let editButtonElement: HTMLButtonElement;
-	let editScrollContainer: HTMLDivElement;
 
-	let message = structuredClone(history.messages[messageId]);
+	let message = { ...history.messages[messageId] };
 	$: authorId = message.user_id || message.user?.id || user?.id;
 	$: author =
 		message.user?.id === authorId
@@ -90,9 +91,9 @@
 		const source = history.messages[messageId];
 		if (source) {
 			if (message.content !== source.content) {
-				message = structuredClone(source);
+				message = { ...source };
 			} else if (!equal(message, source)) {
-				message = structuredClone(source);
+				message = { ...source };
 			}
 		}
 	}
@@ -111,13 +112,7 @@
 		await tick();
 
 		if (messageEditTextAreaElement) {
-			const messagesContainer = document.getElementById('messages-container');
-			const savedScrollTop = messagesContainer?.scrollTop;
-
-			messageEditTextAreaElement.style.height = '';
-			messageEditTextAreaElement.style.height = `${messageEditTextAreaElement.scrollHeight}px`;
-
-			if (messagesContainer) messagesContainer.scrollTop = savedScrollTop;
+			autoResizeTextarea(messageEditTextAreaElement);
 			messageEditTextAreaElement?.focus({ preventScroll: true });
 		}
 	};
@@ -181,7 +176,7 @@
 					src={authorId
 						? `${WEBUI_API_BASE_URL}/users/${authorId}/profile/image`
 						: `${WEBUI_BASE_URL}/static/favicon.png`}
-					className={'size-7 user-message-profile-image'}
+					className={'size-6 user-message-profile-image'}
 				/>
 			</ProfilePreview>
 		</div>
@@ -299,7 +294,7 @@
 						</div>
 					{/if}
 
-					<div class="max-h-96 overflow-auto" bind:this={editScrollContainer}>
+					<div class="max-h-96 overflow-auto">
 						<textarea
 							aria-label={$i18n.t('Message')}
 							id="message-edit-{message.id}"
@@ -307,15 +302,7 @@
 							class=" bg-transparent outline-hidden focus-visible:outline-none! w-full resize-none text-[0.90625rem]"
 							bind:value={editedContent}
 							on:input={(e) => {
-								const messagesContainer = document.getElementById('messages-container');
-								const savedScrollTop = messagesContainer?.scrollTop;
-								const savedInnerScroll = editScrollContainer?.scrollTop;
-
-								e.target.style.height = '';
-								e.target.style.height = `${e.target.scrollHeight}px`;
-
-								if (messagesContainer) messagesContainer.scrollTop = savedScrollTop;
-								if (editScrollContainer) editScrollContainer.scrollTop = savedInnerScroll;
+								autoResizeTextarea(e.currentTarget);
 							}}
 							on:keydown={(e) => {
 								if (e.isComposing || e.keyCode === 229) return;

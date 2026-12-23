@@ -1,4 +1,5 @@
 <script lang="ts">
+	import { getAccessToken } from '$lib/stores/session';
 	export let modelId: string | null = null;
 	export let target: MachineTarget | null | undefined = undefined;
 	import { resolveMachineTarget } from '$lib/apis/machines';
@@ -84,6 +85,8 @@
 
 	const i18n = getContext<Readable<I18n>>('i18n');
 	const ensureMachineChat = getContext<(() => Promise<string | null>) | undefined>('ensureMachineChat');
+	// Dynamic keys for i18next-parser.
+	// $i18n.t('Editor')
 	// Keep the error fallback discoverable by the i18n extractor.
 	// t('Unknown error')
 
@@ -203,7 +206,7 @@
 			computePosition(reference, node, {
 				strategy: 'fixed',
 				placement: anchor instanceof Range ? 'bottom-start' : 'bottom-end',
-				middleware: [offset(6), flip(), shift({ padding: 8 })]
+				middleware: [offset(6), flip({ padding: 8 }), shift({ padding: 8, crossAxis: true })]
 			}).then(({ x, y }) => {
 				node.style.left = `${x}px`;
 				node.style.top = `${y}px`;
@@ -444,27 +447,8 @@
 		setTimeout(() => (opener?.isConnected ? opener : containerEl)?.focus(), 0);
 	};
 
-	const onHandleMouseDown = (e: MouseEvent) => {
-		e.preventDefault();
-		isDraggingHandle = true;
-		const startY = e.clientY;
-		const startHeight = terminalHeight;
-
-		const onMouseMove = (ev: MouseEvent) => {
-			const delta = startY - ev.clientY;
-			const maxH = containerEl ? containerEl.clientHeight - 100 : 500;
-			terminalHeight = Math.max(80, Math.min(maxH, startHeight + delta));
-		};
-
-		const onMouseUp = () => {
-			isDraggingHandle = false;
-			window.removeEventListener('mousemove', onMouseMove);
-			window.removeEventListener('mouseup', onMouseUp);
-		};
-
-		window.addEventListener('mousemove', onMouseMove);
-		window.addEventListener('mouseup', onMouseUp);
-	};
+	let resizeY = 0;
+	let resizeHeight = 0;
 
 	// Directory state
 	let currentPath = savedPath;
@@ -1001,7 +985,7 @@
 		return resolveMachineTarget(
 			effectiveMachineId ?? systemMachine?.id ?? null,
 			$machines ?? [],
-			localStorage.token,
+			getAccessToken(),
 			{ chatId: chatId, modelId: modelId }
 		);
 	};
@@ -2769,9 +2753,8 @@
 	<div class="flex-1 flex flex-col items-center justify-center p-6 text-center">
 		<Icon
 			name="terminal"
-			size={24}
 			strokeWidth={1.4}
-			class="text-gray-300 dark:text-gray-600 mb-2"
+			class="size-6 text-gray-300 dark:text-gray-600 mb-2"
 		/>
 		<div class="text-xs text-gray-500 dark:text-gray-400" role="status" aria-live="polite">
 			{#if chatWorkspace}发送消息或在输入框上传文件后，即可浏览此会话的工作区。
@@ -2790,9 +2773,8 @@
 	<div class="flex-1 flex flex-col items-center justify-center p-6 text-center">
 		<Icon
 			name="terminal"
-			size={24}
 			strokeWidth={1.4}
-			class="text-gray-300 dark:text-gray-600 mb-2"
+			class="size-6 text-gray-300 dark:text-gray-600 mb-2"
 		/>
 		<div class="text-xs text-gray-500 dark:text-gray-400 mb-1">
 			{chatWorkspace ? CHAT_TERMINAL_UNAVAILABLE : $i18n.t('No Terminal connection configured.')}
@@ -2826,7 +2808,7 @@
 				<div
 					class="absolute left-1/2 top-1/2 flex max-w-[calc(100%-1rem)] -translate-x-1/2 -translate-y-1/2 items-center gap-1.5 rounded-lg bg-white/95 px-2.5 py-1.5 text-xs text-gray-600 shadow-sm ring-1 ring-black/5 dark:bg-gray-850/95 dark:text-gray-300 dark:ring-white/10"
 				>
-					<Icon name="upload-tray" size={14} strokeWidth={1.5} />
+					<Icon name="upload-tray" class="size-3.5" strokeWidth={1.5} />
 					<span class="truncate">{$i18n.t('Drop to upload')}</span>
 				</div>
 			</div>
@@ -2908,7 +2890,7 @@
 								showRaw = mode.raw;
 							}}
 						>
-							<Icon name={mode.icon} size={11} strokeWidth={1.4} />
+							<Icon name={mode.icon} class="size-2.75" strokeWidth={1.4} />
 						</button>
 					</Tooltip>
 				{/each}
@@ -2920,7 +2902,7 @@
 								class="shrink-0 flex h-5 w-5 items-center justify-center rounded transition-colors duration-100 text-gray-500 dark:text-gray-400 hover:text-gray-800 dark:hover:text-gray-200"
 								aria-label={$i18n.t('Outline')}
 							>
-								<Icon name="list" size={11} strokeWidth={1.4} />
+								<Icon name="list" class="size-2.75" strokeWidth={1.4} />
 							</button>
 						</Tooltip>
 
@@ -2960,9 +2942,9 @@
 						aria-label={showRaw ? $i18n.t('Preview') : $i18n.t('Source')}
 					>
 						{#if showRaw}
-							<Icon name="eye" size={11} strokeWidth={1.4} />
+							<Icon name="eye" class="size-2.75" strokeWidth={1.4} />
 						{:else}
-							<Icon name="code" size={11} strokeWidth={1.4} />
+							<Icon name="code" class="size-2.75" strokeWidth={1.4} />
 						{/if}
 					</button>
 				</Tooltip>
@@ -2978,7 +2960,7 @@
 						}}
 						aria-label={$i18n.t('Copy')}
 					>
-						<Icon name="copy" size={11} strokeWidth={1.4} />
+						<Icon name="copy" class="size-2.75" strokeWidth={1.4} />
 					</button>
 				</Tooltip>
 			{/if}
@@ -2988,7 +2970,7 @@
 					on:click={() => selectedFile && downloadFile(selectedFile)}
 					aria-label={$i18n.t('Download')}
 				>
-					<Icon name="download" size={11} strokeWidth={1.4} />
+					<Icon name="download" class="size-2.75" strokeWidth={1.4} />
 				</button>
 			</Tooltip>
 
@@ -3004,7 +2986,7 @@
 						{#if saving}
 							<Spinner className="size-3.5" />
 						{:else}
-							<Icon name="check" size={11} strokeWidth={1.7} />
+							<Icon name="check" class="size-2.75" strokeWidth={1.7} />
 						{/if}
 					</button>
 				</Tooltip>
@@ -3023,7 +3005,7 @@
 							{#if saving}
 								<Spinner className="size-3.5" />
 							{:else}
-								<Icon name="check" size={11} strokeWidth={1.7} />
+								<Icon name="check" class="size-2.75" strokeWidth={1.7} />
 							{/if}
 						</button>
 					</Tooltip>
@@ -3041,7 +3023,7 @@
 							{#if saving}
 								<Spinner className="size-3.5" />
 							{:else}
-								<Icon name="check" size={11} strokeWidth={1.7} />
+								<Icon name="check" class="size-2.75" strokeWidth={1.7} />
 							{/if}
 						</button>
 					</Tooltip>
@@ -3057,7 +3039,7 @@
 							{#if saving}
 								<Spinner className="size-3.5" />
 							{:else}
-								<Icon name="check" size={11} strokeWidth={1.7} />
+								<Icon name="check" class="size-2.75" strokeWidth={1.7} />
 							{/if}
 						</button>
 					</Tooltip>
@@ -3069,7 +3051,7 @@
 			<div
 				class="flex h-8 shrink-0 items-center gap-1.5 border-b border-gray-200/40 px-3 dark:border-gray-850/20"
 			>
-				<Icon name="search" size={13} strokeWidth={1.5} class="shrink-0 text-gray-400" />
+				<Icon name="search" strokeWidth={1.5} class="size-3.25 shrink-0 text-gray-400" />
 				<input
 					bind:this={searchInput}
 					type="text"
@@ -3092,7 +3074,7 @@
 						on:click={() => (searchQuery = '')}
 						aria-label={$i18n.t('Clear search')}
 					>
-						<Icon name="xmark" size={11} strokeWidth={1.5} />
+						<Icon name="xmark" class="size-2.75" strokeWidth={1.5} />
 					</button>
 				{/if}
 			</div>
@@ -3109,7 +3091,7 @@
 					type="button"
 					class="shrink-0 hover:text-gray-900 dark:hover:text-white"
 					aria-label={$i18n.t('Clear comparison selection')}
-					on:click={() => (pinnedComparison = null)}><Icon name="xmark" size={12} /></button
+					on:click={() => (pinnedComparison = null)}><Icon name="xmark" class="size-3" /></button
 				>
 			</div>
 		{/if}
@@ -3138,7 +3120,7 @@
 			class="flex-1 overflow-y-auto min-h-0 min-w-0"
 			style:padding-bottom={listPadding}
 			on:scroll|capture={() => {
-				fileAsk = null;
+				if (!usingFileAsk) fileAsk = null;
 			}}
 			on:click={(e) => {
 				closeDirectoryMenu();
@@ -3569,7 +3551,7 @@
 									!!selectedFile}
 								on:click={() => (showCloneRepository = true)}
 							>
-								<Icon name="git-branch" size={14} />
+								<Icon name="git-branch" class="size-3.5" />
 								{$i18n.t('Clone repository')}
 							</button>
 						{/if}
@@ -3594,7 +3576,25 @@
 				{#if terminalExpanded}
 					<!-- Drag handle (at top of panel) -->
 					<!-- svelte-ignore a11y-no-static-element-interactions -->
-					<div class="relative cursor-row-resize group" on:mousedown={onHandleMouseDown}>
+					<div
+						class="relative cursor-row-resize touch-none group"
+						on:pointerdown={(event) => {
+							if (event.button !== 0) return;
+							event.preventDefault();
+							(event.currentTarget as HTMLElement).setPointerCapture(event.pointerId);
+							isDraggingHandle = true;
+							resizeY = event.clientY;
+							resizeHeight = terminalHeight;
+						}}
+						on:pointermove={(event) => {
+							if (!isDraggingHandle) return;
+							const maxH = containerEl ? containerEl.clientHeight - 100 : 500;
+							terminalHeight = Math.max(80, Math.min(maxH, resizeHeight + resizeY - event.clientY));
+						}}
+						on:pointerup={() => (isDraggingHandle = false)}
+						on:pointercancel={() => (isDraggingHandle = false)}
+						on:lostpointercapture={() => (isDraggingHandle = false)}
+					>
 						<div
 							class="h-px bg-transparent group-hover:bg-black/10 dark:group-hover:bg-white/10 transition"
 						/>
@@ -3644,7 +3644,7 @@
 							refreshBrowser();
 						}}
 					>
-						<Icon name="refresh" size={14} strokeWidth={1.5} />
+						<Icon name="refresh" class="size-3.5" strokeWidth={1.5} />
 						<span>{$i18n.t('Refresh')}</span>
 					</button>
 					<button
@@ -3656,7 +3656,7 @@
 							startNewFile();
 						}}
 					>
-						<Icon name="file-plus" size={14} strokeWidth={1.5} />
+						<Icon name="file-plus" class="size-3.5" strokeWidth={1.5} />
 						<span>{$i18n.t('New File')}</span>
 					</button>
 					<button
@@ -3668,7 +3668,7 @@
 							startNewFolder();
 						}}
 					>
-						<Icon name="folder-plus" size={14} strokeWidth={1.5} />
+						<Icon name="folder-plus" class="size-3.5" strokeWidth={1.5} />
 						<span>{$i18n.t('New Folder')}</span>
 					</button>
 					<button
@@ -3680,7 +3680,7 @@
 							openUploadPicker();
 						}}
 					>
-						<Icon name="upload-tray" size={14} strokeWidth={1.5} />
+						<Icon name="upload-tray" class="size-3.5" strokeWidth={1.5} />
 						<span>{$i18n.t('Upload')}</span>
 					</button>
 					<button
@@ -3692,7 +3692,7 @@
 							openUploadPicker(true);
 						}}
 					>
-						<Icon name="folder-upload" size={14} strokeWidth={1.5} />
+						<Icon name="folder-upload" class="size-3.5" strokeWidth={1.5} />
 						<span>{$i18n.t('Upload Folder')}</span>
 					</button>
 					<button
@@ -3703,7 +3703,7 @@
 							downloadFile(currentPath);
 						}}
 					>
-						<Icon name="download-tray" size={14} strokeWidth={1.5} />
+						<Icon name="download-tray" class="size-3.5" strokeWidth={1.5} />
 						<span>{$i18n.t('Download')}</span>
 					</button>
 					<button
@@ -3714,7 +3714,7 @@
 							toggleHidden();
 						}}
 					>
-						<Icon name={showHidden ? 'eye-off' : 'eye'} size={14} strokeWidth={1.5} />
+						<Icon name={showHidden ? 'eye-off' : 'eye'} class="size-3.5" strokeWidth={1.5} />
 						<span>{showHidden ? $i18n.t('Hide Hidden Files') : $i18n.t('Show Hidden Files')}</span>
 					</button>
 				</DropdownMenu>

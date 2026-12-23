@@ -1,5 +1,6 @@
 import logging
 from typing import Optional
+from uuid import uuid4
 
 import chromadb
 from chromadb import Settings
@@ -117,7 +118,7 @@ class ChromaClient(VectorDBBase):
             collection = self.client.get_collection(name=collection_name, embedding_function=None)
             if collection:
                 result = collection.get(
-                    where=filter,
+                    where=filter or None,
                     limit=limit,
                 )
 
@@ -152,6 +153,9 @@ class ChromaClient(VectorDBBase):
             )
         return None
 
+    def list_collections(self) -> list[str]:
+        return [collection.name for collection in self.client.list_collections()]
+
     def insert(self, collection_name: str, items: list[VectorItem]):
         # Insert the items into the collection, if the collection does not exist, it will be created.
         collection = self.client.get_or_create_collection(
@@ -171,6 +175,32 @@ class ChromaClient(VectorDBBase):
             metadatas=metadatas,
         ):
             collection.add(*batch)
+
+    def replace_collection(self, collection_name: str, items: list[VectorItem]) -> None:
+        # 先在独立集合写完所有批次，避免切换维度或写入失败时丢失旧索引。
+        suffix = uuid4().hex
+        staged, backup = f'reindex-new-{suffix}', f'reindex-old-{suffix}'
+        previous = None
+        try:
+            self.insert(staged, items)
+            replacement = self.client.get_collection(name=staged, embedding_function=None)
+            if replacement.count() != len(items):
+                raise ValueError('Incomplete vector collection')
+            if self.has_collection(collection_name):
+                previous = self.client.get_collection(name=collection_name, embedding_function=None)
+                previous.modify(name=backup)
+            try:
+                replacement.modify(name=collection_name)
+            except Exception:
+                if previous is not None:
+                    previous.modify(name=collection_name)
+                raise
+        except Exception:
+            if self.has_collection(staged):
+                self.delete_collection(staged)
+            raise
+        if previous is not None:
+            self.delete_collection(backup)
 
     def upsert(self, collection_name: str, items: list[VectorItem]):
         # Update the items in the collection, if the items are not present, insert them. If the collection does not exist, it will be created.

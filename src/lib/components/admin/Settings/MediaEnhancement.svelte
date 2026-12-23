@@ -1,4 +1,5 @@
 <script lang="ts">
+	import { getAccessToken } from '$lib/stores/session';
 	import { onMount } from 'svelte';
 	import { toast } from 'svelte-sonner';
 	import { requestAudioEnhancement, requestVideoEnhancement } from '$lib/apis/configs';
@@ -50,7 +51,7 @@
 	async function load() {
 		loadError = '';
 		try {
-			savedConfig = await request(localStorage.token);
+			savedConfig = await request(getAccessToken());
 			config = { ...savedConfig };
 		} catch (error) {
 			loadError = `无法读取${name}配置：${error}`;
@@ -66,7 +67,7 @@
 		}
 		saving = true;
 		try {
-			savedConfig = await request(localStorage.token, config);
+			savedConfig = await request(getAccessToken(), config);
 			config = { ...savedConfig };
 			toast.success(`${name}设置已保存`);
 		} catch (error) {

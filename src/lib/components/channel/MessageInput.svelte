@@ -1,4 +1,5 @@
 <script lang="ts">
+	import { getAccessToken } from '$lib/stores/session';
 	import MessageComposerShell from '$lib/components/common/MessageComposerShell.svelte';
 	import { toast } from 'svelte-sonner';
 	import { v4 as uuidv4 } from 'uuid';
@@ -179,7 +180,7 @@
 			text = text.replaceAll('{{USER_LOCATION}}', String(location));
 		}
 
-		const sessionUser = await getSessionUser(localStorage.token);
+		const sessionUser = await getSessionUser(getAccessToken());
 
 		if (text.includes('{{USER_NAME}}')) {
 			const name = sessionUser?.name || 'User';
@@ -509,7 +510,7 @@
 			if (prepareImage) file = await prepareImageFileHandler(file);
 			if (get(user)?.id !== senderId) return;
 			const uploadedFile = await uploadFile(
-				localStorage.token,
+				getAccessToken(),
 				file,
 				{ channel_id: targetChannelId },
 				process
@@ -634,7 +635,7 @@
 			const state = editor.state;
 			try {
 				const candidates = await getChannelMentionCandidates(
-					localStorage.token,
+					getAccessToken(),
 					channel.id,
 					getMentionUserQueries(state.doc),
 					{

@@ -1,4 +1,5 @@
 <script lang="ts">
+	import { getAccessToken } from '$lib/stores/session';
 	import { toast } from 'svelte-sonner';
 	import { skills, user, config } from '$lib/stores';
 	import { COMMUNITY_ORIGINS } from '$lib/constants';
@@ -31,11 +32,11 @@
 	let clone = false;
 
 	const onSubmit = async (_skill: any) => {
-		const res = await createSkillPackage(localStorage.token, _skill, packageContext);
+		const res = await createSkillPackage(getAccessToken(), _skill, packageContext);
 
 		if (res) {
 			toast.success($i18n.t('Skill created successfully'));
-			if (res.source !== 'terminal') skills.set(await getSkills(localStorage.token));
+			if (res.source !== 'terminal') skills.set(await getSkills(getAccessToken()));
 			return res;
 		}
 	};

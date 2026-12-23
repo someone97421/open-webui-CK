@@ -1,4 +1,5 @@
 <script lang="ts">
+	import { getAccessToken } from '$lib/stores/session';
 	import { metaMachineIdOf } from '$lib/utils/machines';
 	import { getPageContext, onTabLeave } from '$lib/utils/page';
 	const { goto } = getPageContext();
@@ -388,7 +389,7 @@
 
 	const loadSuggestionTags = async () => {
 		const res: string[] = await (preset ? getModelTags : getBaseModelTags)(
-			localStorage.token
+			getAccessToken()
 		).catch(() => []);
 		suggestionTags = res.map((tag) => ({ name: tag }));
 	};
@@ -604,7 +605,7 @@
 
 		try {
 			if (backgroundFile) {
-				const uploaded = await uploadFile(localStorage.token, backgroundFile, null, false, false);
+				const uploaded = await uploadFile(getAccessToken(), backgroundFile, null, false, false);
 				if (!uploaded?.id) throw new Error($i18n.t('Failed to upload background image.'));
 				uploadedId = uploaded.id;
 				info.meta.background_image_url = `/api/v1/files/${uploaded.id}/content`;
@@ -625,7 +626,7 @@
 			allowNavigation = false;
 			// A lost response can follow a committed version. Keep its uploads until the outcome is known.
 			if (!saveAttempted && uploadedId) {
-				await deleteFileById(localStorage.token, uploadedId).catch(() => {});
+				await deleteFileById(getAccessToken(), uploadedId).catch(() => {});
 			}
 
 			toast.error(`${error?.detail ?? error?.message ?? error}`);
@@ -728,7 +729,7 @@
 	const productionHandler = async (value: any) => {
 		await loadModel(value);
 		try {
-			models.set(await getModels(localStorage.token));
+			models.set(await getModels(getAccessToken()));
 		} catch (error) {
 			toast.error(`${error}`);
 		}
@@ -736,17 +737,17 @@
 
 	onMount(async () => {
 		languages = await getLanguages();
-		await tools.set((await getTools(localStorage.token).catch(() => null)) ?? []);
-		skillsList = (await getSkills(localStorage.token).catch(() => null)) ?? [];
+		await tools.set((await getTools(getAccessToken()).catch(() => null)) ?? []);
+		skillsList = (await getSkills(getAccessToken()).catch(() => null)) ?? [];
 		if (!$functions) {
-			await functions.set(await getFunctions(localStorage.token));
+			await functions.set(await getFunctions(getAccessToken()));
 		}
 		if (suggestionTags.length === 0) {
 			await loadSuggestionTags();
 		}
 		// Fetch admin-configured default model metadata so the editor
 		// reflects the actual defaults rather than hardcoded values
-		const modelsConfig = await getModelsDefaults(localStorage.token).catch(() => null);
+		const modelsConfig = await getModelsDefaults(getAccessToken()).catch(() => null);
 		defaultMeta = modelsConfig?.DEFAULT_MODEL_METADATA ?? {};
 		defaultFunctionCalling = modelsConfig?.DEFAULT_FUNCTION_CALLING ?? null;
 
@@ -844,7 +845,7 @@
 					loading = true;
 					try {
 						const saved = await updateModelAccessGrants(
-							localStorage.token,
+							getAccessToken(),
 							model.id,
 							model.name,
 							grants

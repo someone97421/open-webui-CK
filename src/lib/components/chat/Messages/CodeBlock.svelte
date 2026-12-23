@@ -1,4 +1,5 @@
 <script lang="ts">
+	import { getAccessToken } from '$lib/stores/session';
 	import { highlightCodeBlock } from '$lib/utils/codeHighlight';
 	import { toast } from 'svelte-sonner';
 	import { getContext, onMount, tick, onDestroy } from 'svelte';
@@ -43,6 +44,7 @@
 
 	export let save = false;
 	export let run = true;
+	export let onRunShell: ((command: string) => void) | null = null;
 	export let preview = false;
 	export let collapsed = false;
 
@@ -178,7 +180,7 @@
 		executing = true;
 
 		if ($config?.code?.engine === 'jupyter') {
-			const output = await executeCode(localStorage.token, code).catch((error) => {
+			const output = await executeCode(getAccessToken(), code).catch((error) => {
 				toast.error(`${error}`);
 				return null;
 			});
@@ -573,6 +575,14 @@
 						class="copy-code-button flex h-6 shrink-0 items-center justify-center gap-1.5 rounded-lg px-2 text-xs font-normal text-base-600 transition-colors duration-100 hover:bg-base-100/40 disabled:opacity-60 dark:text-base-400 dark:hover:bg-base-0/5"
 						on:click={copyCode}>{copied ? $i18n.t('Copied') : $i18n.t('Copy')}</button
 					>
+
+					{#if run && onRunShell && markdown?.allowRemoteContent !== false && ['bash', 'sh', 'shell', 'zsh'].includes(lang.trim().toLowerCase())}
+						<button
+							type="button"
+							class="flex h-6 shrink-0 items-center justify-center gap-1.5 rounded-lg px-2 text-xs font-normal text-base-600 transition-colors duration-100 hover:bg-base-100/40 disabled:opacity-60 dark:text-base-400 dark:hover:bg-base-0/5"
+							on:click={() => onRunShell?.(_code.trim())}>{$i18n.t('Run')}</button
+						>
+					{/if}
 
 					{#if preview && ['html', 'svg'].includes(lang) && $visibleControls['chat.code_preview']}
 						<button

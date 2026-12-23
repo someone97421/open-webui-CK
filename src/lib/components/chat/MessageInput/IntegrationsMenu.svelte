@@ -1,4 +1,5 @@
 <script lang="ts">
+	import { getAccessToken } from '$lib/stores/session';
 	import { resolveLocalizedResource, resolveLocalizedFunction } from '$lib/utils/localizedContent';
 	import { functions as localizedFunctions } from '$lib/stores';
 	import { getContext, onDestroy, onMount, tick } from 'svelte';
@@ -179,7 +180,7 @@
 	const loadImageModels = async () => {
 		if (!showImageGenerationButton) return;
 		if ($_imageModels === null) {
-			_imageModels.set(await getImageModels(localStorage.token).catch(() => []));
+			_imageModels.set(await getImageModels(getAccessToken()).catch(() => []));
 		}
 		// A pick the user can no longer use (removed or restricted by an admin) falls back to the default.
 		if (selectedImageModelId && !($_imageModels ?? []).some((m) => m.id === selectedImageModelId)) {
@@ -190,7 +191,7 @@
 	const loadVideoModels = async () => {
 		if (!showVideoGenerationButton) return;
 		if ($_videoModels === null) {
-			_videoModels.set(await getVideoModels(localStorage.token).catch(() => []));
+			_videoModels.set(await getVideoModels(getAccessToken()).catch(() => []));
 		}
 		// A pick the user can no longer use (removed or restricted by an admin) falls back to the default.
 		if (selectedVideoModelId && !($_videoModels ?? []).some((m) => m.id === selectedVideoModelId)) {
@@ -249,7 +250,7 @@
 		searchedToolQuery = query;
 
 		if ($_tools === null) {
-			await _tools.set(await getTools(localStorage.token));
+			await _tools.set(await getTools(getAccessToken()));
 		}
 		if (requestId !== toolRequestId) return;
 		setTools($_tools, q);
@@ -258,7 +259,7 @@
 	const loadSkills = () => {
 		skillRequest?.abort();
 		skillItems = (skillItems ?? []).filter((item) => item.source !== 'terminal');
-		skillRequest = readMenuSkills(localStorage.token, $attachmentPolicy, '', (items) => skillItems = items);
+		skillRequest = readMenuSkills(getAccessToken(), $attachmentPolicy, '', (items) => skillItems = items);
 	};
 
 	const scheduleToolSearch = () => {
@@ -736,11 +737,11 @@
 													const provider = `mcp:${serverId}`;
 
 													try {
-														await deleteOAuthSession(localStorage.token, provider);
+														await deleteOAuthSession(getAccessToken(), provider);
 														toast.success($i18n.t('OAuth session disconnected'));
 
 														// Refresh tools to update authenticated state
-														_tools.set(await getTools(localStorage.token));
+														_tools.set(await getTools(getAccessToken()));
 														selectedToolIds = selectedToolIds.filter((id) => id !== toolId);
 														await init();
 													} catch (err) {

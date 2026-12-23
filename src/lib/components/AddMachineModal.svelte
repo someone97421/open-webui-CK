@@ -1,4 +1,5 @@
 <script lang="ts">
+	import { getAccessToken } from '$lib/stores/session';
 	import { getContext } from 'svelte';
 	import { toast } from 'svelte-sonner';
 	import { v4 as uuidv4 } from 'uuid';
@@ -63,7 +64,7 @@
 		error = '';
 		try {
 			const type = (
-				await verifyMachineConnection(localStorage.token, { url, key, auth_type })
+				await verifyMachineConnection(getAccessToken(), { url, key, auth_type })
 			).type;
 			if (!type) throw new Error('Failed to connect to the terminal server');
 			serverType = type;

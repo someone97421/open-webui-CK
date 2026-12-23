@@ -8,11 +8,9 @@ import {
 import { readonly, writable } from 'svelte/store';
 import { getFolderById, getSharedFolderChats } from '$lib/apis/folders';
 import { getChatListByFolderId } from '$lib/apis/chats';
-import { getModels } from '$lib/apis';
-import type { Model } from '$lib/stores';
 import type { FolderAutomation } from '$lib/apis/automations';
+import type { FolderLibraryItem } from '$lib/apis/folders';
 import type { FolderTag } from '$lib/utils/tags';
-import { isMachine, machineIdOf } from '$lib/utils/machines';
 
 export type FolderDetails = {
 	id: string;
@@ -58,14 +56,8 @@ export type FolderState = {
 	tags?: FolderTag[];
 	users?: FolderUser[];
 	/** The first page. */
-	notes?: { items: any[]; total: number };
+	library?: { items: FolderLibraryItem[]; total: number };
 	automations?: FolderAutomation[];
-	agentModels: {
-		machineId: string;
-		directory: string;
-		connectionRevision: number;
-		models: Model[];
-	} | null;
 };
 
 let entries: Record<string, FolderState> = {};
@@ -99,7 +91,7 @@ export const folderChatPageKey = (query: FolderChatQuery = {}) =>
 	]);
 
 export function getFolderState(id: string): FolderState {
-	return (entries[id] ??= { details: null, chatPages: {}, sidebarPage: 1, agentModels: null });
+	return (entries[id] ??= { details: null, chatPages: {}, sidebarPage: 1 });
 }
 
 export const isCancelledFolderRequest = (error: unknown) =>
@@ -268,7 +260,7 @@ export function sortFolderChats(
 				? String(a.title ?? '').localeCompare(String(b.title ?? ''))
 				: (sortBy === 'unread_updated_at' ? Number(unread(a)) - Number(unread(b)) : 0) ||
 					Number(a.updated_at ?? 0) - Number(b.updated_at ?? 0);
-		return sortDir === 'asc' ? order : -order;
+		return (sortDir === 'asc' ? order : -order) || (a.id < b.id ? -1 : a.id > b.id ? 1 : 0);
 	});
 }
 
@@ -344,86 +336,11 @@ export function removeFolderState(id: string) {
 	notify();
 }
 
-let connectionRevision = 0;
-let connectionsSignature = '';
-const agentRequests = new Map<string, Promise<Model[]>>();
-export function setFolderModelConnections(configuration: unknown) {
-	const signature = JSON.stringify(configuration);
-	if (signature !== connectionsSignature) {
-		connectionsSignature = signature;
-		connectionRevision++;
-	}
-}
-
-export function getFolderAgentModels(folder: FolderDetails): Model[] | null {
-	const loaded = entries[folder.id]?.agentModels;
-	return loaded &&
-		loaded.machineId === machineIdOf(folder.data) &&
-		loaded.directory === (folder.data?.working_directory ?? '') &&
-		loaded.connectionRevision === connectionRevision
-		? loaded.models
-		: null;
-}
-
-export async function loadFolderAgentModels(
-	token: string,
-	folder: FolderDetails,
-	refresh = false
-): Promise<Model[]> {
-	const loaded = getFolderAgentModels(folder);
-	if (loaded && !refresh) return loaded;
-	const machineId = machineIdOf(folder.data);
-	if (!machineId) return [];
-	const directory = folder.data?.working_directory ?? '';
-	const version = connectionRevision;
-	const resource = `models:${JSON.stringify([machineId, directory, version])}`;
-	return request(
-		folder.id,
-		resource,
-		async () => {
-			let discovery = agentRequests.get(resource);
-			if (!discovery) {
-				discovery = getModels(token, false, false, {
-					machineId,
-					chatId: null,
-					cwd: directory || null
-				}).then((models) => models.filter((model: Model) => isMachine(model.owned_by)));
-				agentRequests.set(resource, discovery);
-			}
-			try {
-				return await discovery;
-			} finally {
-				if (agentRequests.get(resource) === discovery) agentRequests.delete(resource);
-			}
-		},
-		(models) => {
-			const current = getFolderState(folder.id);
-			const details = current.details;
-			if (
-				details &&
-				(machineIdOf(details.data) !== machineId ||
-					(details.data?.working_directory ?? '') !== directory)
-			)
-				return;
-			if (version === connectionRevision)
-				current.agentModels = {
-					machineId,
-					directory,
-					connectionRevision: version,
-					models
-				};
-		}
-	);
-}
-
 export function clearFolderStates() {
 	session++;
 	entries = {};
 	pending.clear();
-	agentRequests.clear();
 	movedChats.clear();
 	revisions.clear();
-	connectionsSignature = '';
-	connectionRevision++;
 	notify();
 }

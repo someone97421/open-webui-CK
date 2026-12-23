@@ -17,6 +17,7 @@
 	export let initialView: any = null;
 	export const captureView = () => ({
 		draft,
+		taskId: chatId ? null : embeddedDraft.taskId,
 		files,
 		context,
 		temporary: chatView?.isTemporary() ?? false,
@@ -25,8 +26,8 @@
 	export let chatId = '';
 	export let tabActive = true;
 	export let streaming = false;
-	export let artifacts: Writable<{ type: string; content: string }[]> = writable([]);
-	export let onOpenArtifacts: (code?: string) => void = () => {};
+	export let previews: Writable<{ type: string; content: string }[]> = writable([]);
+	export let onOpenPreview: (code?: string) => void = () => {};
 	export let onChatUpdate: (chat: { id: string; title?: string }) => void = () => {};
 	export let parentChatId = '';
 	export let parentFolderId: string | null = null;
@@ -85,7 +86,9 @@
 			.flatMap((message: any) => message.files ?? [])
 			.filter(
 				(item: any) =>
-					['doc', 'text', 'note', 'chat', 'folder', 'collection'].includes(item.type) ||
+					['doc', 'text', 'note', 'canvas', 'artifact', 'chat', 'folder', 'collection'].includes(
+						item.type
+					) ||
 					(item.type === 'file' && !isRasterImageContentType(item?.content_type))
 			);
 	const embeddedDraft = {
@@ -110,9 +113,9 @@
 		prompt: draft,
 		files
 	};
-	let title = $i18n.t('New Chat');
+	let title = '';
 	// Sending clears the input before the chat is created.
-	$: if (draft || files.length) title = draft.trim().slice(0, 100) || $i18n.t('New Chat');
+	$: if (draft || files.length) title = draft.trim().slice(0, 100);
 </script>
 
 {#if chatAllowed}
@@ -133,11 +136,11 @@
 		bind:prompt={draft}
 		bind:streaming
 		bind:files
-		{artifacts}
-		{onOpenArtifacts}
+		{previews}
+		{onOpenPreview}
 		draftTitle={title}
 		draftFolderId={parentFolderId}
-		onSelectEmbeddedChat={(id) => onChatUpdate({ id, title })}
+		onSelectEmbeddedChat={(id) => onChatUpdate({ id, title: title || $i18n.t('New Chat') })}
 		onEmbeddedChatTitle={(id, chatTitle) => onChatUpdate({ id, title: chatTitle })}
 	/>
 {:else}

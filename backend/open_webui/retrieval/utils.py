@@ -6,22 +6,18 @@ import logging
 import os
 import re
 import time
-from typing import Awaitable, Optional, Union
+from typing import Any, Awaitable, Optional, Union
 from urllib.parse import quote
 
 import aiohttp
 import numpy as np
 import requests
 import tiktoken
-from fastapi import HTTPException
-from langchain_classic.retrievers import (
-    ContextualCompressionRetriever,
-    EnsembleRetriever,
-)
-from langchain_core.documents import Document
 from open_webui.config import (
     EMBEDDING_PREFIX_FIELD_NAME,
     VECTOR_DB,
+    embedding_unavailable,
+    local_inference_enabled,
 )
 from open_webui.constants import ERROR_MESSAGES
 from open_webui.env import (
@@ -36,9 +32,10 @@ from open_webui.env import (
     MPS_INFERENCE_LOCK,
     OFFLINE_MODE,
     RETRIEVAL_SOURCE_METADATA_KEYS,
-    USE_SLIM,
 )
 from open_webui.models.access_grants import AccessGrants
+from open_webui.models.artifacts import Artifacts
+from open_webui.models.canvases import Canvases
 from open_webui.models.chats import Chats
 from open_webui.models.files import Files
 from open_webui.models.folders import Folders
@@ -46,35 +43,26 @@ from open_webui.models.knowledge import Knowledges
 from open_webui.models.notes import Notes
 from open_webui.models.config import Config
 from open_webui.models.users import UserModel
+from open_webui.retrieval.loaders.base import Document
 from open_webui.retrieval.loaders.youtube import YoutubeLoader
 from open_webui.retrieval.vector.async_client import ASYNC_VECTOR_DB_CLIENT
 from open_webui.retrieval.external import retrieve_external_knowledge
 from open_webui.retrieval.vector.factory import get_vector_db_client
 from open_webui.retrieval.vector.main import GetResult, SearchResult
 from open_webui.retrieval.web.utils import get_web_loader
+from open_webui.utils.access_control.artifacts import has_artifact_access
+from open_webui.utils.access_control.canvases import has_canvas_access
 from open_webui.utils.access_control.files import get_owner_accessible_folder_files, has_access_to_file
 from open_webui.utils.access_control.folders import has_folder_access
 from open_webui.utils.access_control.notes import has_note_access
+from open_webui.utils.canvases import view_canvas
 from open_webui.utils.headers import get_json_bearer_headers, include_user_info_headers
-from open_webui.utils.misc import get_audio_content_type, get_content_from_message, get_message_list
+from open_webui.utils.json_codec import JSONCodec
+from open_webui.utils.misc import bm25_scores, get_audio_content_type, get_content_from_message, get_message_list
 from open_webui.utils.session_pool import get_session
+from pydantic import BaseModel, ConfigDict
 
 log = logging.getLogger(__name__)
-
-
-from typing import Any
-
-from langchain_core.callbacks import CallbackManagerForRetrieverRun
-from langchain_core.retrievers import BaseRetriever
-
-
-class BM25Retriever(BaseRetriever):
-    docs: list[Document]
-    vectorizer: Any
-    k: int
-
-    def _get_relevant_documents(self, query: str, *, run_manager: CallbackManagerForRetrieverRun) -> list[Document]:
-        return self.vectorizer.get_top_n(query.split(), self.docs, n=self.k)
 
 
 def is_youtube_url(url: str) -> bool:
@@ -226,6 +214,7 @@ async def get_content_from_url(request, url: str, *, config: dict | None = None)
             'rag.mistral_ocr_use_base64',
             'rag.paddleocr_vl_base_url',
             'rag.paddleocr_vl_token',
+            'rag.enable_local_model_inference',
             'rag.pdf_extract_images',
             'rag.pdf_loader_mode',
             'web.loader.playwright_timeout',
@@ -303,37 +292,31 @@ def _content_hash(text: str) -> str:
     return hashlib.sha256(text.encode()).hexdigest()
 
 
-class VectorSearchRetriever(BaseRetriever):
-    collection_name: Any
-    embedding_function: Any
-    top_k: int
+def _bm25_search(
+    collection_result: GetResult,
+    query: str,
+    k: int,
+    enable_enriched_texts: bool,
+) -> list[Document]:
+    original_texts = collection_result.documents[0]
+    metadatas = [
+        {**meta, CHUNK_HASH_KEY: _content_hash(original_texts[idx])}
+        for idx, meta in enumerate(collection_result.metadatas[0])
+    ]
+    bm25_texts = get_enriched_texts(collection_result) if enable_enriched_texts else original_texts
+    scores = bm25_scores([text.split() for text in bm25_texts], query.split())
+    ranked = sorted(range(len(bm25_texts)), key=scores.__getitem__, reverse=True)[:k]
+    return [Document(page_content=bm25_texts[idx], metadata=metadatas[idx]) for idx in ranked]
 
-    def _get_relevant_documents(self, query: str, *, run_manager: CallbackManagerForRetrieverRun) -> list[Document]:
-        """Get documents relevant to a query.
 
-        Args:
-            query: String to find relevant documents for.
-            run_manager: The callback handler to use.
-
-        Returns:
-            List of relevant documents.
-        """
-        return []
-
-    async def _aget_relevant_documents(
-        self,
-        query: str,
-        *,
-        run_manager: CallbackManagerForRetrieverRun,
-    ) -> list[Document]:
-        embedding = await self.embedding_function(query, await Config.get('rag.embedding_query_prefix'))
-        result = await ASYNC_VECTOR_DB_CLIENT.search(
-            collection_name=self.collection_name,
-            vectors=[embedding],
-            limit=self.top_k,
-        )
-
-        return _search_result_to_documents(result)
+async def _vector_search(collection_name: str, query: str, embedding_function: Any, k: int) -> list[Document]:
+    embedding = await embedding_function(query, await Config.get('rag.embedding_query_prefix'))
+    result = await ASYNC_VECTOR_DB_CLIENT.search(
+        collection_name=collection_name,
+        vectors=[embedding],
+        limit=k,
+    )
+    return _search_result_to_documents(result)
 
 
 def query_doc(collection_name: str, query_embedding: list[float], k: int, user: UserModel = None):
@@ -424,6 +407,18 @@ def _supports_native_hybrid_search() -> bool:
 
 def _distance_sort_key(item: tuple[float | None, Any, Any]) -> float:
     return float('-inf') if item[0] is None else item[0]
+
+
+def _reciprocal_rank_fusion(doc_lists: list[list[Document]], weights: list[float]) -> list[Document]:
+    rank_constant = 60
+    rrf_scores = {}
+    unique_docs = {}
+    for doc_list, weight in zip(doc_lists, weights):
+        for rank, doc in enumerate(doc_list, start=1):
+            doc_hash = doc.metadata[CHUNK_HASH_KEY]
+            rrf_scores[doc_hash] = rrf_scores.get(doc_hash, 0.0) + weight / (rank + rank_constant)
+            unique_docs.setdefault(doc_hash, doc)
+    return [unique_docs[doc_hash] for doc_hash in sorted(rrf_scores, key=rrf_scores.__getitem__, reverse=True)]
 
 
 async def query_doc_with_native_hybrid_search(
@@ -535,47 +530,22 @@ async def query_doc_with_hybrid_search(
 
     log.debug('query_doc_with_hybrid_search:doc %s', collection_name)
 
-    original_texts = collection_result.documents[0]
-    bm25_metadatas = [
-        {**meta, CHUNK_HASH_KEY: _content_hash(original_texts[idx])}
-        for idx, meta in enumerate(collection_result.metadatas[0])
-    ]
-
-    bm25_texts = get_enriched_texts(collection_result) if enable_enriched_texts else original_texts
-
-    from rank_bm25 import BM25Okapi
-
-    bm25_retriever = BM25Retriever(
-        docs=[Document(page_content=text, metadata=meta) for text, meta in zip(bm25_texts, bm25_metadatas)],
-        vectorizer=BM25Okapi([text.split() for text in bm25_texts]),
-        k=k,
-    )
-
-    vector_search_retriever = VectorSearchRetriever(
-        collection_name=collection_name,
-        embedding_function=embedding_function,
-        top_k=k,
-    )
-
     # Use CHUNK_HASH_KEY for dedup so enriched BM25 texts don't defeat RRF
     if hybrid_bm25_weight <= 0:
-        ensemble_retriever = EnsembleRetriever(
-            retrievers=[vector_search_retriever],
-            weights=[1.0],
-            id_key=CHUNK_HASH_KEY,
-        )
+        tasks = [_vector_search(collection_name, query, embedding_function, k)]
+        weights = [1.0]
     elif hybrid_bm25_weight >= 1:
-        ensemble_retriever = EnsembleRetriever(
-            retrievers=[bm25_retriever],
-            weights=[1.0],
-            id_key=CHUNK_HASH_KEY,
-        )
+        tasks = [asyncio.to_thread(_bm25_search, collection_result, query, k, enable_enriched_texts)]
+        weights = [1.0]
     else:
-        ensemble_retriever = EnsembleRetriever(
-            retrievers=[bm25_retriever, vector_search_retriever],
-            weights=[hybrid_bm25_weight, 1.0 - hybrid_bm25_weight],
-            id_key=CHUNK_HASH_KEY,
-        )
+        tasks = [
+            asyncio.to_thread(_bm25_search, collection_result, query, k, enable_enriched_texts),
+            _vector_search(collection_name, query, embedding_function, k),
+        ]
+        weights = [hybrid_bm25_weight, 1.0 - hybrid_bm25_weight]
+
+    doc_lists = await asyncio.gather(*tasks)
+    fused_docs = _reciprocal_rank_fusion(doc_lists, weights)
 
     compressor = RerankCompressor(
         embedding_function=embedding_function,
@@ -584,15 +554,11 @@ async def query_doc_with_hybrid_search(
         r_score=r,
     )
 
-    compression_retriever = ContextualCompressionRetriever(
-        base_compressor=compressor, base_retriever=ensemble_retriever
-    )
+    result = await compressor.acompress_documents(fused_docs, query)
 
-    result = await compression_retriever.ainvoke(query)
-
-    distances = [d.metadata.get('score') for d in result]
-    documents = [d.page_content for d in result]
-    metadatas = [d.metadata for d in result]
+    distances = [doc.metadata.get('score') for doc in result]
+    documents = [doc.page_content for doc in result]
+    metadatas = [doc.metadata for doc in result]
 
     # retrieve only min(k, k_reranker) items, sort and cut by distance if k < k_reranker
     if k < k_reranker:
@@ -1130,8 +1096,6 @@ def get_embedding_function(
     if embedding_engine == '':
         # Sentence transformers: CPU-bound sync operation
         async def async_embedding_function(query, prefix=None, user=None):
-            if USE_SLIM:
-                raise HTTPException(503, 'Configure an external embedding engine (openai, ollama, azure_openai).')
             # Deferred so a missing local model degrades RAG instead of crashing boot.
             if embedding_function is None:
                 raise ValueError(
@@ -1284,14 +1248,6 @@ async def generate_embeddings(
 
 
 def get_reranking_function(reranking_engine, reranking_model, reranking_function, reranking_batch_size=32):
-    if USE_SLIM and reranking_model and reranking_engine not in ('external', 'decisions'):
-
-        def unavailable(query, documents, user=None):
-            raise HTTPException(
-                503, 'Configure an external reranker, or clear the reranking model to use cosine scoring.'
-            )
-
-        return unavailable
     if reranking_function is None:
         return None
     if reranking_engine in ('external', 'decisions'):
@@ -1310,6 +1266,7 @@ def get_reranking_function(reranking_engine, reranking_model, reranking_function
 
 
 RERANKING_CONFIG_KEYS = (
+    'rag.enable_local_model_inference',
     'rag.enable_hybrid_search',
     'rag.bypass_embedding_and_retrieval',
     'rag.reranking_engine',
@@ -1334,7 +1291,7 @@ async def get_app_reranking_function(app, user=None):
     engine = config['rag.reranking_engine']
     model = (config['rag.reranking_model'] or '').strip()
     url = (config['rag.external_reranker_url'] or '').strip()
-    rf = app.state.rf
+    rf = app.state.rf if local_inference_enabled(config) else None
     if engine == 'external':
         from open_webui.retrieval.models.external import ExternalReranker
 
@@ -1498,16 +1455,21 @@ async def get_sources_from_items(
     hybrid_search,
     full_context=False,
     user: UserModel | None = None,
+    event_emitter=None,
 ):
     log.debug('items: %s %s %s %s %s', items, queries, embedding_function, reranking_function, full_context)
 
     context_config = await Config.get_many(
+        'rag.enable_local_model_inference',
+        'rag.embedding_engine',
         'rag.bypass_embedding_and_retrieval',
         'rag.full_context_char_threshold',
         'rag.full_text_threshold_type',
         'rag.tiktoken_encoding_name',
     )
-    bypass_embedding_and_retrieval = context_config.get('rag.bypass_embedding_and_retrieval')
+    bypass_embedding_and_retrieval = context_config['rag.bypass_embedding_and_retrieval']
+    missing_embedding = embedding_unavailable(context_config)
+    warned = False
     extracted_collections = []
     query_results = []
     folder_items = set()
@@ -1537,7 +1499,7 @@ async def get_sources_from_items(
             # Used during temporary chat file uploads or web page & youtube attachements
 
             content = (item.get('file') or {}).get('data', {}).get('content') or ''
-            if item.get('context') == 'full' or await asyncio.to_thread(is_full_text, content, context_config):
+            if item.get('context') == 'full' or missing_embedding or await asyncio.to_thread(is_full_text, content, context_config):
                 if item.get('file'):
                     # if item has file data, use it
                     query_result = {
@@ -1584,6 +1546,44 @@ async def get_sources_from_items(
                             for page in note.data['pages']
                         ]
                     ],
+                }
+
+        elif item.get('type') == 'canvas':
+            # Canvas Attached
+            canvas = await Canvases.get_canvas_by_id(item.get('id'))
+
+            if canvas and (user.role == 'admin' or await has_canvas_access(user.id, canvas, 'read')):
+                # User has access to the canvas
+                query_result = {
+                    'documents': [[JSONCodec.dumps(await view_canvas(canvas, user), ensure_ascii=False)]],
+                    'metadatas': [[{'file_id': canvas.id, 'name': canvas.title, 'source': f'/canvases/{canvas.id}'}]],
+                }
+
+        elif item.get('type') == 'artifact':
+            # Artifact Attached
+            from open_webui.utils.artifacts import read_file, tool_summary
+
+            artifact = await Artifacts.get_artifact_by_id(item.get('id'))
+
+            if artifact and (user.role == 'admin' or await has_artifact_access(user.id, artifact, 'read')):
+                # User has access to the artifact: its page, and what else it holds by name
+                page = next(file for file in artifact.data['files'] if file['path'] == 'index.html')
+                summary = {
+                    'id': artifact.id,
+                    'title': artifact.title,
+                    'files': [{'path': file['path'], 'size': file['size']} for file in artifact.data['files']],
+                    'tools': [tool_summary(tool) for tool in artifact.data['tools']],
+                    'state': artifact.state or {},
+                }
+                metadata = {'file_id': artifact.id, 'name': artifact.title, 'source': f'/artifacts/{artifact.id}'}
+                query_result = {
+                    'documents': [
+                        [
+                            JSONCodec.dumps(summary, ensure_ascii=False),
+                            (await read_file(page)).decode('utf-8', errors='replace'),
+                        ]
+                    ],
+                    'metadatas': [[metadata, {**metadata}]],
                 }
 
         elif item.get('type') == 'chat':
@@ -1633,7 +1633,7 @@ async def get_sources_from_items(
                     'metadatas': [[{'url': item.get('url'), 'name': item.get('url')}]],
                 }
         elif item.get('type') == 'file':
-            if item.get('context') == 'full' or bypass_embedding_and_retrieval:
+            if item.get('context') == 'full' or bypass_embedding_and_retrieval or missing_embedding:
                 if item.get('file', {}).get('data', {}).get('content', ''):
                     # Manual Full Mode Toggle
                     # Used from chat file modal, we can assume that the file content will be available from item.get("file").get("data", {}).get("content")
@@ -1730,7 +1730,7 @@ async def get_sources_from_items(
                     extracted_collections.append(knowledge_base.id)
 
                 else:
-                    if item.get('context') == 'full' or bypass_embedding_and_retrieval:
+                    if full_context or item.get('context') == 'full' or bypass_embedding_and_retrieval:
                         files = await Knowledges.get_files_by_id(knowledge_base.id)
                         documents = [(file.data or {}).get('content') or '' for file in files]
                         query_result = {
@@ -1795,6 +1795,16 @@ async def get_sources_from_items(
                 if not collection_names:
                     log.debug('access denied for all collections in item %s', item)
                     continue
+
+            # 缺少嵌入配置时不要把整个知识库当作普通附件发送。
+            if missing_embedding and not full_context:
+                if not warned:
+                    warning = '未配置外部嵌入服务，本次未检索向量集合。普通附件仍可使用全文。'
+                    log.warning(warning)
+                    if event_emitter:
+                        await event_emitter({'type': 'notification', 'data': {'type': 'warning', 'content': warning}})
+                    warned = True
+                continue
 
             try:
                 if full_context:
@@ -1901,10 +1911,7 @@ def get_model_path(model: str, update_model: bool = False):
 
 
 import operator
-from typing import Optional, Sequence
-
-from langchain_core.callbacks import Callbacks
-from langchain_core.documents import BaseDocumentCompressor, Document
+from typing import Sequence
 
 
 def cosine_similarity(query, documents) -> np.ndarray:
@@ -1918,41 +1925,19 @@ def cosine_similarity(query, documents) -> np.ndarray:
     return documents @ query
 
 
-class RerankCompressor(BaseDocumentCompressor):
+class RerankCompressor(BaseModel):
+    model_config = ConfigDict(extra='forbid', arbitrary_types_allowed=True)
+
     embedding_function: Any
     top_n: int
     reranking_function: Any
     r_score: float
 
-    class Config:
-        extra = 'forbid'
-        arbitrary_types_allowed = True
-
-    def compress_documents(
-        self,
-        documents: Sequence[Document],
-        query: str,
-        callbacks: Callbacks | None = None,
-    ) -> Sequence[Document]:
-        """Compress retrieved documents given the query context.
-
-        Args:
-            documents: The retrieved documents.
-            query: The query context.
-            callbacks: Optional callbacks to run during compression.
-
-        Returns:
-            The compressed documents.
-
-        """
-        return []
-
     async def acompress_documents(
         self,
         documents: Sequence[Document],
         query: str,
-        callbacks: Callbacks | None = None,
-    ) -> Sequence[Document]:
+    ) -> list[Document]:
         if not documents:
             return []
         reranking = self.reranking_function is not None

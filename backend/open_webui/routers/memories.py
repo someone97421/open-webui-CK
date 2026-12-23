@@ -1,16 +1,19 @@
 from __future__ import annotations
 
+import asyncio
 import logging
 from typing import Literal
 
 from fastapi import APIRouter, Depends, HTTPException, Request, status
+from open_webui.config import embedding_unavailable
 from open_webui.constants import ERROR_MESSAGES
 from open_webui.events import EVENTS, publish_event
 from open_webui.internal.db import get_async_session
 from open_webui.models.config import Config
-from open_webui.models.memories import Memories, MemoryModel
-from open_webui.models.users import Users
+from open_webui.models.memories import Memories, MemoryModel, MemoryUserResponse
+from open_webui.models.users import UserModel, Users
 from open_webui.retrieval.vector.async_client import ASYNC_VECTOR_DB_CLIENT
+from open_webui.retrieval.vector.main import SearchResult
 from open_webui.routers.folders import check_folder_read_access
 from open_webui.utils.access_control import has_permission
 from open_webui.utils.auth import get_admin_user, get_verified_user
@@ -53,14 +56,19 @@ async def check_memories_permission(user):
 # of learning it twice.
 
 
-@router.get('/', response_model=list[MemoryModel])
+@router.get('/', response_model=list[MemoryUserResponse])
 async def get_memories(
     request: Request,
+    folder_id: str | None = None,
     user=Depends(get_verified_user),
     db: AsyncSession = Depends(get_async_session),
 ):
+    """旧前端从本人全部记忆中过滤文件夹，新前端可直接指定文件夹。"""
     await check_memories_permission(user)
 
+    if folder_id:
+        folder = await check_folder_read_access(request, folder_id, user, db)
+        return await Memories.get_memories_by_folder_id(user.id, folder.id, db=db)
     return await Memories.get_memories_by_user_id(user.id, db=db)
 
 
@@ -131,11 +139,6 @@ async def reindex_memory_vectors_for_user(
     user=None,
 ) -> int:
     collection_name = f'user-memory-{user_id}'
-    try:
-        await ASYNC_VECTOR_DB_CLIENT.delete_collection(collection_name)
-    except Exception as e:
-        log.debug(e)
-
     memories = memories if memories is not None else await Memories.get_memories_by_user_id(user_id)
     memories = memories or []
     if not memories:
@@ -148,7 +151,10 @@ async def reindex_memory_vectors_for_user(
         user=user,
     )
 
-    await ASYNC_VECTOR_DB_CLIENT.upsert(
+    # 只有显式重建且已取得完整向量，才允许替换旧索引。
+    if not vectors or len(vectors) != len(memories) or not all(vectors):
+        raise ValueError('Incomplete memory embeddings')
+    await ASYNC_VECTOR_DB_CLIENT.replace_collection(
         collection_name=collection_name,
         items=[
             {
@@ -169,16 +175,29 @@ async def get_request_chat_memories(request: Request, user) -> list[MemoryModel]
     return await Memories.get_chat_memories(user.id, folder.id if folder else None, folder_only=is_folder_only(folder))
 
 
-async def upsert_memory_vectors_or_reindex(request: Request, user, items: list[dict]) -> None:
-    try:
-        await ASYNC_VECTOR_DB_CLIENT.upsert(collection_name=f'user-memory-{user.id}', items=items)
-    except Exception as e:
-        message = str(e).lower()
-        if 'dimension' not in message or 'embedding' not in message:
-            raise
+async def upsert_memory_vectors(request: Request, user, memories: list[MemoryModel]) -> None:
+    if not memories:
+        return
+    config = await Config.get_many(
+        'rag.embedding_engine', 'rag.enable_local_model_inference', 'rag.embedding_content_prefix'
+    )
+    if embedding_unavailable(config):
+        return
 
-        log.warning('Memory vector dimension mismatch for user %s; reindexing memory vectors.', user.id)
-        await reindex_memory_vectors_for_user(request, user.id, user=user)
+    texts = [memory_vector_text(memory.content, memory.path) for memory in memories]
+    vectors = await request.app.state.EMBEDDING_FUNCTION(texts, prefix=config['rag.embedding_content_prefix'], user=user)
+    try:
+        await ASYNC_VECTOR_DB_CLIENT.upsert(
+            collection_name=f'user-memory-{user.id}',
+            items=[
+                {'id': memory.id, 'text': text, 'vector': vector, 'metadata': _memory_metadata(memory)}
+                for memory, text, vector in zip(memories, texts, vectors, strict=True)
+            ],
+        )
+    except Exception as e:
+        if 'dimension' not in str(e).lower():
+            raise
+        log.warning('用户 %s 的记忆向量维度不匹配，保留原索引，请核对嵌入模型后手动重建。', user.id)
 
 
 @router.post('/add', response_model=MemoryModel | None)
@@ -199,7 +218,8 @@ async def add_memory(
     path = clean_memory_path(form_data.path)
     folder_id = None
     if form_data.folder_id:
-        folder_id = (await check_folder_read_access(request, form_data.folder_id, user, None)).id
+        folder = await check_folder_read_access(request, form_data.folder_id, user, None)
+        folder_id = folder.id
     memory = await Memories.insert_new_memory(
         user.id,
         content,
@@ -209,24 +229,7 @@ async def add_memory(
         folder_id=folder_id,
     )
 
-    vector = await request.app.state.EMBEDDING_FUNCTION(
-        memory_vector_text(memory.content, memory.path),
-        prefix=await Config.get('rag.embedding_content_prefix'),
-        user=user,
-    )
-
-    await upsert_memory_vectors_or_reindex(
-        request,
-        user,
-        [
-            {
-                'id': memory.id,
-                'text': memory_vector_text(memory.content, memory.path),
-                'vector': vector,
-                'metadata': _memory_metadata(memory),
-            }
-        ],
-    )
+    await upsert_memory_vectors(request, user, [memory])
 
     await publish_event(
         request,
@@ -238,22 +241,19 @@ async def add_memory(
     return memory
 
 
-@router.post('/update', response_model=list[dict])
-async def update_memories(
+async def apply_memory_updates(
     request: Request,
     form_data: UpdateMemoriesForm,
-    user=Depends(get_verified_user),
-):
+    user: UserModel,
+    metadata: dict | None = None,
+) -> list[dict]:
     await check_memories_permission(user)
 
     operations = validate_memory_operations(form_data)
-    metadata = getattr(request.state, 'metadata', {}) or {}
+    metadata = metadata if metadata is not None else (getattr(request.state, 'metadata', {}) or {})
     model = metadata.get('model')
     source = form_data.source or 'tool'
     folder = await get_memory_folder(user, metadata)
-    for operation in operations:
-        if operation.get('action') == 'add':
-            operation['folder_id'] = folder.id if folder else None
     for operation in operations:
         if operation.get('action') in {'add', 'replace', 'move'}:
             operation['meta'] = {
@@ -264,42 +264,30 @@ async def update_memories(
             }
 
     try:
-        results = await Memories.apply_memory_operations(user.id, operations)
+        results = await Memories.apply_memory_operations(
+            user.id, operations, folder_id=folder.id if folder else None, folder_only=is_folder_only(folder)
+        )
     except ValueError as e:
         raise HTTPException(status_code=404, detail=str(e))
 
-    upsert_items = []
+    upsert_items = {}
     delete_ids = []
     response = []
 
-    content_prefix = await Config.get('rag.embedding_content_prefix')
     for result in results:
         memory = result.get('memory')
         if isinstance(memory, MemoryModel):
             result = {**result, 'memory': memory.model_dump(exclude={'meta'})}
             if result.get('status') in {'created', 'updated'}:
-                vector = await request.app.state.EMBEDDING_FUNCTION(
-                    memory_vector_text(memory.content, memory.path),
-                    prefix=content_prefix,
-                    user=user,
-                )
-                upsert_items.append(
-                    {
-                        'id': memory.id,
-                        'text': memory_vector_text(memory.content, memory.path),
-                        'vector': vector,
-                        'metadata': _memory_metadata(memory),
-                    }
-                )
+                upsert_items[memory.id] = memory
         if result.get('status') == 'deleted' and result.get('id'):
+            upsert_items.pop(result['id'], None)
             delete_ids.append(result['id'])
         response.append(result)
 
-    if upsert_items:
-        await upsert_memory_vectors_or_reindex(request, user, upsert_items)
-
     if delete_ids:
         await ASYNC_VECTOR_DB_CLIENT.delete(collection_name=f'user-memory-{user.id}', ids=delete_ids)
+    await upsert_memory_vectors(request, user, list(upsert_items.values()))
 
     for result in response:
         status_value = result.get('status')
@@ -331,12 +319,22 @@ async def update_memories(
     return response
 
 
+@router.post('/update', response_model=list[dict])
+async def update_memories(
+    request: Request,
+    form_data: UpdateMemoriesForm,
+    user=Depends(get_verified_user),
+):
+    return await apply_memory_updates(request, form_data, user)
+
+
 # Query Memory
 
 
 class QueryMemoryForm(BaseModel):
     content: str
     k: int | None = 1
+    folder_id: str | None = None
 
 
 @router.post('/query')
@@ -348,48 +346,63 @@ async def query_memory(
     # Let DB helpers own short-lived sessions so remote calls and streams do not hold pool connections.
     await check_memories_permission(user)
 
-    memories = await Memories.get_memories_by_user_id(user.id)
+    folder = None
+    if form_data.folder_id:
+        folder = await get_memory_folder(user, {'folder_id': form_data.folder_id})
+        if not folder:
+            raise HTTPException(status_code=404, detail=ERROR_MESSAGES.NOT_FOUND)
+
+    memories = await Memories.get_chat_memories(
+        user.id, folder.id if folder else None, folder_only=is_folder_only(folder)
+    )
     if not memories:
         raise HTTPException(status_code=404, detail='No memories found for user')
+    visible = {memory.id: memory for memory in memories}
+    config = await Config.get_many(
+        'rag.embedding_engine', 'rag.enable_local_model_inference', 'rag.embedding_query_prefix'
+    )
+    sources = {memory.folder_id for memory in memories}
+    if embedding_unavailable(config):
+        return SearchResult(ids=[[]], documents=[[]], metadatas=[[]], distances=[[]])
 
     vector = await request.app.state.EMBEDDING_FUNCTION(
-        form_data.content, prefix=await Config.get('rag.embedding_query_prefix'), user=user
+        form_data.content, prefix=config['rag.embedding_query_prefix'], user=user
     )
 
-    results = await ASYNC_VECTOR_DB_CLIENT.search(
-        collection_name=f'user-memory-{user.id}',
-        vectors=[vector],
-        limit=form_data.k,
+    results = await asyncio.gather(
+        *(
+            ASYNC_VECTOR_DB_CLIENT.search(
+                collection_name=f'user-memory-{user.id}',
+                vectors=[vector],
+                filter={'folder_id': folder_id} if folder_id else None,
+                limit=form_data.k,
+            )
+            for folder_id in sources
+        ),
+        return_exceptions=True,
     )
 
     # Apply the RAG relevance threshold; top-K results can include unrelated memories.
     relevance_threshold = await Config.get('rag.relevance_threshold', 0.0)
-    if results and relevance_threshold > 0.0 and results.distances and results.distances[0]:
-        from open_webui.retrieval.vector.main import SearchResult
+    matches = {}
+    for result in results:
+        if isinstance(result, Exception):
+            log.error(f'Memory search failed: {result}')
+            continue
+        if not result or not result.ids or not result.ids[0]:
+            continue
+        for id, score in zip(result.ids[0], result.distances[0]):
+            memory = visible.get(id)
+            if memory and (relevance_threshold <= 0.0 or score >= relevance_threshold):
+                matches[id] = (memory_vector_text(memory.content, memory.path), _memory_metadata(memory), score)
 
-        filtered_ids = []
-        filtered_docs = []
-        filtered_metas = []
-        filtered_dists = []
-
-        for idx, score in enumerate(results.distances[0]):
-            if score >= relevance_threshold:
-                if results.ids and results.ids[0]:
-                    filtered_ids.append(results.ids[0][idx])
-                if results.documents and results.documents[0]:
-                    filtered_docs.append(results.documents[0][idx])
-                if results.metadatas and results.metadatas[0]:
-                    filtered_metas.append(results.metadatas[0][idx])
-                filtered_dists.append(score)
-
-        results = SearchResult(
-            ids=[filtered_ids] if filtered_ids else [[]],
-            documents=[filtered_docs] if filtered_docs else [[]],
-            metadatas=[filtered_metas] if filtered_metas else [[]],
-            distances=[filtered_dists] if filtered_dists else [[]],
-        )
-
-    return results
+    ranked = sorted(matches.items(), key=lambda match: match[1][2], reverse=True)[:form_data.k]
+    return SearchResult(
+        ids=[[id for id, _ in ranked]],
+        documents=[[document for _, (document, _, _) in ranked]],
+        metadatas=[[metadata for _, (_, metadata, _) in ranked]],
+        distances=[[score for _, (_, _, score) in ranked]],
+    )
 
 
 @router.post('/search', response_model=list[MemoryModel])
@@ -486,7 +499,7 @@ async def reindex_memory_vectors(request: Request, user, progress=None) -> dict:
         subject_type='user',
         data={'count': total_memories, 'user_count': len(users), 'reindex': True},
     )
-    return {'status': True, 'total_users': len(users), 'total_memories': total_memories}
+    return {'status': failed == 0, 'failed': failed, 'total_users': len(users), 'total_memories': total_memories}
 
 
 # Reindex Memory Vector DB
@@ -495,6 +508,9 @@ async def reindex_memories_from_vector_db(
     request: Request,
     user=Depends(get_admin_user),
 ):
+    from open_webui.routers.retrieval import require_reindex_engine
+
+    await require_reindex_engine(request, user)
     return await reindex_memory_vectors(request, user)
 
 
@@ -585,24 +601,7 @@ async def update_memory_by_id(
         raise HTTPException(status_code=404, detail=ERROR_MESSAGES.NOT_FOUND)
 
     if form_data.content is not None or form_data.path is not None:
-        vector = await request.app.state.EMBEDDING_FUNCTION(
-            memory_vector_text(memory.content, memory.path),
-            prefix=await Config.get('rag.embedding_content_prefix'),
-            user=user,
-        )
-
-        await upsert_memory_vectors_or_reindex(
-            request,
-            user,
-            [
-                {
-                    'id': memory.id,
-                    'text': memory_vector_text(memory.content, memory.path),
-                    'vector': vector,
-                    'metadata': _memory_metadata(memory),
-                }
-            ],
-        )
+        await upsert_memory_vectors(request, user, [memory])
 
     await publish_event(
         request,

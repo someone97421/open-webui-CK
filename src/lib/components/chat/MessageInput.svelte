@@ -1,4 +1,5 @@
 <script lang="ts">
+	import { getAccessToken } from '$lib/stores/session';
 	import { resolveMachineTarget } from '$lib/apis/machines';
 	import type { MachineContext } from '$lib/types';
 	import { mediaContentType } from '$lib/utils/mediaAttachments';
@@ -454,7 +455,7 @@
 			text = text.replaceAll('{{USER_LOCATION}}', String(location));
 		}
 
-		const sessionUser = await getSessionUser(localStorage.token);
+		const sessionUser = await getSessionUser(getAccessToken());
 
 		if (text.includes('{{USER_NAME}}')) {
 			const name = sessionUser?.name || 'User';
@@ -1086,7 +1087,7 @@
 		try {
 			const server = getFilesystemUploadMachine(machineIdOf(fileItem));
 			const machine = server
-				? resolveMachineTarget(machineIdOf(fileItem), $machines ?? [], localStorage.token, {
+				? resolveMachineTarget(machineIdOf(fileItem), $machines ?? [], getAccessToken(), {
 						chatId: sessionId,
 						modelId: selectedModels[0] ?? null
 					})
@@ -1261,7 +1262,7 @@
 		if (!$temporary) {
 			try {
 				// During the file upload, file content is automatically extracted.
-				const uploadedFile = await uploadFile(localStorage.token, file, null, process);
+				const uploadedFile = await uploadFile(getAccessToken(), file, null, process);
 				if (!currentUpload()) return null;
 
 				if (uploadedFile) {
@@ -1596,7 +1597,7 @@
 				const data = JSON.parse(textData);
 				if (data.type === 'chat' && data.id) {
 					// Fetch the chat title so the attachment arrives with a name tag.
-					const chat = await getChatById(localStorage.token, data.id);
+					const chat = await getChatById(getAccessToken(), data.id);
 					if (chat) {
 						const chatItem = {
 							type: 'chat',
@@ -1614,7 +1615,7 @@
 					return;
 				} else if (data.type === 'folder' && data.id) {
 					// Fetch the folder name; an ID alone makes a poor introduction.
-					const folder = await getFolderById(localStorage.token, data.id);
+					const folder = await getFolderById(getAccessToken(), data.id);
 					if (folder) {
 						const folderItem = {
 							type: 'folder',
@@ -1631,7 +1632,7 @@
 					return;
 				} else if (data.type === 'note' && data.id) {
 					// Fetch the note title before introducing it to the conversation.
-					const note = await getNoteById(localStorage.token, data.id);
+					const note = await getNoteById(getAccessToken(), data.id);
 					if (note) {
 						const noteItem = {
 							type: 'note',
@@ -2438,7 +2439,7 @@
 														}
 
 														const res = await generateAutoCompletion(
-															localStorage.token,
+															getAccessToken(),
 															selectedModelIds.at(0),
 															text,
 															history?.currentId

@@ -1,4 +1,7 @@
 <script lang="ts">
+	import ContinueFolders from './ContinueFolders.svelte';
+	import HomeMenu from './Placeholder/HomeMenu.svelte';
+	import HomeWidgets from './Placeholder/HomeWidgets.svelte';
 	import type { FolderDetails } from '$lib/stores/folderStates';
 	import type { MachineContext } from '$lib/types';
 	import type { FolderSection } from '$lib/utils/folders';
@@ -6,12 +9,12 @@
 	import { marked } from 'marked';
 	import DOMPurify from 'dompurify';
 
-	import { getContext, createEventDispatcher, onMount } from 'svelte';
+	import { getContext, createEventDispatcher } from 'svelte';
 	import { blur, fade } from 'svelte/transition';
 
 	const dispatch = createEventDispatcher();
 
-	import { activity, activityView, refreshActivity, config, user, type Model } from '$lib/stores';
+	import { activity, activityView, activeFolders, config, user, type Model } from '$lib/stores';
 	import Activity from './Activity.svelte';
 	import { sanitizeResponseContent } from '$lib/utils';
 	import { isArchivedProject } from '$lib/utils/projects';
@@ -124,9 +127,8 @@
 		$selectedFolder != null &&
 		(isArchivedProject($selectedFolder) ||
 			($user?.role !== 'admin' && $selectedFolder.user_id !== $user?.id && !$selectedFolder.write_access));
-	onMount(() => {
-		if (!$selectedFolder) void refreshActivity(localStorage.token);
-	});
+	let editing = false;
+	$: if ($temporary) editing = false;
 </script>
 
 {#snippet composer(hint = '')}
@@ -188,53 +190,7 @@
 	/>
 {/snippet}
 
-<div
-	class="w-full {showFolderOverview
-		? 'flex h-full min-h-0 flex-col overflow-hidden'
-		: 'm-auto max-w-[58rem] px-1 md:@3xl:px-20 translate-y-6 py-24'} text-center"
->
-	<!-- In a folder, temporary mode shows on the composer alone. -->
-	{#if $temporary && !$selectedFolder}
-		<Tooltip
-			content={$i18n.t("This chat won't appear in history and your messages will not be saved.")}
-			className="w-full flex justify-center mb-0.5"
-			placement="top"
-		>
-			<div class="flex items-center gap-1.5 text-gray-500 text-xs my-1 w-fit">
-				<EyeSlash strokeWidth="2" className="size-3.5" />{$i18n.t('Temporary Chat')}
-			</div>
-		</Tooltip>
-	{/if}
-
-	{#if showFolderOverview && $selectedFolder}
-		<div
-			class="relative min-h-0 w-full flex-1"
-			style="--folder-composer-space: {folderReadOnly || !folderComposer ? 0 : composerHeight}px"
-		>
-			<FolderPlaceholder
-				folder={$selectedFolder}
-				readOnly={folderReadOnly}
-				bind:folderTabActions
-				bind:folderSection
-				onNewChat={() => messageInput?.focus()}
-			/>
-
-			{#if !folderReadOnly}
-				<!-- Same mount as the in-chat composer, floating over the list and board. -->
-				<div
-					class="pointer-events-none absolute inset-x-0 bottom-0 bg-linear-to-t from-white from-40% to-transparent pt-8 pb-2 text-left dark:from-gray-900 {dragged
-						? 'z-0'
-						: 'z-10'}"
-					class:hidden={!folderComposer}
-					bind:clientHeight={composerHeight}
-				>
-					<div class="pointer-events-auto">
-						{@render composer()}
-					</div>
-				</div>
-			{/if}
-		</div>
-	{:else}
+{#snippet greetingTile()}
 		<div
 			class="w-full shrink-0 text-3xl text-gray-800 dark:text-gray-100 text-center flex items-center gap-4"
 		>
@@ -343,25 +299,98 @@
 				</div>
 			</div>
 		</div>
+{/snippet}
 
+{#snippet composerTile()}
+	<!-- With the space the message box has at its own sides and below, this is the padding of a widget's page
+		(artifact_page.js), so its edges line up with what other widgets show. The name of a mentioned model goes above it. -->
+	<div class="relative px-0.5 text-base font-normal {atSelectedModel ? 'pt-4' : 'pt-2'}">
+		<!-- Soft halo, like the denser fade around the in-chat composer, so it doesn't float on a vivid background. -->
 		<div
-			class="relative text-base font-normal mx-auto @md:max-w-3xl py-3 w-full {atSelectedModel
-				? 'mt-2'
-				: ''}"
+			aria-hidden="true"
+			class="pointer-events-none absolute -inset-x-8 -inset-y-3 rounded-[3rem] bg-base-0/40 blur-2xl dark:hidden"
+		></div>
+		<div class="relative">
+			{@render composer($i18n.t('How can I help you today?'))}
+		</div>
+	</div>
+{/snippet}
+
+{#snippet activityList(limit: number)}
+	<!-- Folders lead back to saved work, so a temporary chat leaves them out. They take half the rows at most. -->
+	{@const folderCount = $temporary ? 0 : Math.min($activeFolders.length, Math.floor(limit / 2))}
+	{#snippet folders()}
+		<ContinueFolders limit={folderCount} />
+	{/snippet}
+	<Activity items={$activity ?? []} showIdentifier limit={limit - folderCount} top={folderCount ? folders : undefined} />
+{/snippet}
+
+<div
+	class="w-full {showFolderOverview
+		? 'flex h-full min-h-0 flex-col overflow-hidden'
+		: 'm-auto max-w-[58rem] px-1 md:@3xl:px-20 overflow-x-clip py-24'} text-center"
+>
+	<!-- In a folder, temporary mode shows on the composer alone. -->
+	{#if $temporary && !$selectedFolder}
+		<Tooltip
+			content={$i18n.t("This chat won't appear in history and your messages will not be saved.")}
+			className="w-full flex justify-center mb-0.5"
+			placement="top"
 		>
-			<!-- Soft halo, like the denser fade around the in-chat composer, so it doesn't float on a vivid background. -->
-			<div
-				aria-hidden="true"
-				class="pointer-events-none absolute -inset-x-8 -inset-y-3 rounded-[3rem] bg-white/40 blur-2xl dark:bg-gray-900/40"
-			></div>
+			<div class="flex items-center gap-1.5 text-gray-500 text-xs my-1 w-fit">
+				<EyeSlash strokeWidth="2" className="size-3.5" />{$i18n.t('Temporary Chat')}
+			</div>
+		</Tooltip>
+	{/if}
+
+	{#if showFolderOverview && $selectedFolder}
+		<div
+			class="relative min-h-0 w-full flex-1"
+			style="--folder-composer-space: {folderReadOnly || !folderComposer ? 0 : composerHeight}px"
+		>
+			<FolderPlaceholder
+				folder={$selectedFolder}
+				readOnly={folderReadOnly}
+				bind:folderTabActions
+				bind:folderSection
+				onNewChat={() => messageInput?.focus()}
+			/>
+
 			{#if !folderReadOnly}
-				<div class="relative">
-					{@render composer($i18n.t('How can I help you today?'))}
+				<!-- Same mount as the in-chat composer, floating over the list and board. -->
+				<div
+					class="pointer-events-none absolute inset-x-0 bottom-0 bg-linear-to-t from-white from-40% to-transparent pt-8 pb-2 text-left dark:from-gray-900 {dragged
+						? 'z-0'
+						: 'z-10'}"
+					class:hidden={!folderComposer}
+					bind:clientHeight={composerHeight}
+				>
+					<div class="pointer-events-auto">
+						{@render composer()}
+					</div>
 				</div>
 			{/if}
 		</div>
-		{#if !$selectedFolder && ($activity?.length || $activityView.show || $activityView.actor)}
-			<Activity items={$activity ?? []} showIdentifier />
+	{:else}
+		{#if $selectedFolder}
+			{@render greetingTile()}
+			{#if !folderReadOnly}{@render composerTile()}{/if}
+		{:else}
+		<div class="-mx-0.5">
+			<HomeWidgets
+				{editing}
+				greeting={greetingTile}
+				composer={composerTile}
+				activity={activityList}
+			/>
+		</div>
+
+		{#if !$temporary}
+			<!-- Always in the pane's corner, away from everything. -->
+			<div class="absolute end-3 bottom-3">
+				<HomeMenu bind:editing onAsk={(text) => messageInput?.setText(text)} />
+			</div>
+		{/if}
 		{/if}
 	{/if}
 </div>

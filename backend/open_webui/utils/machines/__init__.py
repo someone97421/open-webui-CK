@@ -25,6 +25,7 @@ from open_webui.utils.skill_files import (
     skill_content_page,
     skill_overview,
 )
+from open_webui.utils.session_pool import get_session
 
 TERMINAL_CHAT_UPLOAD_MODES = {'default', 'filesystem'}
 MAX_AGENTS_MD_BYTES = 32 * 1024
@@ -87,9 +88,9 @@ def is_terminal_orchestrator(connection: dict) -> bool:
 
 
 def get_terminal_server_url(connection: dict) -> str:
-    return str(connection.get('url') or '').rstrip('/')
     url = str(connection.get('url') or '').rstrip('/')
     return url if url.startswith(('http://', 'https://')) else ''
+
 
 def terminal_chat_uploads(connection: dict) -> str:
     """Return normalized main-chat upload behavior for this connection."""
@@ -105,23 +106,24 @@ async def server_request(connection, path, *, method='GET', body=None, params=No
         raise HTTPException(503, 'Terminal URL not configured')
     url = base_url + '/' + path.lstrip('/')
     try:
-        async with aiohttp.ClientSession(trust_env=True, timeout=aiohttp.ClientTimeout(total=180)) as session:
-            async with session.request(
-                method,
-                url,
-                headers=bearer_auth_header(connection['key']),
-                json=body,
-                params=params,
-                ssl=AIOHTTP_CLIENT_SESSION_SSL,
-                allow_redirects=False,
-            ) as response:
-                if response.status >= 300:
-                    try:
-                        detail = (await response.json()).get('detail', 'Terminals request failed')
-                    except Exception:
-                        detail = 'Terminals request failed'
-                    raise HTTPException(response.status if response.status >= 400 else 502, detail)
-                return await response.json()
+        session = await get_session()
+        async with session.request(
+            method,
+            url,
+            headers=bearer_auth_header(connection['key']),
+            json=body,
+            params=params,
+            ssl=AIOHTTP_CLIENT_SESSION_SSL,
+            allow_redirects=False,
+            timeout=aiohttp.ClientTimeout(total=180),
+        ) as response:
+            if response.status >= 300:
+                try:
+                    detail = (await response.json()).get('detail', 'Terminals request failed')
+                except Exception:
+                    detail = 'Terminals request failed'
+                raise HTTPException(response.status if response.status >= 400 else 502, detail)
+            return await response.json()
     except (aiohttp.ClientError, asyncio.TimeoutError):
         raise HTTPException(503, 'Terminals is unavailable')
 
@@ -344,32 +346,34 @@ def terminal_headers(connection):
         return {'X-User-Id': connection['instance_user_id']} if connection.get('instance_user_id') else {}
     context = connection['terminal_context']
     headers = {
-        'X-Terminal-Template-Id': connection['template_id'],
+        'X-Machine-Template-Id': connection['template_id'],
         'X-User-Id': context['user_id'],
     }
     if context.get('chat_id'):
-        headers['X-Terminal-Chat-Id'] = context['chat_id']
+        headers['X-Machine-Chat-Id'] = context['chat_id']
     if context.get('model_id'):
-        headers['X-Terminal-Model-Id'] = context['model_id']
+        headers['X-Machine-Model-Id'] = context['model_id']
     return headers
 
 
 async def find_terminal_connection(user, terminal_id, metadata=None, request=None):
     from open_webui.models.chats import Chats
-    from open_webui.models.users import UserModel, Users
+    from open_webui.utils.auth import get_verified_user_by_id
     from open_webui.utils.access_control import has_connection_access
     from open_webui.utils.terminal_client import get_terminal_connections
 
     if not ENABLE_TOOL_SERVERS:
         raise HTTPException(403, 'Tool servers are disabled')
-    if not isinstance(user, UserModel):
-        user = UserModel(**user)
+    user_id = user['id'] if isinstance(user, dict) else user.id
+    user = await get_verified_user_by_id(user_id)
+    if user is None:
+        raise HTTPException(403, 'Machine access denied')
     metadata = dict(metadata or {})
 
     async def find_instance_user_connection(instance_user_id):
         # Another person's instance is reached as they would reach it, by whoever manages the terminal.
         instance_user = (
-            await Users.get_user_by_id(instance_user_id) if await has_terminal_write_access(user, terminal_id) else None
+            await get_verified_user_by_id(instance_user_id) if await has_terminal_write_access(user, terminal_id) else None
         )
         if instance_user is None:
             raise HTTPException(403, 'Instance access denied')
@@ -427,7 +431,7 @@ async def find_terminal_connection(user, terminal_id, metadata=None, request=Non
 
     principal = instance_user
     if not shared_session and scope == 'chat' and chat:
-        owner = user if chat.user_id == user.id else await Users.get_user_by_id(chat.user_id)
+        owner = user if chat.user_id == user.id else await get_verified_user_by_id(chat.user_id)
         if owner is None:
             raise HTTPException(403, 'Chat owner is unavailable')
         if (
@@ -437,6 +441,13 @@ async def find_terminal_connection(user, terminal_id, metadata=None, request=Non
         ):
             raise HTTPException(403, 'Terminal connection access denied')
         principal = owner
+    elif (
+        scope == 'chat'
+        and chat
+        and chat.user_id not in (user.id, instance_user.id)
+        and not await get_verified_user_by_id(chat.user_id)
+    ):
+        raise HTTPException(403, 'Chat owner is unavailable')
     if not await has_connection_write_access(principal, connection):
         await require_terminal_access(principal, terminal_id)
 
@@ -493,8 +504,7 @@ async def prepare_terminal_connection(request, user, metadata):
         headers.update(terminal_headers(connection))
         headers['Accept'] = 'application/json'
         issue = await prepare_terminal_identity(request, connection, user_model, metadata.get('chat_id'), headers)
-        instance = connection.get('instance_user_id')
-        return connection, (lambda: {**issue(), 'X-User-Id': instance}) if instance else issue, cookies
+        return connection, issue, cookies
     return None
 
 
@@ -705,13 +715,13 @@ async def get_terminal_file_with_meta(
     *,
     max_bytes: int,
     search_by_name: bool = True,
+    archive: bool = False,
 ) -> tuple[bytes, str, str]:
     """Read a bounded file (any format) through the authorized terminal connection.
 
     Returns (raw_bytes, resolved_terminal_path, content_type).
     """
     from open_webui.env import AIOHTTP_CLIENT_SESSION_TOOL_SERVER_SSL
-    from open_webui.utils.terminal_client import get_terminal_client
 
     resolved = await resolve_terminal_connection(request, user, metadata)
     if not resolved:
@@ -720,11 +730,16 @@ async def get_terminal_file_with_meta(
     base_url = get_terminal_server_url(connection)
     user_id = connection.get('instance_user_id') or (user.id if hasattr(user, 'id') else user['id'])
 
+    if archive and not (headers.get('X-Workspace-Signature') or connection.get('template_id')):
+        raise ValueError('导入工作区文件需要已签名的工作区或已授权的模板实例')
+
     async def _fetch(session, target_path: str):
-        async with session.get(
-            f'{base_url}/files/view?path={quote(target_path, safe="")}',
+        async with session.request(
+            'POST' if archive else 'GET',
+            f'{base_url}/files/archive' if archive else f'{base_url}/files/view?path={quote(target_path, safe="")}',
             headers=headers,
             cookies=cookies,
+            json={'paths': [target_path]} if archive else None,
             ssl=AIOHTTP_CLIENT_SESSION_TOOL_SERVER_SSL,
             allow_redirects=False,
         ) as response:
@@ -743,7 +758,7 @@ async def get_terminal_file_with_meta(
                 content_type = mimetypes.guess_type(resolved_path)[0] or content_type or 'application/octet-stream'
             return bytes(data), resolved_path, content_type
 
-    async with get_terminal_client(
+    async with get_machine_client(
         base_url,
         user_id,
         service=connection.get('service', 'open_terminal'),
@@ -788,6 +803,60 @@ async def get_terminal_file(request, user, metadata: dict, path: str, *, max_byt
     """Read a bounded file through the authorized terminal connection."""
     data, _, _ = await get_terminal_file_with_meta(request, user, metadata, path, max_bytes=max_bytes)
     return data
+
+
+async def get_machine_archive(request, user, metadata: dict, path: str, *, max_bytes: int) -> bytes:
+    if not metadata.get('chat_id'):
+        raise ValueError('导入工作区文件需要聊天上下文')
+    data, _, _ = await get_terminal_file_with_meta(
+        request, user, metadata, path, max_bytes=max_bytes, search_by_name=False, archive=True
+    )
+    return data
+
+
+def needs_content_extraction(path: str) -> bool:
+    from open_webui.retrieval.loaders.main import known_source_ext
+
+    name = posixpath.basename(path.replace('\\', '/'))
+    extension = posixpath.splitext(name)[1][1:].lower()
+    content_type = mimetypes.guess_type(name)[0] or ''
+    # 媒体原件由 Terminal 按实际模型能力和字节上限处理。
+    return bool(extension) and extension not in known_source_ext and not content_type.startswith(
+        ('text/', 'image/', 'audio/', 'video/')
+    )
+
+
+async def parse_machine_document(request, user, metadata: dict, path: str) -> str:
+    import tempfile
+
+    from open_webui.models.config import Config
+    from open_webui.retrieval.utils import build_loader_from_config
+    from open_webui.routers.retrieval import RETRIEVAL_CONFIG_KEYS
+
+    config = await Config.get_many(*RETRIEVAL_CONFIG_KEYS.values())
+    max_size = config['rag.file.max_size']
+    data = await get_terminal_file(
+        request, user, metadata, path, max_bytes=int(max_size) * 1024 * 1024 if max_size else float('inf')
+    )
+    try:
+        return data.decode('utf-8')
+    except UnicodeDecodeError:
+        pass
+    name = posixpath.basename(path.replace('\\', '/'))
+    extension = posixpath.splitext(name)[1].lower()
+    allowed = [ext for ext in config['rag.file.allowed_extensions'] or [] if ext]
+    if allowed and extension[1:] not in allowed:
+        raise ValueError(f'File type {extension[1:]} is not allowed')
+    fd, temporary = tempfile.mkstemp(suffix=extension)
+    try:
+        with open(fd, 'wb') as f:
+            f.write(data)
+        loader = build_loader_from_config(config)
+        loader.user = user
+        docs = await loader.aload(name, mimetypes.guess_type(name)[0], temporary)
+    finally:
+        Path(temporary).unlink(missing_ok=True)
+    return '\n\n'.join(doc.page_content for doc in docs)
 
 
 async def get_terminal_agents_md(request, user, metadata: dict, extra_params: dict | None = None) -> str | None:

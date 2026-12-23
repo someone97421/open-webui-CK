@@ -1,3 +1,4 @@
+import { getAccessToken } from '$lib/stores/session';
 import { get } from 'svelte/store';
 import { config } from '$lib/stores';
 import { checkSourceSize, readSourceResponse } from './sourceText';
@@ -117,6 +118,7 @@ export type MachineFeatures = {
 	desktop?: boolean;
 	git?: boolean;
 	events?: boolean;
+	search_sort?: boolean;
 	workspace_isolation?: boolean;
 	atomic_upload_rename?: boolean;
 };
@@ -171,7 +173,7 @@ export const registerTemporaryChat = async (token: string, chatId: string, sessi
 		method: 'POST',
 		headers: {
 			'Content-Type': 'application/json',
-			authorization: `Bearer ${token}`
+			...(token && { authorization: `Bearer ${token}` })
 		},
 		body: JSON.stringify({ chat_id: chatId, session_id: sessionId })
 	});
@@ -198,7 +200,7 @@ const projectAgentsRequest = async (
 			headers: {
 				Accept: 'application/json',
 				...(method === 'PUT' ? { 'Content-Type': 'application/json' } : {}),
-				authorization: `Bearer ${token}`
+				...(token && { authorization: `Bearer ${token}` })
 			},
 			...(method === 'PUT' ? { body: JSON.stringify({ content: content ?? '' }) } : {})
 		}
@@ -266,7 +268,7 @@ export const resolveMachineTarget = (
 				modelId: server.scope === 'model' ? (context.modelId ?? null) : null
 			},
 			get key() {
-				return typeof localStorage === 'undefined' ? token : (localStorage.getItem('token') ?? '');
+				return typeof window === 'undefined' ? token : getAccessToken();
 			},
 			system: true
 		};
@@ -314,10 +316,10 @@ export const machineHeaders = (
 ): Record<string, string> => {
 	if (!get(config)?.features?.enable_tool_servers) throw new Error('Tool servers are disabled');
 	return {
-		Authorization: `Bearer ${target.key.trim()}`,
-		...(target.context.userId ? { 'X-Terminal-User-Id': target.context.userId } : {}),
+		...(target.key.trim() && { Authorization: `Bearer ${target.key.trim()}` }),
+		...(target.context.userId ? { 'X-Machine-User-Id': target.context.userId } : {}),
 		...(target.context.chatId ? { 'X-Session-Id': target.context.chatId } : {}),
-		...(target.context.modelId ? { 'X-Terminal-Model-Id': target.context.modelId } : {})
+		...(target.context.modelId ? { 'X-Machine-Model-Id': target.context.modelId } : {})
 	};
 };
 
@@ -354,7 +356,7 @@ export const getMachines = async (token: string): Promise<MachineServer[]> => {
 	if (!get(config)?.features?.enable_tool_servers) return [];
 	const res = await fetch(`${WEBUI_API_BASE_URL}/machines/`, {
 		headers: {
-			Authorization: `Bearer ${token}`
+			...(token && { Authorization: `Bearer ${token}` })
 		}
 	}).catch(() => null);
 	if (!res || !res.ok) return [];
@@ -370,7 +372,10 @@ export const checkMachineAccess = async (
 ): Promise<AccessPrincipal[]> => {
 	const res = await fetch(`${WEBUI_API_BASE_URL}/machines/access/check`, {
 		method: 'POST',
-		headers: { Authorization: `Bearer ${token}`, 'Content-Type': 'application/json' },
+		headers: {
+			...(token && { Authorization: `Bearer ${token}` }),
+			'Content-Type': 'application/json'
+		},
 		body: JSON.stringify({ machine_id: machineId, principals })
 	});
 	if (!res.ok) throw (await res.json().catch(() => null))?.detail ?? res.statusText;
@@ -411,6 +416,30 @@ export const listFiles = async (
 			return null;
 		});
 	return res?.entries ? { entries: res.entries, writable: res.writable } : null;
+};
+
+/** The files changed last anywhere in the directory. A machine that can't sort its search gives what is directly in it. */
+export const getRecentFiles = async (
+	target: MachineTarget,
+	directory: string,
+	limit: number
+): Promise<MachineFileSearchResult[]> => {
+	if ((await getMachineFeatures(target)).search_sort) {
+		const params = new URLSearchParams({
+			path: directory,
+			type: 'file',
+			sort: 'modified',
+			limit: String(limit)
+		});
+		return machineRequest<MachineFileSearchResponse>(target, `/files/search?${params}`)
+			.then(({ results }) => results)
+			.catch(() => []);
+	}
+	return ((await listFiles(target, directory))?.entries ?? [])
+		.filter((entry) => !entry.name.startsWith('.'))
+		.sort((a, b) => (b.modified ?? 0) - (a.modified ?? 0))
+		.slice(0, limit)
+		.map((entry) => ({ ...entry, path: `${directory.replace(/[\\/]+$/, '')}/${entry.name}` }));
 };
 
 export const searchFiles = async (
@@ -936,11 +965,6 @@ export const getListeningPorts = async (target: MachineTarget): Promise<Listenin
 	return json?.ports ?? [];
 };
 
-export const getPortProxyUrl = (baseUrl: string, port: number, path: string = ''): string => {
-	if (!get(config)?.features?.enable_tool_servers) return '';
-	return `${baseUrl.replace(/\/$/, '')}/proxy/${port}/${path}`;
-};
-
 // Notebook execution
 
 export const createNotebookSession = async (
@@ -1071,7 +1095,7 @@ export async function templatesApi(path = '', method = 'GET', body?: unknown) {
 	const response = await fetch(`${WEBUI_API_BASE_URL}/machines/templates${path}`, {
 		method,
 		headers: {
-			Authorization: `Bearer ${localStorage.token}`,
+			...(getAccessToken() && { Authorization: `Bearer ${getAccessToken()}` }),
 			...(body !== undefined ? { 'Content-Type': 'application/json' } : {})
 		},
 		...(body !== undefined ? { body: JSON.stringify(body) } : {})

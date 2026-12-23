@@ -1,3 +1,4 @@
+import { hasSession, sessionGeneration } from '$lib/stores/session';
 import { get, writable } from 'svelte/store';
 import { WEBUI_API_BASE_URL } from '$lib/constants';
 import { parseInlineChip, type InlineChip } from '$lib/utils/inlineChips';
@@ -27,7 +28,7 @@ let deviceId = '';
 let userId = '';
 let binding: BrowserBinding | undefined;
 let controller: AbortController | undefined;
-let bindingAuthToken = '';
+let bindingGeneration = -1;
 let pendingBindingRefresh: string | undefined;
 let composer: Composer | undefined;
 
@@ -50,7 +51,7 @@ function clearBinding() {
 	controller?.abort();
 	controller = undefined;
 	binding = undefined;
-	bindingAuthToken = '';
+	bindingGeneration = -1;
 	pendingBindingRefresh = undefined;
 	browserSidebar.set({ ...emptyState, active: !!parentOrigin && !!deviceId });
 }
@@ -61,8 +62,8 @@ async function bind({ renew = false, expectedBindingId }: { renew?: boolean; exp
 		if (expectedBindingId) pendingBindingRefresh = expectedBindingId;
 		return;
 	}
-	const authToken = localStorage.getItem('token');
-	if (!authToken) return;
+	const generation = sessionGeneration();
+	if (!hasSession()) return;
 	const expectedUser = userId;
 	const previous = renew ? binding : undefined;
 	const request = new AbortController();
@@ -70,13 +71,13 @@ async function bind({ renew = false, expectedBindingId }: { renew?: boolean; exp
 	try {
 		if (previous) {
 			const retired = await fetch(`${WEBUI_API_BASE_URL}/browser/bind/${encodeURIComponent(previous.bindingId)}`, {
-				method: 'DELETE', signal: request.signal, headers: { Authorization: `Bearer ${previous.socketToken}` }
+				method: 'DELETE', credentials: 'omit', signal: request.signal, headers: { Authorization: `Bearer ${previous.socketToken}` }
 			});
 			if (!retired.ok) throw new Error('browse_bind_failed');
 		}
 		const response = await fetch(`${WEBUI_API_BASE_URL}/browser/bind`, {
 			method: 'POST', signal: request.signal,
-			headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${authToken}` },
+			headers: { 'Content-Type': 'application/json' },
 			body: JSON.stringify({ deviceId })
 		});
 		if (!response.ok) {
@@ -90,13 +91,13 @@ async function bind({ renew = false, expectedBindingId }: { renew?: boolean; exp
 			!Number.isInteger(result.relayPort) || result.relayPort < 1 || result.relayPort > 65535) {
 			throw new Error('browse_invalid_binding');
 		}
-		if (request.signal.aborted || userId !== expectedUser || localStorage.getItem('token') !== authToken) return;
+		if (request.signal.aborted || userId !== expectedUser || sessionGeneration() !== generation) return;
 		if (expectedBindingId && result.bindingId !== expectedBindingId) return;
 		if (binding && binding.bindingId !== result.bindingId) {
 			browserSidebar.set({ ...emptyState, active: true });
 		}
 		binding = { ...result, ...(previous && previous.bindingId !== result.bindingId ? { replacesBindingId: previous.bindingId } : {}) };
-		bindingAuthToken = authToken;
+		bindingGeneration = generation;
 		post('browser-binding', binding);
 	} catch (error) {
 		if (request.signal.aborted || expectedBindingId) return;
@@ -133,7 +134,7 @@ function receive(event: MessageEvent) {
 		const firstHandshake = !deviceId;
 		deviceId = data.deviceId;
 		if (firstHandshake) browserSidebar.set({ ...emptyState, active: true });
-		if (binding && localStorage.getItem('token') !== bindingAuthToken) clearBinding();
+		if (binding && sessionGeneration() !== bindingGeneration) clearBinding();
 		status();
 		const expectedBindingId = typeof data.expectedBindingId === 'string' && identifier.test(data.expectedBindingId)
 			? data.expectedBindingId : undefined;
@@ -199,7 +200,7 @@ export function mountBrowserSidebar() {
 }
 
 export function setBrowserSidebarUser(id: string) {
-	if (userId === id && (!binding || localStorage.getItem('token') === bindingAuthToken)) return;
+	if (userId === id && (!binding || sessionGeneration() === bindingGeneration)) return;
 	clearBinding();
 	userId = id;
 	status();

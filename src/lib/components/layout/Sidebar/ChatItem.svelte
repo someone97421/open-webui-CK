@@ -16,6 +16,7 @@
 </script>
 
 <script lang="ts">
+	import { getAccessToken } from '$lib/stores/session';
 	import { visibleControls } from '$lib/stores';
 	import { toast } from 'svelte-sonner';
 	import dayjs, { getDayjsLocale } from '$lib/dayjs';
@@ -68,6 +69,7 @@
 	import ChatHoverPreview from './ChatHoverPreview.svelte';
 	import ChatParticipants from '$lib/components/common/ChatParticipants.svelte';
 	import ChatIcon from './icons/Chat.svelte';
+	import ChatBubbleOval from '$lib/components/icons/ChatBubbleOval.svelte';
 	import MoreHorizontalIcon from './icons/MoreHorizontal.svelte';
 	import SparklesIcon from './icons/Sparkles.svelte';
 	import ArchiveBoxIcon from '$lib/components/icons/ArchiveBox.svelte';
@@ -116,6 +118,8 @@
 
 	export let selected = false;
 	export let shiftKey = false;
+	/** Shows a chat icon, for lists that mix chats with other items. */
+	export let showIcon = false;
 	export let readonly = false;
 	export let canMove = false;
 	export let canRename = false;
@@ -201,7 +205,8 @@
 		($pendingChatRequest && $pendingChatRequest.id === $page.params.id
 			? id === $page.params.id
 			: (id === $chatId && !$selectedFolder) || id === $activeChatTabId);
-	$: chatItemClass = ` w-full flex justify-between rounded-xl px-2 py-1.5 ${
+	// app.css insets chat rows further than other sidebar rows; beside those, start where they do.
+	$: chatItemClass = ` w-full flex justify-between rounded-xl px-2 py-1.5 ${showIcon ? 'ps-2!' : ''} ${
 		current || confirmEdit
 			? ($settings?.highContrastMode ?? false)
 				? 'bg-base-1000/[0.035] dark:bg-base-0/[0.06] selected'
@@ -275,12 +280,12 @@
 
 	const loadChat = async () => {
 		if (!chat) {
-			chat = await getChatById(localStorage.token, id);
+			chat = await getChatById(getAccessToken(), id);
 		}
 	};
 
 	const markUnreadHandler = async () => {
-		const res = await markChatUnreadById(localStorage.token, id).catch((error) => {
+		const res = await markChatUnreadById(getAccessToken(), id).catch((error) => {
 			toast.error(`${error}`);
 			return null;
 		});
@@ -302,7 +307,7 @@
 		if (!title) {
 			toast.error($i18n.t('Title cannot be an empty string.'));
 		} else {
-			const res = await updateChatById(localStorage.token, id, {
+			const res = await updateChatById(getAccessToken(), id, {
 				title: title
 			}).catch((error) => {
 				toast.error(`${error}`);
@@ -315,7 +320,7 @@
 				_chatTitle.set(title);
 			}
 
-			await refreshSidebar(localStorage.token);
+			await refreshSidebar(getAccessToken());
 
 			dispatch('change');
 		}
@@ -328,7 +333,7 @@
 		}
 
 		const res = await cloneChatById(
-			localStorage.token,
+			getAccessToken(),
 			id,
 			$i18n.t('Clone of {{TITLE}}', {
 				TITLE: title
@@ -341,7 +346,7 @@
 		if (res) {
 			goto(`/c/${res.id}`);
 
-			await refreshSidebar(localStorage.token);
+			await refreshSidebar(getAccessToken());
 		}
 	};
 
@@ -355,8 +360,8 @@
 		);
 
 		await Promise.all([
-			refreshSidebar(localStorage.token),
-			getAllTags(localStorage.token).then((value) => tags.set(value))
+			refreshSidebar(getAccessToken()),
+			getAllTags(getAccessToken()).then((value) => tags.set(value))
 		]);
 		await tick();
 		if (!restoreFocus || document.activeElement !== document.body) return;
@@ -364,7 +369,7 @@
 		const fallback = folderId
 			? 'sidebar-folders-button'
 			: $pinnedChats.some((chat) => chat.id === id)
-				? 'sidebar-pinned-chats-button'
+				? 'sidebar-pinned-button'
 				: 'sidebar-chats-button';
 		let target = removed
 			? neighbors.map((id) => document.getElementById(id)).find(Boolean)
@@ -383,7 +388,7 @@
 		if (deleting) return;
 		deleting = true;
 
-		const res = await deleteChatById(localStorage.token, id).catch((error) => {
+		const res = await deleteChatById(getAccessToken(), id).catch((error) => {
 			toast.error(`${error}`);
 			return null;
 		});
@@ -412,7 +417,7 @@
 
 		try {
 			// The endpoint toggles, so an archived chat (shown under Archived or All) is unarchived.
-			await archiveChatById(localStorage.token, id);
+			await archiveChatById(getAccessToken(), id);
 			updateFolderChatLists({ id }, undefined, true);
 
 			if (!archived && $chatId === id) {
@@ -435,19 +440,19 @@
 			toast.error($i18n.t('Failed to move chat'));
 			return;
 		}
-		const currentChat = await getChatById(localStorage.token, chatId).catch(() => null);
+		const currentChat = await getChatById(getAccessToken(), chatId).catch(() => null);
 		const targetFolder =
 			$folders.find((folder) => folder.id === folderId) ??
-			(await getFolderById(localStorage.token, folderId).catch(() => null));
+			(await getFolderById(getAccessToken(), folderId).catch(() => null));
 		const sourceFolder = currentChat?.folder_id
 			? ($folders.find((folder) => folder.id === currentChat.folder_id) ??
-				(await getFolderById(localStorage.token, currentChat.folder_id).catch(() => null)))
+				(await getFolderById(getAccessToken(), currentChat.folder_id).catch(() => null)))
 			: null;
 		if (isCrossProjectChatMove(sourceFolder, targetFolder)) {
 			toast.error(PROJECT_CHAT_MOVE_ERROR);
 			return;
 		}
-		const res = await updateChatFolderIdById(localStorage.token, chatId, folderId).catch(
+		const res = await updateChatFolderIdById(getAccessToken(), chatId, folderId).catch(
 			(error) => {
 				toast.error(`${error}`);
 				return null;
@@ -586,7 +591,7 @@
 
 	const generateTitleHandler = async () => {
 		generating = true;
-		chat = await getChatById(localStorage.token, id);
+		chat = await getChatById(getAccessToken(), id);
 
 		const chatContent = chat.chat;
 
@@ -639,12 +644,10 @@
 
 		chatTitle = '';
 
-		const generatedTitle = await generateTitle(localStorage.token, model, messages).catch(
-			(error) => {
-				toast.error(`${error}`);
-				return null;
-			}
-		);
+		const generatedTitle = await generateTitle(getAccessToken(), model, messages).catch((error) => {
+			toast.error(`${error}`);
+			return null;
+		});
 
 		if (generatedTitle) {
 			if (generatedTitle !== title) {
@@ -661,9 +664,9 @@
 </script>
 
 {#snippet chatItemContent()}
-	{#if pendingApproval || active || unread}
-		<div class="shrink-0 self-center pe-2">
-			<div class="size-3 flex items-center justify-center">
+	{#if pendingApproval || active || unread || showIcon}
+		<div class="shrink-0 self-center {showIcon ? 'pe-2.5' : 'pe-2'}">
+			<div class="{showIcon ? 'size-3.5' : 'size-3'} flex items-center justify-center">
 				{#if pendingApproval}
 					<div
 						class="size-1.5 bg-yellow-500 rounded-full"
@@ -673,8 +676,10 @@
 					></div>
 				{:else if active}
 					<Spinner className="size-3" />
-				{:else}
+				{:else if unread}
 					<div class="size-1.5 bg-sky-500 rounded-full"></div>
+				{:else}
+					<ChatBubbleOval className="size-3.5" strokeWidth="1.5" />
 				{/if}
 			</div>
 		</div>
@@ -699,7 +704,7 @@
 	</div>
 
 	{#if updatedAt ?? createdAt}
-		<span class="sr-only">
+		<span id="sidebar-chat-time-{id}" class="sr-only">
 			{dayjs(((updatedAt ?? createdAt) as number) * 1000)
 				.locale(getDayjsLocale($i18n.language))
 				.fromNow()}
@@ -717,19 +722,23 @@
 	{/if}
 {/snippet}
 
-<ShareChatModal bind:show={showShareChatModal} chatId={id} />
+{#if showShareChatModal}
+	<ShareChatModal bind:show={showShareChatModal} chatId={id} />
+{/if}
 
-<DeleteConfirmDialog
-	bind:show={showDeleteConfirm}
-	title={$i18n.t('Delete chat?')}
-	on:confirm={() => {
-		deleteChatHandler(id);
-	}}
->
-	<div class=" text-sm text-base-500 flex-1 line-clamp-3">
-		{$i18n.t('This will delete')} <span class="  font-normal">{title}</span>.
-	</div>
-</DeleteConfirmDialog>
+{#if showDeleteConfirm}
+	<DeleteConfirmDialog
+		bind:show={showDeleteConfirm}
+		title={$i18n.t('Delete chat?')}
+		on:confirm={() => {
+			deleteChatHandler(id);
+		}}
+	>
+		<div class=" text-sm text-base-500 flex-1 line-clamp-3">
+			{$i18n.t('This will delete')} <span class="  font-normal">{title}</span>.
+		</div>
+	</DeleteConfirmDialog>
+{/if}
 
 {#if dragged && x && y}
 	<DragGhost {x} {y}>
@@ -841,6 +850,7 @@
 					class="flex min-w-0 flex-1 items-center"
 					href="/c/{id}"
 					aria-label={chatTitle || title}
+					aria-describedby={(updatedAt ?? createdAt) ? `sidebar-chat-time-${id}` : undefined}
 					aria-current={id === $chatId ? 'page' : undefined}
 					on:click={selectChatHandler}
 					draggable="false"
@@ -871,13 +881,24 @@
 						href="/c/{id}"
 						data-sveltekit-keepfocus
 						aria-label={chatTitle || title}
+						aria-describedby={(updatedAt ?? createdAt) ? `sidebar-chat-time-${id}` : undefined}
 						aria-current={id === $chatId ? 'page' : undefined}
 						onpointerdown={pressChatHandler}
 						onclick={selectChatHandler}
 						ondblclick={renameChatFromDoubleClick}
 						draggable="false"
 					>
-						{@render chatItemContent()}
+						{#snippet child({ props })}
+							<a
+								{...props}
+								role={undefined}
+								aria-haspopup={undefined}
+								aria-expanded={undefined}
+								aria-controls={undefined}
+							>
+								{@render chatItemContent()}
+							</a>
+						{/snippet}
 					</LinkPreview.Trigger>
 
 					<ChatHoverPreview
@@ -1008,7 +1029,7 @@
 							bind:this={menuButtonElement}
 							id="sidebar-chat-menu-{id}"
 							name="sidebar-chat-menu"
-							aria-label={$i18n.t('Chat Menu')}
+							aria-label={$i18n.t('More')}
 							class="flex {($settings?.highContrastMode ?? false)
 								? 'size-6'
 								: 'size-5'} items-center justify-center self-center dark:hover:text-base-0 transition m-0"

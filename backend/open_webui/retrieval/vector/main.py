@@ -42,6 +42,12 @@ class VectorDBBase(ABC):
         """Delete a collection from the vector DB."""
         pass
 
+    def replace_collection(self, collection_name: str, items: List[VectorItem]) -> None:
+        """显式重建时允许更换维度。支持集合换名的后端可先写入再切换。"""
+        if self.has_collection(collection_name):
+            self.delete_collection(collection_name)
+        self.upsert(collection_name, items)
+
     @abstractmethod
     def insert(self, collection_name: str, items: List[VectorItem]) -> None:
         """Insert a list of vector items into a collection."""
@@ -84,6 +90,10 @@ class VectorDBBase(ABC):
     def get(self, collection_name: str) -> Optional[GetResult]:
         """Retrieve all vectors from a collection."""
         pass
+
+    def list_collections(self) -> Optional[List[str]]:
+        """Collection names as get and query take them; None when the backend can't list them."""
+        return None
 
     @abstractmethod
     def delete(

@@ -1,4 +1,7 @@
 <script lang="ts">
+	import { getAccessToken } from '$lib/stores/session';
+	import { createCanvas } from '$lib/apis/canvases';
+	import { refreshFolderChatLists } from '$lib/stores/chatList';
 	import { v4 as uuidv4 } from 'uuid';
 	import type { AppLayoutContext, MachineContext } from '$lib/types';
 	import { gitRequest, type GitStatus } from '$lib/apis/machines/git';
@@ -35,6 +38,7 @@
 	} | null = null;
 	import {
 		config,
+		canUseCanvas,
 		embed,
 		temporaryChat,
 		machines,
@@ -81,6 +85,7 @@
 	} from './Tabs/tabs';
 	import {
 		resolveMachineTarget,
+		listFiles,
 		machineRequest,
 		getMachineConfig,
 		MachineRequestError,
@@ -100,6 +105,8 @@
 	import ChevronRight from '$lib/components/icons/ChevronRight.svelte';
 	import HomeIcon from '$lib/components/icons/Home.svelte';
 	import HashtagIcon from '$lib/components/icons/Hashtag.svelte';
+	import CanvasIcon from '$lib/components/icons/Canvas.svelte';
+	import CubeIcon from '$lib/components/icons/Cube.svelte';
 	import NotesIcon from '$lib/components/layout/Sidebar/icons/Notes.svelte';
 	import TaskListIcon from '$lib/components/icons/TaskList.svelte';
 	import WorkspaceIcon from '$lib/components/layout/Sidebar/icons/Workspace.svelte';
@@ -118,7 +125,7 @@
 	import Drawer from '../common/Drawer.svelte';
 	import MobileSwipePanel from '../common/MobileSwipePanel.svelte';
 	import GitBar from './Tabs/GitBar.svelte';
-	import Artifacts from './Artifacts.svelte';
+	import Previews from './Preview.svelte';
 	import Embeds from './Tabs/Embeds.svelte';
 	import Database from '$lib/components/icons/Database.svelte';
 	import Knowledge from './Tabs/Knowledge.svelte';
@@ -148,7 +155,7 @@
 	export let folderId: string | null = null;
 	export let machineContext: MachineContext | null = null;
 	export let chatUser = null;
-	export let mainArtifacts: Readable<{ type: string; content: string }[]> = readable([]);
+	export let mainPreviews: Readable<{ type: string; content: string }[]> = readable([]);
 
 	export let onAskFile:
 		| ((instruction: string, file: import('$lib/apis/machines').FilesystemFile) => Promise<void>)
@@ -270,16 +277,18 @@
 	let browserViews: Record<string, Browser> = {};
 	let gitViews: Record<string, GitBar> = {};
 	let chatViews: Record<string, ChatTab> = {};
+	let pageTabActions: Record<string, import('svelte').Snippet | undefined> = {};
+	let pageTitleEditors: Record<string, import('svelte').Snippet | undefined> = {};
 	let chatTitleEditors: Record<string, import('svelte').Snippet | undefined> = {};
 	let chatTabActions: Record<string, import('svelte').Snippet | undefined> = {};
 	let chatTabBarActions: Record<string, import('svelte').Snippet | undefined> = {};
 	let chatStreamingStates: Record<string, boolean> = {};
-	// Each chat writes its artifacts here; its artifacts tab reads them.
-	const chatArtifacts: Record<string, Writable<{ type: string; content: string }[]>> = {};
-	const getChatArtifacts = (id: string) => (chatArtifacts[id] ??= writable([]));
-	const getArtifactsStore = (sourceTabId = mainChatTabId) =>
-		sourceTabId === mainChatTabId ? mainArtifacts : getChatArtifacts(sourceTabId);
-	// The code block each artifacts tab was last asked to show.
+	// Each chat writes its previews here; its previews tab reads them.
+	const chatPreviews: Record<string, Writable<{ type: string; content: string }[]>> = {};
+	const getChatPreviews = (id: string) => (chatPreviews[id] ??= writable([]));
+	const getPreviewsStore = (sourceTabId = mainChatTabId) =>
+		sourceTabId === mainChatTabId ? mainPreviews : getChatPreviews(sourceTabId);
+	// The code block each previews tab was last asked to show.
 	let artifactSelections: Record<string, { code: string }> = {};
 	let queuedArtifactCode: { code?: string } | null = null;
 	type ChatViewEntry = ReturnType<typeof chatViewEntry>;
@@ -527,7 +536,7 @@
 		const target = resolveMachineTarget(
 			tab.machineId,
 			$machines ?? [],
-			localStorage.token ?? '',
+			getAccessToken(),
 			{ ...tab.target?.context, chatId, modelId: tab.target?.context.modelId ?? modelId }
 		);
 		if (target) tab.target = target;
@@ -578,6 +587,8 @@
 	let showQuickOpen = false;
 	$: if (!supportsMachineFiles) showQuickOpen = false;
 	let supportsMachine = false;
+	export let messageTarget: MachineTarget | null = null;
+	export let canRunShell = false;
 	let supportsDesktop = false;
 	let supportsBrowser = false;
 	let supportsGit = false;
@@ -632,6 +643,9 @@
 	};
 	const pageIcons: Record<string, typeof NotesIcon> = {
 		notes: NotesIcon,
+		canvases: CanvasIcon,
+		artifacts: CubeIcon,
+		library: NotesIcon,
 		tasks: TaskListIcon,
 		workspace: WorkspaceIcon,
 		automations: ClockIcon,
@@ -650,8 +664,8 @@
 			terminal: 'terminal',
 			browser: 'browser',
 			desktop: 'monitor',
-			artifacts: 'code',
-			preview: 'browser',
+			preview: 'code',
+			source: 'browser',
 			comments: 'chat-bubble',
 			overview: 'grid'
 		})[kind];
@@ -751,7 +765,7 @@
 		if (tab.machineId) {
 			const target =
 				tab.target ??
-				resolveMachineTarget(tab.machineId, $machines ?? [], localStorage.token, {
+				resolveMachineTarget(tab.machineId, $machines ?? [], getAccessToken(), {
 					chatId: panelChatId,
 					modelId: modelId ?? null
 				});
@@ -872,6 +886,38 @@
 		if (duplicate) void closeTab(duplicate.id);
 	}
 
+	const openNewCanvas = async () => {
+		const owner = viewEntry;
+		const parent = mainTabFolder?.id;
+		const canvas = await createCanvas(getAccessToken(), $i18n.t('Untitled canvas'), parent).catch(
+			(error) => { toast.error(`${error}`); return null; }
+		);
+		if (!canvas) return;
+		if (parent) void refreshFolderChatLists(parent);
+		if (!disposed && owner === viewEntry && !chatLoading)
+			openPageTab({ href: `/canvases/${canvas.id}`, label: canvas.title });
+	};
+
+	export const openMessagePath = async (source: MachineTarget, path: string, sourceModel?: string) => {
+		if (source !== messageTarget) return;
+		const target = resolveMachineTarget(source.selector, $machines ?? [], getAccessToken(), {
+			chatId, modelId: sourceModel ?? modelId
+		});
+		if (!target) return;
+		path = path.replace(/\\/g, '/');
+		if (/^[a-z]:\/$/i.test(path)) return openFiles(target.selector, path, false, sourceModel);
+		path = path.replace(/\/$/, '');
+		const slash = path.lastIndexOf('/');
+		const listing = await listFiles(target, path.slice(0, slash + 1));
+		if (disposed || source !== messageTarget || chatId !== target.context.chatId) return;
+		if (!listing) return toast.error($i18n.t('Failed to load directory'));
+		const name = path.slice(slash + 1);
+		const entry = listing.entries.find((item) => item.name.split(/[\\/]/).filter(Boolean).at(-1) === name);
+		if (!entry) return toast.error($i18n.t('File not found.'));
+		if (entry.type === 'directory') openFiles(target.selector, path, false, sourceModel);
+		else openFile(path, target.selector, null, sourceModel);
+	};
+
 	const openFiles = (
 		machineId = $selectedMachineId,
 		directory?: string,
@@ -882,7 +928,7 @@
 			return askForMachine(() => openFiles($selectedMachineId, directory, newTab, sourceModelId));
 		if ($chatMode.terminalChat && machineId !== $chatMode.machineId) return;
 		if (!$chatMode.terminalChat && (machineId ? !isMachineReachable(machineId) : !showFilesTab)) return;
-		const target = resolveMachineTarget(machineId, $machines ?? [], localStorage.token, {
+		const target = resolveMachineTarget(machineId, $machines ?? [], getAccessToken(), {
 			chatId: panelChatId,
 			modelId: sourceModelId ?? null
 		});
@@ -928,7 +974,7 @@
 		sourceModelId = modelId
 	) => {
 		if (!isMachineReachable(machineId)) return;
-		const target = resolveMachineTarget(machineId, $machines ?? [], localStorage.token, {
+		const target = resolveMachineTarget(machineId, $machines ?? [], getAccessToken(), {
 			chatId: panelChatId,
 			modelId: sourceModelId ?? null
 		});
@@ -956,7 +1002,7 @@
 	};
 	const openGit = (machineId: string, root: string, sourceModelId = modelId) => {
 		if (!isMachineReachable(machineId)) return;
-		const target = resolveMachineTarget(machineId, $machines ?? [], localStorage.token, {
+		const target = resolveMachineTarget(machineId, $machines ?? [], getAccessToken(), {
 			chatId: panelChatId,
 			modelId: sourceModelId ?? null
 		});
@@ -984,19 +1030,19 @@
 				activeFileContext?.machineId === selectedConnection.selector ? activeFileContext : undefined
 		});
 	};
-	/** Opens the artifacts tab of the chat in `sourceTabId` beside that chat. */
-	export const openArtifacts = (code?: string, sourceTabId = mainChatTabId, inSplit = true) => {
+	/** Opens the previews tab of the chat in `sourceTabId` beside that chat. */
+	export const openPreview = (code?: string, sourceTabId = mainChatTabId, inSplit = true) => {
 		if (!$visibleControls['chat.artifacts']) return;
 		if (sourceTabId === mainChatTabId && !viewReady) {
 			// the chat's messages can render before its tabs are restored
 			queuedArtifactCode = { code };
 			return;
 		}
-		if (!get(getArtifactsStore(sourceTabId)).length) return;
-		const id = `artifacts:${sourceTabId}`;
+		if (!get(getPreviewsStore(sourceTabId)).length) return;
+		const id = `preview:${sourceTabId}`;
 		if (code) artifactSelections = { ...artifactSelections, [id]: { code } };
 		openPanel(
-			{ id, kind: 'artifacts', label: $i18n.t('Artifacts'), sourceTabId },
+			{ id, kind: 'preview', label: $i18n.t('Preview'), sourceTabId },
 			inSplit,
 			sourceTabId
 		);
@@ -1017,18 +1063,18 @@
 	$: if (viewReady && queuedArtifactCode) {
 		const { code } = queuedArtifactCode;
 		queuedArtifactCode = null;
-		openArtifacts(code);
+		openPreview(code);
 	}
 	export const openFeatureTab = (
-		kind: 'artifacts' | 'preview' | 'comments' | 'chat',
+		kind: 'preview' | 'source' | 'comments' | 'chat',
 		inSplit = false,
 		text?: string,
 		files?: any[],
 		chips?: InlineChipRange[]
 	) => {
 		if (!availableViews.some((view) => view.kind === kind && view.available)) return;
-		if (kind === 'artifacts') return openArtifacts(undefined, mainChatTabId, inSplit);
-		if (kind === 'preview') return openPreview();
+		if (kind === 'preview') return openPreview(undefined, mainChatTabId, inSplit);
+		if (kind === 'source') return openSource();
 		const view = availableViews.find((view) => view.kind === kind)!;
 		if (kind === 'chat') {
 			if (!viewReady || !viewEntry) return false;
@@ -1062,17 +1108,17 @@
 		}
 		openPanel({ id: kind, kind, label: view.label }, inSplit);
 	};
-	const openPreview = () => {
+	const openSource = () => {
 		const sourceTabId = embedSourceTab?.id;
 		const sourceGroup = tabs.groups.find((group) => group.tabIds.some((id) => id === sourceTabId));
 		// Each cited source has its own tab; citing it again shows the new passages there.
-		const id = `preview:${$embed.file?.id ?? $embed.key ?? $embed.url}`;
+		const id = `source:${$embed.file?.id ?? $embed.key ?? $embed.url}`;
 		tabs = {
 			...tabs,
 			tabs: tabs.tabs.map((tab) => (tab.id === id ? { ...tab, embed: $embed } : tab))
 		};
 		// A source cited in the main chat opens beside it, so the answer stays readable.
-		openPanel({ id, kind: 'preview', label: $i18n.t('Preview'), embed: $embed }, !sourceGroup);
+		openPanel({ id, kind: 'source', label: $i18n.t('Source'), embed: $embed }, !sourceGroup);
 		// A source cited in a chat tab opens in that tab's group, so the main chat stays in view.
 		if (sourceGroup) tabs = moveTabToGroup(tabs, id, sourceGroup.id);
 	};
@@ -1287,8 +1333,15 @@
 		resizingSplit = null;
 		isDragging = false;
 	};
-	const openNewTerminalTab = () => {
-		if (!selectedConnection) return askForMachine(openNewTerminalTab);
+	// 命令只保存在当前聊天的内存中，不随标签页持久化或恢复。
+	const pendingCommands = new globalThis.Map<string, string>();
+	$: if (!messageTarget || messageTarget.context.chatId !== chatId) pendingCommands.clear();
+	export const runMessageShell = (source: MachineTarget, command: string) => {
+		if (command && canRunShell && source === messageTarget && source.context.chatId === chatId)
+			openNewTerminalTab(command);
+	};
+	const openNewTerminalTab = (command?: string) => {
+		if (!selectedConnection) return askForMachine(() => openNewTerminalTab());
 		let terminalNumber = 1;
 		while (
 			tabs.tabs.some((tab) => tab.kind === 'terminal' && tab.terminalNumber === terminalNumber)
@@ -1296,6 +1349,7 @@
 			terminalNumber++;
 		}
 		const id = uuidv4();
+		if (command) pendingCommands.set(id, command);
 		openPanel({
 			id,
 			kind: 'terminal',
@@ -1327,20 +1381,13 @@
 			if (!disposed && chatHistory === startingHistory) toast.error(String(error));
 		}
 	};
-	const getBrowserBaseUrl = (target: MachineTarget) => {
-		const machine = ($machines ?? []).find((item) => item.id === target.selector);
-		return chatContextNeedsSavedChat(machine) && target.context.chatId
-			? `${target.baseUrl}/chats/${encodeURIComponent(target.context.chatId)}`
-			: target.baseUrl;
-	};
 	const openBrowser = (
 		port?: number,
 		machineId = $selectedMachineId,
-		baseUrl?: string,
 		initialUrl?: string
 	) => {
 		if (!machineId)
-			return askForMachine(() => openBrowser(port, $selectedMachineId, baseUrl, initialUrl));
+			return askForMachine(() => openBrowser(port, $selectedMachineId, initialUrl));
 		if (!isMachineReachable(machineId)) return;
 		const url = initialUrl ?? (port ? `http://localhost:${port}/` : undefined);
 		const existing =
@@ -1357,18 +1404,12 @@
 			return;
 		}
 		const target = machineId
-			? resolveMachineTarget(machineId, $machines ?? [], localStorage.token ?? '', {
+			? resolveMachineTarget(machineId, $machines ?? [], getAccessToken(), {
 					chatId: panelChatId,
 					modelId: modelId ?? null
 				})
 			: null;
 		if (!target) return;
-		const machine = ($machines ?? []).find((item) => item.id === machineId);
-		const proxyBase =
-			baseUrl ??
-			(target && chatContextNeedsSavedChat(machine) && panelChatId
-				? `${target.baseUrl}/chats/${encodeURIComponent(panelChatId)}`
-				: target?.baseUrl);
 		const id = uuidv4();
 		openPanel({
 			id,
@@ -1376,7 +1417,6 @@
 			label: port ? `localhost:${port}` : $i18n.t('Browser'),
 			path: url,
 			machineId: machineId ?? undefined,
-			browserBaseUrl: proxyBase,
 			target: target ?? undefined
 		});
 		if (viewEntry && viewReady) startSession(viewEntry, tabs.tabs.find((tab) => tab.id === id)!);
@@ -1410,12 +1450,12 @@
 				selectTab(id);
 				if (!(await fileViews[id].requestClose())) return;
 			}
-			if (tab.kind === 'preview') showEmbeds.set(false);
+			if (tab.kind === 'source') showEmbeds.set(false);
 			chatView.drafts.delete(id);
 			const previousPanels = chatView.state.panels;
 			let closedPanels = removeTab(previousPanels, id);
-			// a chat's artifacts have nothing to show once the chat is gone
-			if (tab.kind === 'chat') closedPanels = removeTab(closedPanels, `artifacts:${id}`);
+			// a chat's previews have nothing to show once the chat is gone
+			if (tab.kind === 'chat') closedPanels = removeTab(closedPanels, `preview:${id}`);
 			changeChatView(chatView, { ...chatView.state, panels: closedPanels });
 			if (chatView === viewEntry) {
 				tabs = chatView.state.panels;
@@ -1423,12 +1463,14 @@
 				delete fileContexts[id];
 				delete chatStreamingStates[id];
 				delete chatTitleEditors[id];
+				delete pageTabActions[id];
+				delete pageTitleEditors[id];
 				delete chatTabActions[id];
 				delete chatTabBarActions[id];
 				delete artifactSelections[id];
 				if (tab.kind === 'chat') {
-					delete chatArtifacts[id];
-					delete artifactSelections[`artifacts:${id}`];
+					delete chatPreviews[id];
+					delete artifactSelections[`preview:${id}`];
 				}
 				if (
 					!tabs.tabs.length ||
@@ -1646,20 +1688,20 @@
 					...commentAnchor
 				}
 			: null;
-	// A chat's artifacts or Overview tab names the chat it belongs to.
+	// A chat's previews or Overview tab names the chat it belongs to.
 	$: tabLabel = (tab: Tab) => {
 		if (tab.kind === 'terminal') return terminalTitles[tab.sessionId ?? ''] || tab.label;
 		// A cited file or web page names its own tab.
-		if (tab.kind === 'preview') return tab.embed?.title || tab.label;
+		if (tab.kind === 'source') return tab.embed?.title || tab.label;
 		const source =
-			(tab.kind === 'artifacts' || tab.kind === 'overview') &&
+			(tab.kind === 'preview' || tab.kind === 'overview') &&
 			tab.sourceTabId &&
 			tab.sourceTabId !== mainChatTabId
 				? tabs.tabs.find((item) => item.id === tab.sourceTabId)
 				: null;
 		return source ? `${tab.label} · ${source.label}` : tab.label;
 	};
-	$: showArtifactsTab = $mainArtifacts.length > 0 && $visibleControls['chat.artifacts'];
+	$: showPreviewsTab = $mainPreviews.length > 0 && $visibleControls['chat.artifacts'];
 	// A temporary side chat tab keeps no chat id; a citation clicked there comes from the active tab.
 	$: embedSourceTab =
 		$embed?.chatId && $embed.chatId !== chatId
@@ -1672,17 +1714,18 @@
 					? activeTab
 					: undefined))
 			: undefined;
-	$: showPreviewTab = !!$embed && ($embed.chatId === chatId || !!embedSourceTab);
+	$: showSourceTab = !!$embed && ($embed.chatId === chatId || !!embedSourceTab);
+	$: canCreate = canOpenChat && (!mainTabFolder || !!mainTabFolder.canEdit);
 	$: availableViews = [
 		{ kind: 'files', label: $i18n.t('Files'), available: showFilesTab },
 		{
 			kind: 'chat',
 			label: $i18n.t('New Chat'),
 			// A new chat here is saved into the folder, which a read-only folder refuses
-			available: canOpenChat && (!mainTabFolder || !!mainTabFolder.canEdit)
+			available: canCreate
 		},
-		{ kind: 'artifacts', label: $i18n.t('Artifacts'), available: showArtifactsTab },
-		{ kind: 'preview', label: $i18n.t('Preview'), available: showPreviewTab },
+		{ kind: 'preview', label: $i18n.t('Preview'), available: showPreviewsTab },
+		{ kind: 'source', label: $i18n.t('Source'), available: showSourceTab },
 		{ kind: 'comments', label: $i18n.t('Comments'), available: showCommentsTab }
 	];
 
@@ -1701,7 +1744,7 @@
 			const view = availableViews.find((view) => view.available);
 			if (!view) return;
 			if (view.kind === 'files') openFiles();
-			else openFeatureTab(view.kind as 'artifacts' | 'preview' | 'comments' | 'chat');
+			else openFeatureTab(view.kind as 'preview' | 'source' | 'comments' | 'chat');
 		}
 		tabs = setSplitTabs(tabs, true);
 	};
@@ -1745,6 +1788,9 @@
 						await checkGitRoot();
 						if (gitRoot) openGit(connection.selector, gitRoot);
 					};
+				break;
+			case Shortcut.NEW_CANVAS:
+				if (viewReady && !chatLoading && canCreate && $canUseCanvas) action = openNewCanvas;
 				break;
 			case Shortcut.NEW_CHAT_TAB:
 				if (canOpenChat) action = () => openFeatureTab('chat');
@@ -1804,11 +1850,17 @@
 	};
 	$: selectedConnection =
 		supportsMachineFiles && isMounted
-			? resolveMachineTarget($selectedMachineId, $machines ?? [], localStorage.token ?? '', {
+			? resolveMachineTarget($selectedMachineId, $machines ?? [], getAccessToken(), {
 					chatId: panelChatId,
 					modelId: modelId ?? null
 				})
 			: null;
+	$: messageTarget = viewReady && !chatLoading && isSavedChatId(chatId) &&
+		viewEntry?.chatId === chatId && selectedConnection && selectedConnection.context.chatId === chatId &&
+		selectedConnection.selector === $chatMode.machineId && isMachineReachable(selectedConnection.selector)
+		? selectedConnection : null;
+	$: canRunShell = !!messageTarget && supportsMachine;
+
 	// Terminals this chat can use, offered when terminal tabs are opened before one is selected.
 	let availableMachines: MachineOption[] = [];
 	$: availableMachines = $config?.features?.enable_tool_servers && $chatMode.ready && $chatMode.project
@@ -1885,7 +1937,7 @@
 				.filter((view) => view.available && view.kind !== 'chat')
 				.map((view) => () => {
 					if (view.kind === 'files') openFiles();
-					else openFeatureTab(view.kind as 'artifacts' | 'preview' | 'comments' | 'chat');
+					else openFeatureTab(view.kind as 'preview' | 'source' | 'comments' | 'chat');
 				}),
 			...(supportsMachineFiles ? [openNewFileTab] : []),
 			...(supportsMachine ? [openNewTerminalTab] : []),
@@ -1917,8 +1969,8 @@
 		commentAnchor = typeof $showTabs === 'object' ? $showTabs : {};
 		openFeatureTab('comments');
 	}
-	$: if (viewReady && $showEmbeds && showPreviewTab) {
-		openPreview();
+	$: if (viewReady && $showEmbeds && showSourceTab) {
+		openSource();
 		showEmbeds.set(false);
 	}
 	$: if (viewReady && $showFileNav) {
@@ -2148,7 +2200,7 @@
 		<div
 			class="absolute left-1/2 top-1/2 flex max-w-[calc(100%-1rem)] -translate-x-1/2 -translate-y-1/2 items-center gap-1.5 rounded-lg bg-base-0/95 px-2.5 py-1.5 text-xs text-base-600 shadow-sm ring-1 ring-base-1000/5 dark:bg-base-850/95 dark:text-base-300 dark:ring-base-0/10"
 		>
-			<Icon name="split-horizontal" size={14} strokeWidth={1.5} />
+			<Icon name="split-horizontal" class="size-3.5" strokeWidth={1.5} />
 			<span class="truncate">{$i18n.t('Open in side panel')}</span>
 		</div>
 	</div>
@@ -2318,6 +2370,8 @@
 				{:else if tab.kind === 'page' && tab.href}
 					<Page
 						bind:this={pageViews[tab.id]}
+						bind:actions={pageTabActions[tab.id]}
+						bind:titleEditor={pageTitleEditors[tab.id]}
 						href={tab.href}
 						active={visibleTabIds.has(tab.id)}
 						onNavigate={(href, replace) => navigatePageTab(tab.id, href, !replace)}
@@ -2326,17 +2380,17 @@
 								updateViewTab(chatView, tab.id, { label });
 						}}
 					/>
-				{:else if tab.kind === 'preview'}
+				{:else if tab.kind === 'source'}
 					{#if tab.embed?.file?.knowledgeId}
 						<Knowledge embed={tab.embed} chatId={chatId ?? ''} />
 					{:else}
 						<Embeds embed={tab.embed} overlay={isDragging} />
 					{/if}
-				{:else if tab.kind === 'artifacts'}
+				{:else if tab.kind === 'preview'}
 					{@const source = tabs.tabs.find((item) => item.id === tab.sourceTabId)}
-					<Artifacts
+					<Previews
 						overlay={isDragging}
-						artifacts={getArtifactsStore(tab.sourceTabId)}
+						previews={getPreviewsStore(tab.sourceTabId)}
 						selection={artifactSelections[tab.id] ?? null}
 						chatId={(source?.id !== mainChatTabId && source?.kind === 'chat'
 							? source.chatId
@@ -2376,8 +2430,8 @@
 						bind:tabTitleEditor={chatTitleEditors[tab.id]}
 						bind:tabActions={chatTabActions[tab.id]}
 						bind:tabBarActions={chatTabBarActions[tab.id]}
-						artifacts={getChatArtifacts(tab.id)}
-						onOpenArtifacts={(code) => openArtifacts(code, tab.id)}
+						previews={getChatPreviews(tab.id)}
+						onOpenPreview={(code) => openPreview(code, tab.id)}
 						initialView={chatView.transient[`chat:${tab.id}`]}
 						chatId={tab.chatId ?? ''}
 						onChatUpdate={(chat) =>
@@ -2459,6 +2513,8 @@
 							{#if tab.kind === 'terminal'}
 								<XTerminal
 									bind:this={terminalViews[tab.id]}
+									initialCommand={pendingCommands.get(tab.id)}
+									onCommandSent={() => pendingCommands.delete(tab.id)}
 									target={target!}
 									sessionId={tab.sessionId}
 									active={panelVisible && visibleTabIds.has(tab.id)}
@@ -2476,12 +2532,10 @@
 							{:else}
 								<Browser
 									bind:this={browserViews[tab.id]}
-									baseUrl={getBrowserBaseUrl(target!)}
 									{target}
 									sessionId={tab.sessionId}
 									active={panelVisible && visibleTabIds.has(tab.id)}
 									overlay={isDragging}
-									onOpenBrowser={(url) => openBrowser(undefined, tab.machineId, undefined, url)}
 									onNavigate={(path, label) => updateViewTab(chatView, tab.id, { path, label })}
 									onUnavailable={(message, status) => {
 										if (chatView === viewEntry)
@@ -2680,7 +2734,7 @@
 							? mainTabFolder
 								? undefined
 								: tabTitleEditor
-							: chatTitleEditors[tab.id]}
+							: (chatTitleEditors[tab.id] ?? pageTitleEditors[tab.id])}
 					{@const PageIcon =
 						tab.kind === 'page' ? pageIcons[tab.href?.split(/[/?#]/)[1] ?? ''] : null}
 					<div
@@ -2727,17 +2781,17 @@
 								{:else}
 									<FolderIcon className="size-3.5 shrink-0" strokeWidth="2" />
 								{/if}
-							{:else if tab.kind === 'preview' && tab.embed?.file?.knowledgeId}
+							{:else if tab.kind === 'source' && tab.embed?.file?.knowledgeId}
 								<Database className="size-3.5 shrink-0" />
-							{:else if tab.kind === 'file' || (tab.kind === 'preview' && tab.embed?.file)}
-								<Icon name={fileIconName(tabLabel(tab))} size={14} strokeWidth={1.4} />
+							{:else if tab.kind === 'file' || (tab.kind === 'source' && tab.embed?.file)}
+								<Icon name={fileIconName(tabLabel(tab))} class="size-3.5" strokeWidth={1.4} />
 							{:else if tab.kind === 'terminal'}
 								<Icon
 									name={terminalIconName(
 										terminalProcesses[tab.sessionId ?? ''] ?? '',
 										tabLabel(tab)
 									)}
-									size={14}
+									class="size-3.5"
 								/>
 							{:else if tab.kind === 'comments'}
 								<Annotation className="size-3.5 shrink-0" />
@@ -2746,7 +2800,7 @@
 							{:else if PageIcon}
 								<svelte:component this={PageIcon} className="size-3.5 shrink-0" />
 							{:else}
-								<Icon name={getTabIcon(tab.kind)} size={14} />
+								<Icon name={getTabIcon(tab.kind)} class="size-3.5" />
 							{/if}
 							{#if !titleEditor && !(tab.id === mainChatTabId && mainTabFolder && isRenamingFolder)}
 								<span class="max-w-30 overflow-hidden text-ellipsis"
@@ -2791,8 +2845,9 @@
 								/>
 							{/if}
 							{@render tabActions?.()}
-						{:else if !titleEditor}{#if chatTabActions[tab.id]}<span class="-me-1 flex"
-									>{@render chatTabActions[tab.id]?.()}</span
+						{:else if !titleEditor}{#if chatTabActions[tab.id] ?? pageTabActions[tab.id]}<span
+									class="-me-1 flex"
+									>{@render (chatTabActions[tab.id] ?? pageTabActions[tab.id])?.()}</span
 								>{/if}<button
 								type="button"
 								class="flex items-center justify-center {($settings?.highContrastMode ?? false)
@@ -2806,7 +2861,7 @@
 									.join(' · ')}
 								aria-label={`${$i18n.t('Close')} ${tabLabel(tab)}`}
 								on:click|stopPropagation={() => closeTab(tab.id)}
-								><Icon name="xmark" size={12} /></button
+								><Icon name="xmark" class="size-3" /></button
 							>{/if}
 					</div>
 				{/each}
@@ -2816,13 +2871,13 @@
 					<button
 						type="button"
 						class="flex items-center justify-center w-7 h-7 rounded-lg text-base-400 hover:text-base-600 dark:hover:text-base-300 transition-colors duration-100 shrink-0"
-						aria-label={$i18n.t('New tab')}><Icon name="plus" size={14} /></button
+						aria-label={$i18n.t('New tab')}><Icon name="plus" class="size-3.5" /></button
 					>
 					<div slot="content">
 						<DropdownMenu className="min-w-56">
 							{#if showFilesTab || canSelectMachine}
 								<button on:click={() => openFiles($selectedMachineId, undefined, true)}
-									><Icon name="folder" size={14} /><span class="flex-1 text-start"
+									><Icon name="folder" class="size-3.5" /><span class="flex-1 text-start"
 										>{$i18n.t('Files')}</span
 									><HotkeyHint name="openFiles" className="ms-auto" /></button
 								>
@@ -2831,42 +2886,42 @@
 								{@const root = gitRoot}
 								{@const connection = selectedConnection}
 								<button on:click={() => openGit(connection.selector, root)}
-									><Icon name="git-branch" size={14} /><span class="flex-1 text-start"
+									><Icon name="git-branch" class="size-3.5" /><span class="flex-1 text-start"
 										>{$i18n.t('Git')}</span
 									><HotkeyHint name="openGit" className="ms-auto" /></button
 								>
 							{/if}
 							{#if supportsMachineFiles || canSelectMachine}<button on:click={openNewFileTab}
-									><Icon name="page" size={14} /><span class="flex-1 text-start"
+									><Icon name="page" class="size-3.5" /><span class="flex-1 text-start"
 										>{$i18n.t('New File')}</span
 									><HotkeyHint name="newFile" className="ms-auto" /></button
 								>{/if}
-							{#if supportsMachine || canSelectMachine}<button on:click={openNewTerminalTab}
-									><Icon name="terminal" size={14} /><span class="flex-1 text-start"
+							{#if supportsMachine || canSelectMachine}<button on:click={() => openNewTerminalTab()}
+									><Icon name="terminal" class="size-3.5" /><span class="flex-1 text-start"
 										>{$i18n.t('New Terminal')}</span
 									><HotkeyHint name="newTerminal" className="ms-auto" /></button
 								>{/if}
 							{#if supportsBrowser || canSelectMachine}<button on:click={() => openBrowser()}
-									><Icon name="browser" size={14} /><span class="flex-1 text-start"
+									><Icon name="browser" class="size-3.5" /><span class="flex-1 text-start"
 										>{$i18n.t('Browser')}</span
 									><HotkeyHint name="newBrowser" className="ms-auto" /></button
 								>{/if}
 							{#if supportsDesktop || canSelectMachine}<button on:click={openDesktop}
-									><Icon name="monitor" size={14} /><span class="flex-1 text-start"
+									><Icon name="monitor" class="size-3.5" /><span class="flex-1 text-start"
 										>{$i18n.t('Desktop')}</span
 									><HotkeyHint name="openDesktop" className="ms-auto" /></button
 								>{/if}
-							{#each newTabViews.filter((view) => view.kind !== 'artifacts') as view}
+							{#each newTabViews.filter((view) => view.kind !== 'preview') as view}
 								<button
 									on:click={() =>
 										openFeatureTab(
-											view.kind as 'artifacts' | 'preview' | 'comments' | 'chat'
+											view.kind as 'preview' | 'source' | 'comments' | 'chat'
 										)}
 								>
 									{#if view.kind === 'comments'}
 										<Annotation className="size-3.5 shrink-0" />
 									{:else}
-										<Icon name={getTabIcon(view.kind as Tab['kind'])} size={14} />
+										<Icon name={getTabIcon(view.kind as Tab['kind'])} class="size-3.5" />
 									{/if}<span class="flex-1 text-start">{view.label}</span>
 									{#if view.kind === 'chat'}
 										<HotkeyHint name="newChatTab" className="ms-auto" />
@@ -2875,16 +2930,23 @@
 									{/if}
 								</button>
 							{/each}
+							{#if canCreate && $canUseCanvas}
+								<button on:click={openNewCanvas}>
+									<CanvasIcon className="size-3.5 shrink-0" />
+									<span class="flex-1 text-start">{$i18n.t('settings.personal.shortcuts.newCanvas.label')}</span>
+									<HotkeyHint name="newCanvas" className="ms-auto" />
+								</button>
+							{/if}
 							{#if groupChatOverview(group) ? Object.keys(groupChatOverview(group)?.history?.messages ?? {}).length > 0 : hasMessages}
 								<button on:click={() => openOverview(groupChatTabId(group))}>
 									<Map className="size-3.5 shrink-0" strokeWidth="1.5" />
 									<span class="flex-1 text-start">{$i18n.t('Overview')}</span>
 								</button>
 							{/if}
-							{#if showArtifactsTab}
-								<button on:click={() => openFeatureTab('artifacts')}>
-									<Icon name={getTabIcon('artifacts')} size={14} />
-									<span class="flex-1 text-start">{$i18n.t('Artifacts')}</span>
+							{#if showPreviewsTab}
+								<button on:click={() => openFeatureTab('preview')}>
+									<Icon name={getTabIcon('preview')} class="size-3.5" />
+									<span class="flex-1 text-start">{$i18n.t('Preview')}</span>
 								</button>
 							{/if}
 						</DropdownMenu>
@@ -2906,7 +2968,7 @@
 				type="button"
 				class="flex items-center justify-center w-7 h-7 rounded-lg text-base-400 hover:text-base-600 dark:hover:text-base-300 transition-colors duration-100 shrink-0"
 				on:click={() => showTabs.set(false)}
-				aria-label={$i18n.t('Hide tabs')}><Icon name="xmark" size={12} /></button
+				aria-label={$i18n.t('Hide tabs')}><Icon name="xmark" class="size-3" /></button
 			>
 		{/if}
 	</div>

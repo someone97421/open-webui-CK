@@ -32,6 +32,8 @@
 | 关闭自动版本检查和对外遥测 | 避免后台外联与统计上报 | 保留 `env.py` 禁用策略及第三方禁用环境变量；不恢复遥测编排 |
 | 手动 CI 与个人 Docker Hub 发布 | 保留个人验证与镜像分发 | 保留现有手动检查及 `docker-publish.yml`；不恢复上游通用发布、签名、Helm 派发、公共 Python 包发布或上游测试仓库调用，未经要求不触发 CI |
 | 本地镜像 `open-webui-ck:local` | 确保运行本地定制构建 | 不恢复默认拉取上游 WebUI 镜像 |
+| 纯云端镜像和本地推理总开关 | 默认不安装本地推理栈，不预下载模型权重；保留 Chroma、PDF/Office、Tiktoken、FFmpeg 和外部向量/重排 | 默认 `USE_LOCAL_INFERENCE=false`，完整构建才可按 `ENABLE_LOCAL_MODEL_INFERENCE` 环境锁或文档页设置开启。保留 `requirements-cloud` 锁文件与能力检查，覆盖加载、重排、分词、OCR、排行榜和内置 Ollama。云端错误不回退；重建先探测；不恢复 Runtimes 本机安装管理 |
+| 浏览器会话与工作区联动 | Cookie 登录及续期不打断插件和 Terminal，文件夹记忆仍归本人 | `routers/sessions.py` 保留浏览器续期、活跃和本人会话管理；不依赖 localStorage 令牌。按会话复核绑定与长连接，Terminal 0.19.4 的 Machine 头不替代 v2 工作区签名。记忆查询和写入均限定用户，项目共享不改变旧记忆归属 |
 | Chat 与项目工作区、文件交付 | 管理员为新普通聊天指定默认工作区（初始为 Pyodide）；用户可跟随默认或为自己指定 Pyodide、独立 Terminal。旧聊天不切换；项目多聊天共用 Terminal、系统提示词及独立的 AGENTS.md | Terminal 按用户＋聊天隔离并按需激活；上传前固定聊天 ID，原件直传、避让重名，不等待索引。保留归属校验、归档、本人删除与管理员管理、v2 签名与只读依赖。工作区删除成功后再删记录。保留浏览目录与 cwd 独立、图片来源、附件与正文文件链接、文件库保存、HTML 聊天身份及 Range 转发，不恢复全站共用 /mnt |
 | 快速聊天转项目 | 快速聊天遇环境限制可主动转项目；保留工作区文件和会话参数 | 普通 Terminal 聊天不按条数转项目；主动迁移须在同一 Terminal 上整目录复制，使用回执映射文件、确认后修改归属、凭源快照清理并支持重试。Pyodide 聊天保留按分支条数自动转换（默认第 6 条，0 关闭）、文件库导入及独立浏览器文件保护。旧 Terminal 附件按返回路径逐份交接。保留聊天摘录、模型与参数；内置转项目工具不延迟加载 |
 | Terminal 连接与项目补传 | 冷启动不误报无连接，技能目录不阻塞本地操作 | 按授权和凭据合并探测，区别超时、网络、权限与协议；目录就绪和逐文件传输分开计时，仅支持安全重放时即时补传，逐份提交回执，未确认的文件 ID 不作路径。未激活聊天不因列技能启动工作区，项目本地与 Terminal 目录并行加载 |
@@ -70,7 +72,7 @@
 
 - 环境：Node.js 22 / npm；Python 3.11–3.12（推荐 3.12）；Windows 原生 PowerShell，Shell 脚本用 WSL。
 - 前端安装：根目录 `npm ci --force`。
-- 后端安装：根目录 `python -m venv .venv`，使用虚拟环境 Python 执行 `python -m pip install -r backend/requirements.txt`。
+- 后端安装：根目录 `python -m venv .venv`，使用虚拟环境 Python 执行 `python -m pip install -r backend/requirements-cloud.txt`；完整依赖改用 `backend/requirements.txt`。
 - 本地配置：根目录复制 `.env.example` 为 `.env`，填入本地连接信息，禁止提交 `.env`。
 - 前端开发：根目录 `npm run dev`（5173，默认代理后端 8080）；自定义后端用 `WEBUI_BACKEND_URL`。
 - 后端开发：在 `backend/` 执行 `python -m uvicorn open_webui.main:app --host 127.0.0.1 --port 8080 --reload`，或 WSL 中 `bash dev.sh`。

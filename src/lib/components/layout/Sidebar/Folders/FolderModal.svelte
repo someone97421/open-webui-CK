@@ -1,4 +1,5 @@
 <script lang="ts">
+	import { getAccessToken } from '$lib/stores/session';
 	import { getContext, onDestroy, tick } from 'svelte';
 	import type { Writable } from 'svelte/store';
 	import type { i18n as I18n } from 'i18next';
@@ -179,7 +180,7 @@
 		agentsSaveBlocked = false;
 		if (!isOpen) return;
 		if (id) {
-			const loaded = await getFolderById(localStorage.token, id).catch((error) => {
+			const loaded = await getFolderById(getAccessToken(), id).catch((error) => {
 				if (isCurrent(sequence, id)) toast.error(`${error}`);
 				return null;
 			});

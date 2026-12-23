@@ -86,7 +86,8 @@ async def prepare_terminal_identity(
     request, connection: dict, user, chat_id: str | None, headers: dict, *, automation_project_id: str | None = None
 ) -> Callable[[], dict]:
     result = {key: value for key, value in headers.items() if key.lower() not in _WORKSPACE_HEADERS}
-    result['X-User-Id'] = user.id
+    # 代管实例只影响未签名的机器路由。隔离工作区始终以通过聊天校验的操作者签发。
+    result['X-User-Id'] = connection.get('instance_user_id') or user.id
     if automation_project_id:
         # 自动化脚本可先于首条消息运行，按项目本身签名，不借用设置页的归档读取权限。
         project = await Folders.get_folder_by_id(automation_project_id)
@@ -109,6 +110,7 @@ async def prepare_terminal_identity(
     key = normalize_bearer_token(connection.get('key', ''))
     if not key:
         return result.copy
+    result['X-User-Id'] = user.id
     payload = {'v': 1, 'user': user.id, 'chat': chat_id}
     protocol = 'open-terminal/workspace/v1'
     if project:

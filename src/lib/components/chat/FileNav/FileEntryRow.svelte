@@ -545,9 +545,8 @@
 			>
 				<Icon
 					name={expanded ? 'chevron-down' : 'chevron-right'}
-					size={12}
 					strokeWidth={1.5}
-					class={loadingChildren ? 'animate-pulse' : ''}
+					class="size-3 {loadingChildren ? 'animate-pulse' : ''}"
 				/>
 			</button>
 		{:else if viewMode === 'list'}
@@ -568,7 +567,7 @@
 					: ''}"
 				on:click|stopPropagation={(event) => onSelect(entry, event, entryPath, rowIndex)}
 			>
-				{#if selected}<Icon name="check" size={8} strokeWidth={2} />{/if}
+				{#if selected}<Icon name="check" class="size-2" strokeWidth={2} />{/if}
 			</button>
 		{/if}
 
@@ -640,13 +639,13 @@
 							{#if entry.type === 'directory'}
 								<Icon
 									name={expanded ? 'chevron-down' : 'chevron-right'}
-									size={12}
+									class="size-3"
 									strokeWidth={1.5}
 								/>
 							{:else}<span class="w-3 shrink-0"></span>{/if}
 						{/if}
 						{#if viewMode === 'list'}
-							<FileTypeIcon name={entry.name} type={entry.type} size={14} />
+							<FileTypeIcon name={entry.name} type={entry.type} />
 						{:else}
 							{#key JSON.stringify( [target?.baseUrl, target?.key, machineSessionId, entryPath, entry.modified, entry.size] )}
 								<FileGridIcon {entry} path={entryPath} {target} itemCount={folderItemCount} />
@@ -711,8 +710,8 @@
 									{/key}
 								{/if}
 								{#if !writable && variant !== 'workspace'}
-									<span title={$i18n.t('Read-only')} aria-label={$i18n.t('Read-only')}
-										><Icon name="lock" size={10} strokeWidth={1.5} /></span
+									<span title={$i18n.t('Read-only')} role="img" aria-label={$i18n.t('Read-only')}
+										><Icon name="lock" class="size-2.5" strokeWidth={1.5} /></span
 									>
 								{/if}
 							</span>
@@ -768,7 +767,7 @@
 				style:opacity={viewMode === 'grid' && menuOpen ? 1 : undefined}
 				aria-label={$i18n.t('More')}
 			>
-				<Icon name="three-dots" size={12} strokeWidth={1.4} />
+				<Icon name="three-dots" class="size-3" strokeWidth={1.4} />
 			</button>
 
 			<div slot="content">
@@ -784,7 +783,7 @@
 								onNewFolder?.(directoryPath);
 							}}
 						>
-							<Icon name="folder-plus" size={14} strokeWidth={1.5} />
+							<Icon name="folder-plus" class="size-3.5" strokeWidth={1.5} />
 							<div class="flex items-center">{$i18n.t('New Folder')}</div>
 						</button>
 					{/if}
@@ -799,7 +798,7 @@
 								onNewFile?.(directoryPath);
 							}}
 						>
-							<Icon name="file-plus" size={14} strokeWidth={1.5} />
+							<Icon name="file-plus" class="size-3.5" strokeWidth={1.5} />
 							<div class="flex items-center">{$i18n.t('New File')}</div>
 						</button>
 					{/if}
@@ -819,7 +818,7 @@
 							{#if entry.type === 'directory'}
 								<FolderOpen className="size-3.5 shrink-0" />
 							{:else}
-								<Icon name="eye" size={14} strokeWidth={1.5} />
+								<Icon name="eye" class="size-3.5" strokeWidth={1.5} />
 							{/if}
 							<div class="flex items-center">
 								{entry.type === 'directory' ? $i18n.t('Open Folder') : $i18n.t('Open')}
@@ -831,7 +830,7 @@
 							menuOpen = false;
 							onAddToChat?.(entryPath);
 						}}>
-							<Icon name="chat-plus" size={14} strokeWidth={1.5} />
+							<Icon name="chat-plus" class="size-3.5" strokeWidth={1.5} />
 							<span>{$i18n.t('Add to chat')}</span>
 						</button>
 					{/if}
@@ -844,7 +843,7 @@
 								onSelectForComparison?.();
 							}}
 						>
-							<Icon name="page" size={14} strokeWidth={1.5} /><span
+							<Icon name="page" class="size-3.5" strokeWidth={1.5} /><span
 								>{$i18n.t('Select for Compare')}</span
 							>
 						</button>
@@ -858,7 +857,7 @@
 									onCompareWithSelected?.();
 								}}
 							>
-								<Icon name="split-horizontal" size={14} strokeWidth={1.5} /><span
+								<Icon name="split-horizontal" class="size-3.5" strokeWidth={1.5} /><span
 									>{$i18n.t('Compare with Selected')}</span
 								>
 							</button>
@@ -877,7 +876,7 @@
 							>
 								<Icon
 									name={expanded ? 'chevron-down' : 'chevron-right'}
-									size={14}
+									class="size-3.5"
 									strokeWidth={1.5}
 								/>
 								<div class="flex items-center">
@@ -895,7 +894,7 @@
 								onDownload(entryPath);
 							}}
 						>
-							<Icon name="download-tray" size={14} strokeWidth={1.5} />
+							<Icon name="download-tray" class="size-3.5" strokeWidth={1.5} />
 							<div class="flex items-center">{$i18n.t('Download')}</div>
 						</button>
 					{/if}
@@ -911,7 +910,7 @@
 							}
 						}}
 					>
-						<Icon name="copy" size={14} strokeWidth={1.5} />
+						<Icon name="copy" class="size-3.5" strokeWidth={1.5} />
 						<div class="flex items-center">{$i18n.t('Copy Path')}</div>
 					</button>
 
@@ -926,7 +925,7 @@
 							startRename();
 						}}
 					>
-						<Icon name="pencil" size={14} strokeWidth={1.5} />
+						<Icon name="pencil" class="size-3.5" strokeWidth={1.5} />
 						<div class="flex items-center">{$i18n.t('Rename')}</div>
 					</button>
 
@@ -941,7 +940,7 @@
 							onDelete(entryPath.replace(/\/$/, ''), entry.name);
 						}}
 					>
-						<Icon name="trash" size={14} strokeWidth={1.5} />
+						<Icon name="trash" class="size-3.5" strokeWidth={1.5} />
 						<div class="flex items-center">{$i18n.t('Delete')}</div>
 					</button>
 				</DropdownMenu>

@@ -14,7 +14,7 @@ from pathlib import Path
 import aiohttp
 from fastapi import HTTPException
 
-from open_webui.utils.auth import get_verified_user_by_id, is_valid_token
+from open_webui.utils.auth import get_token_user, is_verified_user
 
 log = logging.getLogger(__name__)
 
@@ -49,6 +49,9 @@ def require_login_claims(request, user_id):
         or not sid
     ):
         raise HTTPException(403, 'browse_session_invalid')
+    # 绑定跟随已验证的浏览器会话；短期 Cookie 会轮换，实际到期和撤销按 sid 复核。
+    if 'token' in request.cookies and not request.headers.get('authorization'):
+        return {**claims, 'exp': None, 'via_cookie': True}
     return claims
 
 
@@ -178,10 +181,7 @@ class BrowseManager:
             return False
         try:
             async with asyncio.timeout(3):
-                return bool(
-                    await is_valid_token(claims, self.redis, require_revocation_check=True)
-                    and await get_verified_user_by_id(claims['id'])
-                )
+                return is_verified_user(await get_token_user(claims, via_cookie=claims.get('via_cookie', False)))
         except Exception as exc:
             log.warning('Could not verify Browse login session', exc_info=True)
             raise HTTPException(503, 'browse_auth_unavailable') from exc
@@ -439,8 +439,13 @@ class BrowseManager:
             for task in (call, disconnected):
                 task.cancel()
             await asyncio.gather(call, disconnected, return_exceptions=True)
+        if not isinstance(output, dict) or not isinstance(output.get('content'), list):
+            return {'error': 'Browse relay returned an invalid result'}
         if output.get('isError'):
-            text = '\n'.join(item['text'] for item in output['content'] if item.get('type') == 'text')
+            text = '\n'.join(
+                item['text'] for item in output['content']
+                if isinstance(item, dict) and item.get('type') == 'text' and isinstance(item.get('text'), str)
+            )
             return {'error': text or 'Browse tool failed'}
         return output['content']
 

@@ -41,6 +41,7 @@ from open_webui.env import CUSTOM_API_KEY_HEADER
 from open_webui.internal.db import ScopedSession
 from open_webui.utils.auth import get_http_authorization_cred
 from open_webui.utils.security_headers import set_security_headers
+from open_webui.utils.sessions import AUTH_PATH, has_session_cookie, is_browser_request, same_origin
 from starlette.datastructures import MutableHeaders
 from starlette.middleware.cors import CORSMiddleware
 from starlette.requests import Request
@@ -61,7 +62,7 @@ class BrowserCORSMiddleware(CORSMiddleware):
 
     async def __call__(self, scope, receive, send):
         # Sandboxed pages have an opaque origin; capability routes handle their own CORS.
-        if re.match(r'^/api/v1/machines/[^/]+/browser/view/', scope.get('path', '')):
+        if re.match(r'^/api/v1/(?:machines/[^/]+/browser|artifacts)/view/', scope.get('path', '')):
             await self.app(scope, receive, send)
         elif scope['type'] == 'http' and re.fullmatch(
             r'/api/v1/browser/bind/[A-Za-z0-9_-]{43}', scope.get('path', '')
@@ -127,8 +128,17 @@ class AppHTTPMiddleware:
 
         start_time = time.monotonic()
         request = Request(scope)
+        # Cookie credentials are sent automatically. Also protect sign-in before
+        # a session exists, and never treat an arbitrary Authorization header as a CSRF exemption.
+        if (
+            request.method not in {'GET', 'HEAD', 'OPTIONS'}
+            and (has_session_cookie(request) or (scope['path'].startswith(AUTH_PATH) and is_browser_request(request)))
+            and not await same_origin(request)
+        ):
+            await JSONResponse({'detail': 'Invalid request origin.'}, status_code=403)(scope, receive, send)
+            return
         self._set_token(request)
-        send_with_headers = self._send_with_headers(send, start_time)
+        send_with_headers = self._send_with_headers(send, start_time, scope.get('path', ''))
 
         try:
             if await self._redirect_legacy_url(scope, receive, send_with_headers):
@@ -154,12 +164,20 @@ class AppHTTPMiddleware:
             token = HTTPAuthorizationCredentials(scheme='Bearer', credentials=api_key)
         request.state.token = token
 
-    def _send_with_headers(self, send: Send, start_time: float) -> Send:
+    def _send_with_headers(self, send: Send, start_time: float, path: str) -> Send:
+        # An artifact's page sets its own policy, and is always framed by a page without an origin.
+        is_artifact_page = path.startswith('/api/v1/artifacts/view/')
+
         async def send_with_headers(message: Message) -> None:
             if message['type'] == 'http.response.start':
                 headers = MutableHeaders(scope=message)
                 headers['X-Process-Time'] = f'{time.monotonic() - start_time:.6f}'
                 for key, value in self._security_headers:
+                    if is_artifact_page and (key in headers or key == 'X-Frame-Options'):
+                        continue
+                    if key == 'Content-Security-Policy':
+                        headers.append(key, value)
+                        continue
                     headers[key] = value
             await send(message)
 

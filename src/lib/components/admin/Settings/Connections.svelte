@@ -1,4 +1,5 @@
 <script lang="ts">
+	import { getAccessToken } from '$lib/stores/session';
 	import { toast } from 'svelte-sonner';
 	import { createEventDispatcher, onMount, getContext } from 'svelte';
 
@@ -27,7 +28,7 @@
 	const i18n: any = getContext('i18n');
 
 	const getModels = async () => {
-		const models = await _getModels(localStorage.token, false, true);
+		const models = await _getModels(getAccessToken(), false, true);
 		return models;
 	};
 
@@ -63,7 +64,7 @@
 		const flags = await Promise.all(
 			urls.map(async (_, idx) => {
 				if (OPENAI_API_CONFIGS[idx]?.enable === false) return false;
-				const res = await getOpenAIModels(localStorage.token, idx).catch(() => null);
+				const res = await getOpenAIModels(getAccessToken(), idx).catch(() => null);
 				return Boolean(res?.pipelines);
 			})
 		);
@@ -80,7 +81,7 @@
 
 			pipelineFlags = [];
 
-			const res = await updateOpenAIConfig(localStorage.token, {
+			const res = await updateOpenAIConfig(getAccessToken(), {
 				ENABLE_OPENAI_API: ENABLE_OPENAI_API,
 				OPENAI_API_BASE_URLS: urls,
 				OPENAI_API_KEYS: OPENAI_API_KEYS,
@@ -102,7 +103,7 @@
 			// Remove trailing slashes
 			OLLAMA_BASE_URLS = OLLAMA_BASE_URLS.map((url) => url.replace(/\/$/, ''));
 
-			const res = await updateOllamaConfig(localStorage.token, {
+			const res = await updateOllamaConfig(getAccessToken(), {
 				ENABLE_OLLAMA_API: ENABLE_OLLAMA_API,
 				OLLAMA_BASE_URLS: OLLAMA_BASE_URLS,
 				OLLAMA_API_CONFIGS: OLLAMA_API_CONFIGS
@@ -118,7 +119,7 @@
 	};
 
 	const updateConnectionsHandler = async () => {
-		const res = await setConnectionsConfig(localStorage.token, connectionsConfig).catch((error) => {
+		const res = await setConnectionsConfig(getAccessToken(), connectionsConfig).catch((error) => {
 			toast.error(`${error}`);
 		});
 
@@ -167,13 +168,13 @@
 
 			await Promise.all([
 				(async () => {
-					ollamaConfig = await getOllamaConfig(localStorage.token);
+					ollamaConfig = await getOllamaConfig(getAccessToken());
 				})(),
 				(async () => {
-					openaiConfig = await getOpenAIConfig(localStorage.token);
+					openaiConfig = await getOpenAIConfig(getAccessToken());
 				})(),
 				(async () => {
-					connectionsConfig = await getConnectionsConfig(localStorage.token);
+					connectionsConfig = await getConnectionsConfig(getAccessToken());
 				})()
 			]);
 

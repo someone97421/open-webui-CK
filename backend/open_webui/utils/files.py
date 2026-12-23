@@ -25,7 +25,7 @@ from open_webui.env import (
 from open_webui.models.chats import Chats
 from open_webui.models.files import Files
 from open_webui.retrieval.web.utils import get_ssrf_safe_session, validate_url
-from open_webui.routers.files import upload_file_handler
+from open_webui.routers.files import get_max_file_size_bytes, upload_file_handler
 from open_webui.utils.access_control.files import has_access_to_file
 from open_webui.routers.images import (
     get_image_data,
@@ -41,6 +41,16 @@ from open_webui.utils.misc import get_audio_content_type
 BASE64_IMAGE_URL_PREFIX = re.compile(r'data:image/\w+;base64,', re.IGNORECASE)
 MARKDOWN_IMAGE_URL_PATTERN = re.compile(r'!\[(.*?)\]\((.+?)\)', re.IGNORECASE)
 FILE_CONTENT_URL_PATTERN = re.compile(r'^/api/v1/files/([^/?#]+)/content(?:[?#]|$)')
+
+# Audio sent to models as is; browser recordings are usually WebM, which many providers reject.
+AUDIO_INPUT_FORMATS = {
+    'audio/wav': 'wav',
+    'audio/x-wav': 'wav',
+    'audio/wave': 'wav',
+    'audio/vnd.wave': 'wav',
+    'audio/mpeg': 'mp3',
+    'audio/mp3': 'mp3',
+}
 
 # Extension-based MIME fallback, only used when ENABLE_IMAGE_CONTENT_TYPE_EXTENSION_FALLBACK is True.
 _IMAGE_MIME_FALLBACK = {
@@ -278,11 +288,19 @@ async def get_image_base64_from_file_id(id: str, user=None) -> Optional[str]:
         return None
 
     try:
+        max_bytes = await get_max_file_size_bytes()
+        file_size = (file.meta or {}).get('size')
+        if max_bytes is not None and isinstance(file_size, int) and file_size > max_bytes:
+            return None
+
         file_path = await asyncio.to_thread(Storage.get_file, file.path)
         file_path = Path(file_path)
 
         # Check if the file already exists in the cache
         if file_path.is_file():
+            if max_bytes is not None and (await asyncio.to_thread(file_path.stat)).st_size > max_bytes:
+                return None
+
             async with aiofiles.open(file_path, 'rb') as image_file:
                 image_data = await image_file.read()
             content_type = (

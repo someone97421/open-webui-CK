@@ -4,8 +4,29 @@
 
 - 个人仓库：`https://github.com/someone97421/open-webui-CK.git`，唯一远端 `origin`；当前分支 `main`。
 - 上游临时地址：`https://github.com/open-webui/open-webui.git`，目标分支 `main`；不配置常驻上游远端。
-- 初始分叉基线 `c38885a1a737da4968f157092f304f3b5481d0bf`（0.13.0）。最后正式合入和最后核对目标均为 `f8e9e6cef585b4bb83029d717ac4bef47ddb2a28`（`v0.14.0`，与核对时上游 `main` 相同），合并节点 `c36a83d0ae1c6ae540f32ce6829b71375e3a548c`。
-- 本轮合并前 HEAD `4430c9ae825f38c292b7aacee5a4653c9495dd6a`；基点为上次正式合入的 `926f826eaef6179c092a936eede6c7363e425975`。上游独有 635 个提交，本地独有 69 个提交。
+- 初始分叉基线 `c38885a1a737da4968f157092f304f3b5481d0bf`（0.13.0）。本轮核对目标 `8f8ff29b4c6e869049ccc915b2d73ab5ff3f03d4`（`v0.14.3` 后的 `main`，含 Pyodide 锁文件更新）。
+- 合并前 HEAD `0984e66e528291c31dff144678a538f6c2a2148d`；上次正式合入 `f8e9e6cef585b4bb83029d717ac4bef47ddb2a28`（0.14.0，合并节点 `c36a83d0ae1c6ae540f32ce6829b71375e3a548c`），也是本轮基点。上游独有 545 个提交，本地独有 80 个提交。
+
+## 2026-12-23 吸收与适配（0.14.3）
+
+| 范围 | 本地结果 |
+| --- | --- |
+| 聊天与工具 | 吸收工具活动、后台命令、子代理等待、Skill 按需加载、长会话与流式优化。保留 CK 工具审批、补充输入、逐条排队、重试、分支缓存与原生媒体回放；Responses 转换保留显式缓存标记 |
+| 资源与记忆 | 接入 Artifacts、画布、笔记链接与历史、资源库、向量查看器；不替代工作区。文件夹只限定记忆范围，不共享个人内容；不改变已有向量维度 |
+| 认证 | 浏览器改用 HttpOnly Cookie、同源续期及 HTTPS 浏览器绑定。插件和终端按会话及权限复核，不读取 localStorage JWT。升级后需复查局域网 HTTP、反代 HTTPS 的原始协议头、插件侧栏、登录续期和撤销 |
+| Terminal | 配套 `open-terminal-ck` 0.19.4（上游 `bb4ebff96d1dd9627476f4df1f081ad017de6305`，合并 `c5f6b55d78dfea181daf31266ec9959a550a6576`）。沿用签名工作区与逐请求归属校验，适配 Machine 上下文、Git、资源监控、后台命令、路径点击及显式运行 Shell |
+| 镜像 | 默认 `USE_LOCAL_INFERENCE=false`，从 `requirements-cloud.lock` 安装，保留 Chroma、文件解析和外部 API。完整构建用 `--build-arg USE_LOCAL_INFERENCE=true`；默认仍关闭，管理员在文档页切换，显式环境变量 `ENABLE_LOCAL_MODEL_INFERENCE` 锁定；内置 Ollama 仅显式锁定开启时自启。排行榜复用全局嵌入。重建先用固定短文本探测，不保证后续批次原子回滚 |
+
+本轮暂缓来源 `8f8ff29b4c6e869049ccc915b2d73ab5ff3f03d4`，复查条件如下：
+
+- `routers/runtimes.py`、`utils/runtimes/`、`RuntimeModelsModal.svelte`：本机模型安装、权重与进程管理不符合云端默认策略。`routers/audio/` 不恢复 STT、TTS、通话，除非单独确认需求。
+- `utils/agents/`、`utils/tether.py`、`utils/machines/{local,ssh,tunnel}.py`、`routers/{sessions,mcp}.py`：只接入浏览器会话管理；编码代理、Tether、设备授权、宿主机与 SSH 执行、独立 MCP 服务、跨会话机器共享需先满足签名隔离、归属和审批。聊天 MCP 保留。
+- `main.py`、`utils/subagents.py` 继续不接第二套用户消息队列，待可统一交付回执后复查。`models/memories.py`、`routers/memories.py`、`utils/memory.py` 不把私有记忆改成共享，待有显式共享与旧记录隔离方案后复查。
+- 继续沿用 CK 站点、个人手动发布、禁用遥测和自动版本检查的配置。旧暂缓项仍按下表与历次记录复查。
+
+**数据库升级**：`3b7e1c9a5f20` → `b475faffe76a`（原 `auth.active` 转用户归档）→ `99c4f364b9c2`（笔记）→ `c4a9e2f71b36`（画布）→ `e3b7a1c95d24`（交付物）→ `7d2f4b9c1e60`（置顶）→ `a8c3e5f2d917`（Nonce）。先停写并备份数据库、向量库与持久化卷，在副本验证六项迁移和身份、历史、附件、记忆及签名工作区再统一部署。回退须恢复旧数据及配套镜像，不能只换镜像。
+
+本轮仅静态审查及补充离线回归用例；未运行测试、完整类型检查、构建、迁移或部署。
 
 ## 2026-12-13 吸收与适配（0.14.0）
 

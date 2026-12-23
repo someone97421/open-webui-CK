@@ -37,6 +37,18 @@ export type GitCommit = {
 	message: string;
 };
 export type GitBranch = { name: string; current: boolean; upstream: string; is_local?: boolean };
+// The repository's host as Open Terminal sees it: which forge, who is signed in, and its counts.
+export type GitHost = {
+	available: boolean;
+	provider?: 'github' | 'gitlab' | 'gitea' | 'forgejo' | null;
+	host?: string | null;
+	base?: string | null;
+	account?: string | null;
+	default_branch?: string;
+	issues?: boolean;
+	open_pull_requests?: number | null;
+	open_issues?: number | null;
+};
 
 export function gitRemoteWebUrl(remote = ''): string {
 	const scp = remote.match(/^[^/@:\s]+@([^/:\s]+):(.+)$/);
@@ -122,6 +134,46 @@ export function gitAction<T>(
 	return gitRequest<T>(target, directory, operation, {}, body, method);
 }
 
+const normalizeGitUrl = (value: string) =>
+	value.trim().replace(/^(https?|ssh):\/\//i, (scheme) => scheme.toLowerCase());
+
+export type GitAccount = {
+	provider: 'github' | 'gitlab' | 'gitea' | 'forgejo';
+	host: string;
+	base: string;
+	methods: string[];
+	account: string | null;
+	hosts: string[];
+};
+
+export type GitIdentity = { name: string; email: string; saved: boolean };
+
+// 固定使用隔离工作区 HOME，不跟随终端 cwd 或仓库的本地配置。
+const gitSettings = <T>(target: MachineTarget, path: string, fields?: Record<string, string>, method = 'POST') =>
+	machineRequest<T>(target, `/git/${path}`, {
+		cache: 'no-store',
+		...(fields && {
+			method,
+			headers: { 'Content-Type': 'application/json' },
+			body: JSON.stringify({ root: '~', ...fields })
+		})
+	});
+
+export const getGitIdentity = (target: MachineTarget) =>
+	gitSettings<GitIdentity>(target, 'identity?root=~');
+
+export const setGitIdentity = (target: MachineTarget, name: string, email: string) =>
+	gitSettings<GitIdentity>(target, 'identity', { name, email });
+
+export const getGitAccount = (target: MachineTarget, host: string) =>
+	gitSettings<GitAccount>(target, `account?root=~&host=${encodeURIComponent(normalizeGitUrl(host))}`);
+
+export const connectGitHost = (target: MachineTarget, host: string, token: string) =>
+	gitSettings<GitAccount>(target, 'account', { host, method: 'token', token });
+
+export const disconnectGitHost = (target: MachineTarget, host: string) =>
+	gitSettings<{ message: string }>(target, 'account', { host }, 'DELETE');
+
 const repositoryFolderName = (url: string) =>
 	url
 		.trim()
@@ -136,7 +188,7 @@ export async function cloneRepository(
 	url: string,
 	signal?: AbortSignal
 ): Promise<string> {
-	url = url.trim();
+	url = normalizeGitUrl(url);
 	const name = repositoryFolderName(url);
 	if (
 		/[\s\x00-\x1f\x7f]/.test(url) ||

@@ -1,4 +1,5 @@
 <script>
+	import { getAccessToken } from '$lib/stores/session';
 	import { metaMachineIdOf } from '$lib/utils/machines';
 	import { getContext, onMount, tick } from 'svelte';
 	import ChevronRight from '$lib/components/icons/ChevronRight.svelte';
@@ -59,7 +60,7 @@
 
 	const init = async () => {
 		loading = true;
-		config = await getModelsConfig(localStorage.token);
+		config = await getModelsConfig(getAccessToken());
 
 		const savedMeta = config?.DEFAULT_MODEL_METADATA;
 		if (savedMeta && Object.keys(savedMeta).length > 0) {
@@ -76,7 +77,7 @@
 			machineId = '';
 		}
 
-		await tools.set((await getTools(localStorage.token).catch(() => null)) ?? []);
+		await tools.set((await getTools(getAccessToken()).catch(() => null)) ?? []);
 
 		defaultParams = config?.DEFAULT_MODEL_PARAMS ?? {};
 		savedSnapshot = getSnapshot();
@@ -97,9 +98,9 @@
 			...(machineId ? { machineId } : {})
 		};
 
-		config = await getModelsConfig(localStorage.token);
+		config = await getModelsConfig(getAccessToken());
 
-		const res = await setModelsConfig(localStorage.token, {
+		const res = await setModelsConfig(getAccessToken(), {
 			DEFAULT_MODELS: config?.DEFAULT_MODELS ?? null,
 			DEFAULT_PINNED_MODELS: config?.DEFAULT_PINNED_MODELS ?? null,
 			MODEL_ORDER_LIST: config?.MODEL_ORDER_LIST ?? [],

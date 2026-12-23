@@ -1,4 +1,5 @@
 <script lang="ts">
+	import { getAccessToken } from '$lib/stores/session';
 	import { resolveLocalizedResource } from '$lib/utils/localizedContent';
 	import { getContext, onDestroy } from 'svelte';
 	import { readable, type Readable } from 'svelte/store';
@@ -37,7 +38,7 @@
 	const cancelSearch = () => skillRequest?.abort();
 	const getItems = () => {
 		const policy = $attachmentPolicy;
-		skillRequest = readMenuSkills(localStorage.token, policy, query, (items) => {
+		skillRequest = readMenuSkills(getAccessToken(), policy, query, (items) => {
 			filteredItems = items.filter((skill) => skillAvailable(skill, policy.mode, policy.capabilities, policy.machineAvailable));
 		});
 	};

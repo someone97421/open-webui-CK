@@ -31,12 +31,9 @@ async def bind_browser(
     response: Response,
     form: BindForm,
     user=Depends(get_verified_user),
-    auth=Depends(bearer_security),
 ):
     manager = request.app.state.browse
     manager.require_enabled()
-    if auth is None or getattr(request.state, 'auth_type', None) != 'jwt':
-        raise HTTPException(401, 'Open WebUI Bearer token is required')
     claims = require_login_claims(request, user.id)
     binding, pair_code = await manager.bind(user.id, form.deviceId, claims)
     response.headers['Cache-Control'] = 'no-store'

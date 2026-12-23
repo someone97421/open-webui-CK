@@ -1,4 +1,5 @@
 <script lang="ts">
+	import { getAccessToken } from '$lib/stores/session';
 	import type { WorkspaceContext } from '$lib/types';
 	import { getPageContext } from '$lib/utils/page';
 	const { goto } = getPageContext();
@@ -69,7 +70,7 @@
 			stopSkillShare();
 			try {
 				const exported = JSON.parse(
-					await (await exportSkillBundle(localStorage.token, 'json', [skill.id])).text()
+					await (await exportSkillBundle(getAccessToken(), 'json', [skill.id])).text()
 				);
 				const { id, name, description, files } = Array.isArray(exported) ? exported[0] : exported;
 				const data = JSON.stringify({ id, name, description, files });
@@ -161,7 +162,7 @@
 				label: $i18n.t('Export ZIP'),
 				onClick: async () => {
 					try {
-						saveAs(await exportSkillBundle(localStorage.token, 'zip'), 'skills.zip');
+						saveAs(await exportSkillBundle(getAccessToken(), 'zip'), 'skills.zip');
 					} catch (error) {
 						toast.error(skillError(error));
 					}
@@ -172,7 +173,7 @@
 				id: 'skills-export',
 				label: $i18n.t('Export JSON'),
 				onClick: async () => {
-					const _skills = await exportSkills(localStorage.token).catch((error) => {
+					const _skills = await exportSkills(getAccessToken()).catch((error) => {
 						toast.error(`${error}`);
 						return null;
 					});
@@ -198,7 +199,7 @@
 
 		try {
 			const res = await getSkillItems(
-				localStorage.token,
+				getAccessToken(),
 				query,
 				viewOption,
 				page,
@@ -266,7 +267,7 @@
 		try {
 			const suffix = uuidv4().slice(0, 7);
 			const result = await cloneSkill(
-				localStorage.token,
+				getAccessToken(),
 				skill.id,
 				`${skill.name} (${suffix})`,
 				`${skill.id}-${suffix}`
@@ -280,7 +281,7 @@
 	const exportHandler = async (skill, format: 'json' | 'zip' | 'skill' = 'json') => {
 		try {
 			saveAs(
-				await exportSkillBundle(localStorage.token, format, [skill.id]),
+				await exportSkillBundle(getAccessToken(), format, [skill.id]),
 				`${skill.id}.${format}`
 			);
 		} catch (error) {
@@ -289,7 +290,7 @@
 	};
 
 	const deleteHandler = async (skill) => {
-		const res = await deleteSkillById(localStorage.token, skill.id).catch((error) => {
+		const res = await deleteSkillById(getAccessToken(), skill.id).catch((error) => {
 			toast.error(`${error}`);
 			return null;
 		});
@@ -300,7 +301,7 @@
 
 		page = 1;
 		loadSkillItems();
-		await _skills.set(await getSkills(localStorage.token));
+		await _skills.set(await getSkills(getAccessToken()));
 	};
 
 	onMount(async () => {
@@ -373,7 +374,7 @@
 	{#if loaded && filteredItems !== null && total !== null}
 		<ImportModal
 			bind:show={showImportFromLink}
-			loadUrlHandler={(url) => loadSkillByUrl(localStorage.token, url)}
+			loadUrlHandler={(url) => loadSkillByUrl(getAccessToken(), url)}
 			transformResult={(packages) => packages}
 			successMessage={$i18n.t('Skills loaded for preview')}
 			onImport={(packages) => {
@@ -390,7 +391,7 @@
 				toast.success($i18n.t('Skill imported successfully'));
 				page = 1;
 				await loadSkillItems();
-				_skills.set(await getSkills(localStorage.token));
+				_skills.set(await getSkills(getAccessToken()));
 			}}
 		/>
 		<input
@@ -677,8 +678,8 @@
 																bind:state={skill.is_active}
 																ariaLabel={$i18n.t('Enabled')}
 																on:change={async () => {
-																	await toggleSkillById(localStorage.token, skill.id);
-																	_skills.set(await getSkills(localStorage.token));
+																	await toggleSkillById(getAccessToken(), skill.id);
+																	_skills.set(await getSkills(getAccessToken()));
 																}}
 															/>
 														</Tooltip>

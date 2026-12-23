@@ -9,7 +9,7 @@ export const createNewSkill = async (token: string, skill: object) => {
 		headers: {
 			Accept: 'application/json',
 			'Content-Type': 'application/json',
-			authorization: `Bearer ${token}`
+			...(token && { authorization: `Bearer ${token}` })
 		},
 		body: JSON.stringify({
 			...skill
@@ -43,7 +43,7 @@ export const getSkills = async (token: string = '', query: string | null = null)
 		headers: {
 			Accept: 'application/json',
 			'Content-Type': 'application/json',
-			authorization: `Bearer ${token}`
+			...(token && { authorization: `Bearer ${token}` })
 		}
 	})
 		.then(async (res) => {
@@ -74,7 +74,7 @@ export const getSkillList = async (token: string = '') => {
 		headers: {
 			Accept: 'application/json',
 			'Content-Type': 'application/json',
-			authorization: `Bearer ${token}`
+			...(token && { authorization: `Bearer ${token}` })
 		}
 	})
 		.then(async (res) => {
@@ -104,13 +104,17 @@ export const getSkillItems = async (
 	page: number | null = null,
 	orderBy: string | null = null,
 	direction: string | null = null,
-	signal?: AbortSignal
+	signal?: AbortSignal,
+	ownerIds: string[] = [],
+	permission: string | null = null
 ) => {
 	let error = null;
 
 	const searchParams = new URLSearchParams();
 	if (query) searchParams.append('query', query);
 	if (viewOption) searchParams.append('view_option', viewOption);
+	for (const owner of ownerIds) searchParams.append('owner_ids', owner);
+	if (permission) searchParams.append('permission', permission);
 	if (page) searchParams.append('page', page.toString());
 	if (orderBy) searchParams.append('order_by', orderBy);
 	if (direction) searchParams.append('direction', direction);
@@ -121,7 +125,7 @@ export const getSkillItems = async (
 		headers: {
 			Accept: 'application/json',
 			'Content-Type': 'application/json',
-			authorization: `Bearer ${token}`
+			...(token && { authorization: `Bearer ${token}` })
 		}
 	})
 		.then(async (res) => {
@@ -145,6 +149,34 @@ export const getSkillItems = async (
 	return res;
 };
 
+export const getSkillOwners = async (token: string) => {
+	let error = null;
+
+	const res = await fetch(`${WEBUI_API_BASE_URL}/skills/owners`, {
+		method: 'GET',
+		headers: {
+			Accept: 'application/json',
+			'Content-Type': 'application/json',
+			...(token && { authorization: `Bearer ${token}` })
+		}
+	})
+		.then(async (res) => {
+			if (!res.ok) throw await res.json();
+			return res.json();
+		})
+		.catch((err) => {
+			error = err.detail;
+			console.error(err);
+			return null;
+		});
+
+	if (error) {
+		throw error;
+	}
+
+	return res;
+};
+
 export const exportSkills = async (token: string = '') => {
 	let error = null;
 
@@ -153,7 +185,7 @@ export const exportSkills = async (token: string = '') => {
 		headers: {
 			Accept: 'application/json',
 			'Content-Type': 'application/json',
-			authorization: `Bearer ${token}`
+			...(token && { authorization: `Bearer ${token}` })
 		}
 	})
 		.then(async (res) => {
@@ -184,7 +216,7 @@ export const getSkillById = async (token: string, id: string) => {
 		headers: {
 			Accept: 'application/json',
 			'Content-Type': 'application/json',
-			authorization: `Bearer ${token}`
+			...(token && { authorization: `Bearer ${token}` })
 		}
 	})
 		.then(async (res) => {
@@ -215,7 +247,7 @@ export const updateSkillById = async (token: string, id: string, skill: object) 
 		headers: {
 			Accept: 'application/json',
 			'Content-Type': 'application/json',
-			authorization: `Bearer ${token}`
+			...(token && { authorization: `Bearer ${token}` })
 		},
 		body: JSON.stringify({
 			...skill,
@@ -247,7 +279,7 @@ export const updateSkillAccessGrants = async (token: string, id: string, accessG
 		headers: {
 			Accept: 'application/json',
 			'Content-Type': 'application/json',
-			authorization: `Bearer ${token}`
+			...(token && { authorization: `Bearer ${token}` })
 		},
 		body: JSON.stringify({
 			access_grants: accessGrants
@@ -278,7 +310,7 @@ export const toggleSkillById = async (token: string, id: string) => {
 		headers: {
 			Accept: 'application/json',
 			'Content-Type': 'application/json',
-			authorization: `Bearer ${token}`
+			...(token && { authorization: `Bearer ${token}` })
 		}
 	})
 		.then(async (res) => {
@@ -309,7 +341,7 @@ export const deleteSkillById = async (token: string, id: string) => {
 		headers: {
 			Accept: 'application/json',
 			'Content-Type': 'application/json',
-			authorization: `Bearer ${token}`
+			...(token && { authorization: `Bearer ${token}` })
 		}
 	})
 		.then(async (res) => {
@@ -346,7 +378,7 @@ export const skillRequest = async (token: string, path: string, options: Request
 	const response = await fetch(`${WEBUI_API_BASE_URL}/skills${path}`, {
 		...options,
 		headers: {
-			authorization: `Bearer ${token}`,
+			...(token && { authorization: `Bearer ${token}` }),
 			...(options.body instanceof FormData ? {} : { 'Content-Type': 'application/json' }),
 			...options.headers
 		}
@@ -479,7 +511,7 @@ export type SkillBinding = {
 
 export const getSkillBindings = async (token: string, skillId: string): Promise<{ items: SkillBinding[] }> => {
 	const response = await fetch(`${WEBUI_API_BASE_URL}/folders/skill-bindings?${new URLSearchParams({ skill_id: skillId })}`, {
-		headers: { authorization: `Bearer ${token}` }
+		headers: { ...(token && { authorization: `Bearer ${token}` }) }
 	});
 	if (!response.ok) {
 		const body = await response.json();
@@ -491,7 +523,7 @@ export const getSkillBindings = async (token: string, skillId: string): Promise<
 export const setSkillBinding = async (token: string, folderId: string, skillId: string, enabled: boolean) => {
 	const response = await fetch(`${WEBUI_API_BASE_URL}/folders/${encodeURIComponent(folderId)}/skill-binding`, {
 		method: 'POST',
-		headers: { authorization: `Bearer ${token}`, 'Content-Type': 'application/json' },
+		headers: { ...(token && { authorization: `Bearer ${token}` }), 'Content-Type': 'application/json' },
 		body: JSON.stringify({ skill_id: skillId, enabled })
 	});
 	if (!response.ok) {

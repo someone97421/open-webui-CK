@@ -15,7 +15,7 @@ export const createNewFolder = async (token: string, folderForm: FolderForm) => 
 		headers: {
 			Accept: 'application/json',
 			'Content-Type': 'application/json',
-			authorization: `Bearer ${token}`
+			...(token && { authorization: `Bearer ${token}` })
 		},
 		body: JSON.stringify(folderForm)
 	})
@@ -52,7 +52,7 @@ export const getActiveFolders = async (token: string = ''): Promise<ActiveFolder
 	const res = await fetch(`${WEBUI_API_BASE_URL}/folders/active`, {
 		headers: {
 			Accept: 'application/json',
-			authorization: `Bearer ${token}`
+			...(token && { authorization: `Bearer ${token}` })
 		}
 	});
 	if (!res.ok) throw await res.json();
@@ -67,7 +67,7 @@ export const getFolders = async (token: string = '') => {
 		headers: {
 			Accept: 'application/json',
 			'Content-Type': 'application/json',
-			authorization: `Bearer ${token}`
+			...(token && { authorization: `Bearer ${token}` })
 		}
 	})
 		.then(async (res) => {
@@ -98,7 +98,7 @@ export const getFolderById = async (token: string, id: string, allowMissing = fa
 		headers: {
 			Accept: 'application/json',
 			'Content-Type': 'application/json',
-			authorization: `Bearer ${token}`
+			...(token && { authorization: `Bearer ${token}` })
 		}
 	})
 		.then(async (res) => {
@@ -133,7 +133,7 @@ export const updateFolderById = async (token: string, id: string, folderForm: Fo
 		headers: {
 			Accept: 'application/json',
 			'Content-Type': 'application/json',
-			authorization: `Bearer ${token}`
+			...(token && { authorization: `Bearer ${token}` })
 		},
 		body: JSON.stringify(folderForm)
 	})
@@ -169,7 +169,7 @@ export const updateFolderIsExpandedById = async (
 		headers: {
 			Accept: 'application/json',
 			'Content-Type': 'application/json',
-			authorization: `Bearer ${token}`
+			...(token && { authorization: `Bearer ${token}` })
 		},
 		body: JSON.stringify({
 			is_expanded: isExpanded
@@ -207,7 +207,7 @@ export const updateFolderParentIdById = async (
 		headers: {
 			Accept: 'application/json',
 			'Content-Type': 'application/json',
-			authorization: `Bearer ${token}`
+			...(token && { authorization: `Bearer ${token}` })
 		},
 		body: JSON.stringify({
 			parent_id: parentId
@@ -244,7 +244,7 @@ export const deleteFolderById = async (token: string, id: string, deleteContents
 		headers: {
 			Accept: 'application/json',
 			'Content-Type': 'application/json',
-			authorization: `Bearer ${token}`
+			...(token && { authorization: `Bearer ${token}` })
 		}
 	})
 		.then(async (res) => {
@@ -275,7 +275,7 @@ export const markFolderChatsReadById = async (token: string, id: string) => {
 		headers: {
 			Accept: 'application/json',
 			'Content-Type': 'application/json',
-			authorization: `Bearer ${token}`
+			...(token && { authorization: `Bearer ${token}` })
 		}
 	})
 		.then(async (res) => {
@@ -308,7 +308,7 @@ export const updateFolderAccessById = async (
 		headers: {
 			Accept: 'application/json',
 			'Content-Type': 'application/json',
-			authorization: `Bearer ${token}`
+			...(token && { authorization: `Bearer ${token}` })
 		},
 		body: JSON.stringify({ access_grants: accessGrants, share_mode: shareMode })
 	})
@@ -319,33 +319,6 @@ export const updateFolderAccessById = async (
 		.catch((err) => {
 			error = err.detail;
 			return null;
-		});
-
-	if (error) {
-		throw error;
-	}
-
-	return res;
-};
-
-export const getSharedFolders = async (token: string) => {
-	let error = null;
-
-	const res = await fetch(`${WEBUI_API_BASE_URL}/folders/shared`, {
-		method: 'GET',
-		headers: {
-			Accept: 'application/json',
-			'Content-Type': 'application/json',
-			authorization: `Bearer ${token}`
-		}
-	})
-		.then(async (res) => {
-			if (!res.ok) throw await res.json();
-			return res.json();
-		})
-		.catch((err) => {
-			error = err.detail;
-			return [];
 		});
 
 	if (error) {
@@ -397,7 +370,7 @@ export const getSharedFolderChats = async (
 			headers: {
 				Accept: 'application/json',
 				'Content-Type': 'application/json',
-				authorization: `Bearer ${token}`
+				...(token && { authorization: `Bearer ${token}` })
 			}
 		}
 	)
@@ -429,7 +402,7 @@ export const getFolderUsers = async (token: string, id: string, signal?: AbortSi
 		headers: {
 			Accept: 'application/json',
 			'Content-Type': 'application/json',
-			authorization: `Bearer ${token}`
+			...(token && { authorization: `Bearer ${token}` })
 		}
 	})
 		.then(async (res) => {
@@ -450,23 +423,39 @@ export const getFolderUsers = async (token: string, id: string, signal?: AbortSi
 	return res;
 };
 
-export const getFolderNotes = async (
+export type FolderLibraryItem = {
+	type: 'note' | 'canvas' | 'artifact';
+	id: string;
+	user_id: string;
+	title: string;
+	data: any;
+	meta: any;
+	folder_id: string | null;
+	tags: any[];
+	user: { id: string; name: string } | null;
+	write_access: boolean;
+	created_at: number;
+	updated_at: number;
+};
+
+/** The folder's first `limit` notes, canvases and artifacts, last changed first. */
+export const getFolderLibrary = async (
 	token: string,
 	id: string,
-	page: number = 1,
+	limit: number,
 	query: string = ''
-) => {
+): Promise<{ items: FolderLibraryItem[]; total: number }> => {
 	let error = null;
 
-	const params = new URLSearchParams({ page: String(page), ...(query ? { query } : {}) });
+	const params = new URLSearchParams({ limit: String(limit), ...(query ? { query } : {}) });
 	const res = await fetch(
-		`${WEBUI_API_BASE_URL}/folders/${encodeURIComponent(id)}/notes?${params}`,
+		`${WEBUI_API_BASE_URL}/folders/${encodeURIComponent(id)}/library?${params}`,
 		{
 			method: 'GET',
 			headers: {
 				Accept: 'application/json',
 				'Content-Type': 'application/json',
-				authorization: `Bearer ${token}`
+				...(token && { authorization: `Bearer ${token}` })
 			}
 		}
 	)
@@ -496,7 +485,7 @@ export const getFolderTags = async (token: string, id: string, signal?: AbortSig
 		headers: {
 			Accept: 'application/json',
 			'Content-Type': 'application/json',
-			authorization: `Bearer ${token}`
+			...(token && { authorization: `Bearer ${token}` })
 		}
 	})
 		.then(async (res) => {
@@ -532,7 +521,7 @@ export const updateFolderChatPriority = async (
 			headers: {
 				Accept: 'application/json',
 				'Content-Type': 'application/json',
-				authorization: `Bearer ${token}`
+				...(token && { authorization: `Bearer ${token}` })
 			},
 			body: JSON.stringify({ priority })
 		}
@@ -569,7 +558,7 @@ export const updateFolderChatStatus = async (
 			headers: {
 				Accept: 'application/json',
 				'Content-Type': 'application/json',
-				authorization: `Bearer ${token}`
+				...(token && { authorization: `Bearer ${token}` })
 			},
 			body: JSON.stringify({ status })
 		}
@@ -603,7 +592,7 @@ export type FolderAttachments = {
 
 export const getFolderAttachments = async (token: string, id: string): Promise<FolderAttachments> => {
 	const res = await fetch(`${WEBUI_API_BASE_URL}/folders/${encodeURIComponent(id)}/attachments`, {
-		headers: { Accept: 'application/json', authorization: `Bearer ${token}` }
+		headers: { Accept: 'application/json', ...(token && { authorization: `Bearer ${token}` }) }
 	});
 	if (!res.ok) {
 		const error = await res.json();

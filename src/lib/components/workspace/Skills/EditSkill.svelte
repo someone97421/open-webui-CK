@@ -1,4 +1,5 @@
 <script lang="ts">
+	import { getAccessToken } from '$lib/stores/session';
 	import { toast } from 'svelte-sonner';
 	import { getPageContext } from '$lib/utils/page';
 	const { goto, url } = getPageContext();
@@ -13,10 +14,10 @@
 	let packageContext: SkillPackageContext = {};
 	$: skillId = $url.searchParams.get('id');
 	const onSubmit = async (draft: any) => {
-		const updated = await updateSkillPackage(localStorage.token, skillId!, draft, packageContext);
+		const updated = await updateSkillPackage(getAccessToken(), skillId!, draft, packageContext);
 		if (updated) {
 			toast.success($i18n.t('Skill updated successfully'));
-			if (updated.source !== 'terminal') skills.set(await getSkills(localStorage.token));
+			if (updated.source !== 'terminal') skills.set(await getSkills(getAccessToken()));
 			skill = updated;
 		}
 		return updated;
@@ -31,7 +32,7 @@
 		};
 		if (!skillId) { await goto('/workspace/skills'); return; }
 		try {
-			skill = await getSkillPackage(localStorage.token, skillId, packageContext);
+			skill = await getSkillPackage(getAccessToken(), skillId, packageContext);
 			packageContext = {
 				...packageContext, source: skill.source,
 				terminal_id: skill.terminal_id ?? packageContext.terminal_id,

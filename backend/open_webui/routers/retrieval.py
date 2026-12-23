@@ -15,6 +15,7 @@ from pathlib import Path
 from typing import Callable, Iterator, Optional, Sequence, Union
 from urllib.parse import unquote, urlparse
 
+import aiohttp
 import tiktoken
 from fastapi import (
     APIRouter,
@@ -30,26 +31,25 @@ from fastapi import (
 )
 from fastapi.concurrency import run_in_threadpool
 from fastapi.middleware.cors import CORSMiddleware
-from langchain_core.documents import Document
-from langchain_text_splitters import (
-    MarkdownHeaderTextSplitter,
-    RecursiveCharacterTextSplitter,
-    TokenTextSplitter,
-)
 from open_webui.config import (
     Config,
+    embedding_unavailable,
+    local_inference_enabled,
     DEFAULT_LOCALE,
     EMBEDDING_MODEL_AUTO_UPDATE,
     EMBEDDING_MODEL_TRUST_REMOTE_CODE,
     RERANKING_MODEL_AUTO_UPDATE,
     RERANKING_MODEL_TRUST_REMOTE_CODE,
     UPLOAD_DIR,
+    VECTOR_DB,
 )
 from open_webui.constants import ERROR_MESSAGES
 from open_webui.env import (
     AIOHTTP_CLIENT_ALLOW_REDIRECTS,
     AIOHTTP_CLIENT_SESSION_SSL,
-    DEVICE_TYPE,
+    LOCAL_INFERENCE_AVAILABLE,
+    LOCAL_INFERENCE_OVERRIDE,
+    local_inference_device,
     DOCKER,
     EMBEDDING_BUFFER_SIZE,
     EMBEDDING_TIMEOUT,
@@ -66,12 +66,19 @@ from open_webui.events import EVENTS, publish_event
 from open_webui.internal.db import get_async_db, get_async_session
 from open_webui.models.files import FileModel, Files, FileUpdateForm
 from open_webui.models.knowledge import Knowledges
-from open_webui.models.users import UserModel
+from open_webui.models.users import UserModel, Users
 
 # Document loaders
+from open_webui.retrieval.loaders.base import Document
 from open_webui.retrieval.loaders.youtube import YoutubeLoader, YoutubeTranscriptError
+from open_webui.retrieval.splitters import (
+    MarkdownHeaderTextSplitter,
+    RecursiveCharacterTextSplitter,
+    TokenTextSplitter,
+)
 from open_webui.retrieval.utils import (
     TIKTOKEN_DISALLOWED_SPECIAL,
+    _is_safe_collection_name,
     build_loader_from_config,
     filter_accessible_collections,
     get_content_from_url,
@@ -85,6 +92,7 @@ from open_webui.retrieval.utils import (
     query_collection_with_hybrid_search,
     query_doc,
     query_doc_with_hybrid_search,
+    resolve_collection_names,
 )
 from open_webui.retrieval.vector.async_client import ASYNC_VECTOR_DB_CLIENT
 from open_webui.retrieval.vector.factory import get_vector_db_client
@@ -154,13 +162,13 @@ def get_ef(
     auto_update: bool = EMBEDDING_MODEL_AUTO_UPDATE,
 ):
     ef = None
-    if embedding_model and engine == '' and not USE_SLIM:
+    if embedding_model and engine == '':
         from sentence_transformers import SentenceTransformer
 
         try:
             ef = SentenceTransformer(
                 get_model_path(embedding_model, auto_update),
-                device=DEVICE_TYPE,
+                device=local_inference_device(),
                 trust_remote_code=EMBEDDING_MODEL_TRUST_REMOTE_CODE,
                 backend=SENTENCE_TRANSFORMERS_BACKEND,
                 model_kwargs=SENTENCE_TRANSFORMERS_MODEL_KWARGS,
@@ -177,8 +185,6 @@ def get_rf(
 ):
     """Load a local reranking model; external rerankers come from get_app_reranking_function."""
     rf = None
-    if USE_SLIM:
-        return None
     if reranking_model:
         if any(model in reranking_model for model in ['jinaai/jina-colbert-v2']):
             try:
@@ -199,7 +205,7 @@ def get_rf(
             try:
                 rf = sentence_transformers.CrossEncoder(
                     get_model_path(reranking_model, auto_update),
-                    device=DEVICE_TYPE,
+                    device=local_inference_device(),
                     trust_remote_code=RERANKING_MODEL_TRUST_REMOTE_CODE,
                     backend=SENTENCE_TRANSFORMERS_CROSS_ENCODER_BACKEND,
                     model_kwargs=SENTENCE_TRANSFORMERS_CROSS_ENCODER_MODEL_KWARGS,
@@ -241,14 +247,15 @@ async def load_reranking_model(app, config: dict | None = None):
         import gc
 
         gc.collect()
-        if DEVICE_TYPE == 'cuda':
+        if local_inference_device() == 'cuda':
             import torch
 
             if torch.cuda.is_available():
                 torch.cuda.empty_cache()
 
     if (
-        config['rag.reranking_engine'] not in ('external', 'decisions')
+        local_inference_enabled(config)
+        and config['rag.reranking_engine'] not in ('external', 'decisions')
         and config['rag.enable_hybrid_search']
         and not config['rag.bypass_embedding_and_retrieval']
     ):
@@ -259,6 +266,7 @@ async def load_reranking_model(app, config: dict | None = None):
 
 
 RETRIEVAL_CONFIG_KEYS = {
+    'ENABLE_LOCAL_MODEL_INFERENCE': 'rag.enable_local_model_inference',
     'ALLOWED_FILE_EXTENSIONS': 'rag.file.allowed_extensions',
     'AZURE_AI_SEARCH_API_KEY': 'web.search.azure_ai_search_api_key',
     'AZURE_AI_SEARCH_ENDPOINT': 'web.search.azure_ai_search_endpoint',
@@ -515,6 +523,7 @@ class EmbeddingModelUpdateForm(BaseModel):
 
 
 EMBEDDING_CONFIG_KEYS = (
+    'rag.enable_local_model_inference',
     'rag.embedding_engine',
     'rag.embedding_model',
     'rag.openai.api_base_url',
@@ -532,6 +541,8 @@ EMBEDDING_CONFIG_KEYS = (
 
 def get_embedding_function_by_config(config: dict, ef):
     """The embedding function for these settings; ef is this instance's local model, if any."""
+    if embedding_unavailable(config):
+        raise HTTPException(503, 'Configure an external embedding engine (openai, ollama, azure_openai).')
     engine = config['rag.embedding_engine']
     return get_embedding_function(
         engine,
@@ -575,45 +586,53 @@ async def load_embedding_model(app, config: dict | None = None):
         import gc
 
         gc.collect()
-        if DEVICE_TYPE == 'cuda':
+        if local_inference_device() == 'cuda':
             import torch
 
             if torch.cuda.is_available():
                 torch.cuda.empty_cache()
 
+    if not local_inference_enabled(config):
+        app.state.transformers_tokenizer = None
+        return
     app.state.ef = await asyncio.to_thread(get_ef, config['rag.embedding_engine'], config['rag.embedding_model'])
+
+
+def embedding_updates(form_data: EmbeddingModelUpdateForm, config: dict) -> dict:
+    if form_data.RAG_EMBEDDING_ENGINE not in ('', 'ollama', 'openai', 'azure_openai'):
+        raise HTTPException(400, 'Unknown embedding engine.')
+    if form_data.RAG_EMBEDDING_ENGINE == '' and not local_inference_enabled(config):
+        raise HTTPException(400, 'Configure an external embedding engine (openai, ollama, azure_openai).')
+    updates = {
+        'rag.embedding_engine': form_data.RAG_EMBEDDING_ENGINE,
+        'rag.embedding_model': form_data.RAG_EMBEDDING_MODEL.strip(),
+        'rag.embedding_batch_size': form_data.RAG_EMBEDDING_BATCH_SIZE or 1,
+        'rag.enable_async_embedding': form_data.ENABLE_ASYNC_EMBEDDING,
+        'rag.embedding_concurrent_requests': form_data.RAG_EMBEDDING_CONCURRENT_REQUESTS,
+    }
+    if 'RAG_EMBEDDING_QUERY_PREFIX' in form_data.model_fields_set:
+        updates['rag.embedding_query_prefix'] = form_data.RAG_EMBEDDING_QUERY_PREFIX or None
+    if 'RAG_EMBEDDING_CONTENT_PREFIX' in form_data.model_fields_set:
+        updates['rag.embedding_content_prefix'] = form_data.RAG_EMBEDDING_CONTENT_PREFIX or None
+    if form_data.RAG_EMBEDDING_ENGINE == 'openai' and form_data.openai_config is not None:
+        updates['rag.openai.api_base_url'] = form_data.openai_config.url or ''
+        updates['rag.openai.api_key'] = form_data.openai_config.key or ''
+    if form_data.RAG_EMBEDDING_ENGINE == 'ollama' and form_data.ollama_config is not None:
+        updates['rag.ollama.base_url'] = form_data.ollama_config.url or ''
+        updates['rag.ollama.api_key'] = form_data.ollama_config.key or ''
+    if form_data.RAG_EMBEDDING_ENGINE == 'azure_openai' and form_data.azure_openai_config is not None:
+        updates['rag.azure_openai.base_url'] = form_data.azure_openai_config.url or ''
+        updates['rag.azure_openai.api_key'] = form_data.azure_openai_config.key or ''
+        updates['rag.azure_openai.api_version'] = form_data.azure_openai_config.version or ''
+    return updates
 
 
 @router.post('/embedding/update')
 async def update_embedding_config(request: Request, form_data: EmbeddingModelUpdateForm, user=Depends(get_admin_user)):
-    if form_data.RAG_EMBEDDING_ENGINE not in ('', 'ollama', 'openai', 'azure_openai'):
-        raise HTTPException(400, 'Unknown embedding engine.')
-    if USE_SLIM and form_data.RAG_EMBEDDING_ENGINE == '':
-        raise HTTPException(400, 'Slim requires an external embedding engine (openai, ollama, azure_openai).')
     config = await Config.get_many(*RETRIEVAL_CONFIG_KEYS.values())
+    updates = embedding_updates(form_data, config)
     log.info('Updating embedding model: %s to %s', config['rag.embedding_model'], form_data.RAG_EMBEDDING_MODEL)
     try:
-        updates = {
-            'rag.embedding_engine': form_data.RAG_EMBEDDING_ENGINE,
-            'rag.embedding_model': form_data.RAG_EMBEDDING_MODEL.strip(),
-            'rag.embedding_batch_size': form_data.RAG_EMBEDDING_BATCH_SIZE or 1,
-            'rag.enable_async_embedding': form_data.ENABLE_ASYNC_EMBEDDING,
-            'rag.embedding_concurrent_requests': form_data.RAG_EMBEDDING_CONCURRENT_REQUESTS,
-        }
-        if 'RAG_EMBEDDING_QUERY_PREFIX' in form_data.model_fields_set:
-            updates['rag.embedding_query_prefix'] = form_data.RAG_EMBEDDING_QUERY_PREFIX or None
-        if 'RAG_EMBEDDING_CONTENT_PREFIX' in form_data.model_fields_set:
-            updates['rag.embedding_content_prefix'] = form_data.RAG_EMBEDDING_CONTENT_PREFIX or None
-        if form_data.RAG_EMBEDDING_ENGINE == 'openai' and form_data.openai_config is not None:
-            updates['rag.openai.api_base_url'] = form_data.openai_config.url or ''
-            updates['rag.openai.api_key'] = form_data.openai_config.key or ''
-        if form_data.RAG_EMBEDDING_ENGINE == 'ollama' and form_data.ollama_config is not None:
-            updates['rag.ollama.base_url'] = form_data.ollama_config.url or ''
-            updates['rag.ollama.api_key'] = form_data.ollama_config.key or ''
-        if form_data.RAG_EMBEDDING_ENGINE == 'azure_openai' and form_data.azure_openai_config is not None:
-            updates['rag.azure_openai.base_url'] = form_data.azure_openai_config.url or ''
-            updates['rag.azure_openai.api_key'] = form_data.azure_openai_config.key or ''
-            updates['rag.azure_openai.api_version'] = form_data.azure_openai_config.version or ''
         config.update(updates)
 
         await load_embedding_model(request.app, config)
@@ -649,11 +668,22 @@ async def update_embedding_config(request: Request, form_data: EmbeddingModelUpd
         )
 
 
+def local_inference_settings(config: dict) -> dict:
+    return {
+        'ENABLE_LOCAL_MODEL_INFERENCE': local_inference_enabled(config),
+        'LOCAL_INFERENCE_AVAILABLE': LOCAL_INFERENCE_AVAILABLE,
+        'LOCAL_INFERENCE_LOCKED': LOCAL_INFERENCE_OVERRIDE is not None or not Config.persistent_enabled_for(
+            'rag.enable_local_model_inference'
+        ),
+    }
+
+
 @router.get('/config')
 async def get_rag_config(request: Request, user=Depends(get_admin_user)):
     config = await Config.get_many(*RETRIEVAL_CONFIG_KEYS.values())
     return {
         'status': True,
+        **local_inference_settings(config),
         # RAG settings
         'RAG_TEMPLATE': config['rag.template'],
         'TOP_K': config['rag.top_k'],
@@ -902,6 +932,8 @@ class WebConfig(BaseModel):
 
 
 class ConfigForm(BaseModel):
+    embedding: EmbeddingModelUpdateForm | None = None
+    ENABLE_LOCAL_MODEL_INFERENCE: bool | None = None
     # RAG settings
     RAG_TEMPLATE: str | None = None
     TOP_K: int | None = None
@@ -1019,9 +1051,19 @@ async def update_rag_config(request: Request, form_data: ConfigForm, user=Depend
             raise HTTPException(
                 400, 'Playwright is unavailable in slim. Use basic HTTP fetching or an external web loader.'
             )
+    settings = local_inference_settings(config)
+    was_enabled = settings['ENABLE_LOCAL_MODEL_INFERENCE']
+    requested = form_data.ENABLE_LOCAL_MODEL_INFERENCE
+    changed = requested is not None and requested != was_enabled
+    if changed and (settings['LOCAL_INFERENCE_LOCKED'] or not LOCAL_INFERENCE_AVAILABLE):
+        raise HTTPException(400, 'Local model inference is controlled by the server configuration.')
+    enabled = was_enabled if requested is None else requested
+    if not enabled:
+        if form_data.PDF_EXTRACT_IMAGES and not config['rag.pdf_extract_images']:
+            raise HTTPException(400, 'Local PDF OCR requires local model inference.')
         if form_data.TEXT_SPLITTER == 'token_transformers' and config['rag.text_splitter'] != 'token_transformers':
             raise HTTPException(
-                400, 'Transformers tokenization is unavailable in slim. Use character or token splitting.'
+                400, 'Transformers tokenization requires local model inference. Use character or token splitting.'
             )
         reranker_engine = (
             form_data.RAG_RERANKING_ENGINE
@@ -1040,13 +1082,15 @@ async def update_rag_config(request: Request, form_data: ConfigForm, user=Depend
             and (reranker_engine != config['rag.reranking_engine'] or reranker_model != current_reranker_model)
         ):
             raise HTTPException(
-                400, 'Slim requires an external reranker, or an empty reranking model for cosine scoring.'
+                400, 'Configure an external reranker, or an empty reranking model for cosine scoring.'
             )
     # Only write submitted values; unrelated settings may have changed since this read.
     updates = {
         RETRIEVAL_CONFIG_KEYS[field]: value
-        for field, value in form_data.model_dump(exclude={'web'}, exclude_none=True).items()
+        for field, value in form_data.model_dump(exclude={'web', 'embedding'}, exclude_none=True).items()
     }
+    if not changed:
+        updates.pop('rag.enable_local_model_inference', None)
     if form_data.RAG_TOKENIZER_MODEL is not None:
         updates['rag.tokenizer_model'] = form_data.RAG_TOKENIZER_MODEL.strip()
     if form_data.RAG_RERANKING_MODEL is not None:
@@ -1085,6 +1129,9 @@ async def update_rag_config(request: Request, form_data: ConfigForm, user=Depend
     if form_data.RAG_RERANKING_MODEL is not None:
         log.info('Updating reranking model: %s to %s', config['rag.reranking_model'], updates['rag.reranking_model'])
     config.update(updates)
+    if form_data.embedding is not None:
+        updates.update(embedding_updates(form_data.embedding, config))
+        config.update(updates)
     if config['rag.enable_hybrid_search'] and config['rag.reranking_engine'] == 'decisions':
         try:
             validate_decisions_config(
@@ -1110,9 +1157,12 @@ async def update_rag_config(request: Request, form_data: ConfigForm, user=Depend
         config.update(updates)
 
     await Config.upsert(updates)
+    if changed or form_data.embedding is not None:
+        await load_embedding_model(request.app, config)
 
     return {
         'status': True,
+        **local_inference_settings(config),
         # RAG settings
         'RAG_TEMPLATE': config['rag.template'],
         'TOP_K': config['rag.top_k'],
@@ -1365,8 +1415,10 @@ def merge_docs_to_target_size(
 
 
 def get_transformers_tokenizer(request: Request, config: dict):
-    if USE_SLIM:
-        raise HTTPException(503, 'Transformers tokenization is unavailable in slim. Use character or token splitting.')
+    if not local_inference_enabled(config):
+        raise HTTPException(
+            503, 'Transformers tokenization requires local model inference. Use character or token splitting.'
+        )
     if config['rag.tokenizer_model']:
         from transformers import AutoTokenizer
 
@@ -1441,27 +1493,6 @@ def has_duplicate_content(collection_name: str, hash: str, file_id: str | None) 
     return False
 
 
-class LinearMarkdownHeaderTextSplitter(MarkdownHeaderTextSplitter):
-    # langchain grows chunks with string +=, quadratic on large documents.
-    def aggregate_lines_to_chunks(self, lines: list[dict]) -> list[Document]:
-        chunks = []
-        for line in lines:
-            if chunks and chunks[-1]['metadata'] == line['metadata']:
-                chunks[-1]['contents'].append(line['content'])
-            elif (
-                chunks
-                and len(chunks[-1]['metadata']) < len(line['metadata'])
-                and chunks[-1]['contents'][-1].split('\n')[-1][0] == '#'
-                and not self.strip_headers
-            ):
-                chunks[-1]['contents'].append(line['content'])
-                chunks[-1]['metadata'] = line['metadata']
-            else:
-                chunks.append({'contents': [line['content']], 'metadata': line['metadata']})
-
-        return [Document(page_content='\n\n'.join(chunk['contents']), metadata=chunk['metadata']) for chunk in chunks]
-
-
 def _chunk_docs(
     request: Request,
     docs: list[Document],
@@ -1495,10 +1526,12 @@ def _chunk_docs(
             raise ValueError(ERROR_MESSAGES.DUPLICATE_CONTENT)
 
     if split:
+        if config['rag.text_splitter'] == 'token_transformers' and not local_inference_enabled(config):
+            config = {**config, 'rag.text_splitter': 'character'}
         if config['rag.enable_markdown_header_text_splitter']:
             log.debug('Using markdown header text splitter')
             # Define headers to split on - covering most common markdown header levels
-            markdown_splitter = LinearMarkdownHeaderTextSplitter(
+            markdown_splitter = MarkdownHeaderTextSplitter(
                 headers_to_split_on=[
                     ('#', 'Header 1'),
                     ('##', 'Header 2'),
@@ -1619,14 +1652,23 @@ async def save_docs_to_vector_db(
             for start in range(0, len(texts), buffer_size):
                 buffer_texts = texts[start : start + buffer_size]
                 started_at = time.monotonic()
-                embeddings = await asyncio.wait_for(
-                    embedding_function(
-                        [text.replace('\n', ' ') for text in buffer_texts],
-                        prefix=config['rag.embedding_content_prefix'],
-                        user=user,
-                    ),
-                    timeout=embedding_timeout,
-                )
+                try:
+                    embeddings = await asyncio.wait_for(
+                        embedding_function(
+                            [text.replace('\n', ' ') for text in buffer_texts],
+                            prefix=config['rag.embedding_content_prefix'],
+                            user=user,
+                        ),
+                        timeout=embedding_timeout,
+                    )
+                # Users see this reason: timeouts carry no text, and the others name the service's address.
+                except TimeoutError as e:
+                    raise Exception('The embedding service timed out.') from e
+                except aiohttp.ClientResponseError as e:
+                    reason = 'timed out' if e.status == 504 else 'returned an error'
+                    raise Exception(f'The embedding service {reason} ({e.status}).') from e
+                except aiohttp.ClientConnectionError as e:
+                    raise Exception('Could not connect to the embedding service.') from e
                 if embedding_timeout is not None:
                     embedding_timeout = max(embedding_timeout - (time.monotonic() - started_at), 0)
                 log.debug('embeddings generated %s for %s items', len(embeddings), len(buffer_texts))
@@ -1872,7 +1914,7 @@ async def index_file(
             )
             hash = calculate_sha256_string(text_content)
 
-            if config['rag.bypass_embedding_and_retrieval']:
+            if config['rag.bypass_embedding_and_retrieval'] or embedding_unavailable(config):
                 await Files.update_file_hash_by_id(file.id, hash, db=db)
                 await publish_event(
                     request,
@@ -2271,7 +2313,7 @@ async def process_web(
             else:
                 await _validate_collection_access([collection_name], user, access_type='write')
 
-            if not config['web.search.bypass_embedding_and_retrieval']:
+            if not config['web.search.bypass_embedding_and_retrieval'] and not embedding_unavailable(config):
                 await save_docs_to_vector_db(
                     request,
                     docs,
@@ -2801,7 +2843,7 @@ async def process_web_search(request: Request, form_data: SearchForm, user=Depen
             dict(item) for item in result_items if item.link in url_set
         ]  # only keep the search results that have been loaded
 
-        if config['web.search.bypass_embedding_and_retrieval']:
+        if config['web.search.bypass_embedding_and_retrieval'] or embedding_unavailable(config):
             return {
                 'status': True,
                 'collection_name': None,
@@ -3134,8 +3176,23 @@ async def get_reindex_status(request: Request, user=Depends(get_admin_user)):
     return {'running': REINDEX_RUN_ID in await list_runs(request.app.state.redis)}
 
 
+async def require_reindex_engine(request: Request, user):
+    config = await Config.get_many(*EMBEDDING_CONFIG_KEYS, 'rag.bypass_embedding_and_retrieval')
+    if embedding_unavailable(config) or config['rag.bypass_embedding_and_retrieval']:
+        raise HTTPException(400, '请先配置嵌入模型并关闭「绕过嵌入和检索」，现有索引未改动。')
+    # 重建会删除旧集合。用固定短文本先验证实际批量接口，不发送任何用户数据。
+    try:
+        embed = get_embedding_function_by_config(config, request.app.state.ef)
+        vectors = await embed(['embedding check'], user=user)
+        if not vectors or len(vectors) != 1 or not vectors[0]:
+            raise ValueError('Empty embedding')
+    except Exception as exc:
+        raise HTTPException(503, '嵌入模型检查失败，请核对模型与连接，现有索引未改动。') from exc
+
+
 @router.post('/reindex')
 async def start_reindex(request: Request, user=Depends(get_admin_user)):
+    await require_reindex_engine(request, user)
     redis = request.app.state.redis
     # Claim the run atomically so two instances can't both start one. The run
     # heartbeat keeps this key alive, and it expires if the instance dies.
@@ -3153,6 +3210,78 @@ async def start_reindex(request: Request, user=Depends(get_admin_user)):
 @router.post('/reindex/stop')
 async def stop_reindex(request: Request, user=Depends(get_admin_user)):
     return await stop_run(request.app.state.redis, REINDEX_RUN_ID)
+
+
+# Matches PAGE_SIZE in routers/files.py
+VECTOR_COLLECTION_PAGE_SIZE = 50
+
+
+@router.get('/vector/collections')
+async def get_vector_collections(user=Depends(get_admin_user)):
+    try:
+        names = await ASYNC_VECTOR_DB_CLIENT.list_collections()
+    except Exception as e:
+        log.exception(e)
+        raise HTTPException(status.HTTP_400_BAD_REQUEST, ERROR_MESSAGES.DEFAULT(e))
+    if names is None:
+        return {'vector_db': VECTOR_DB, 'supported': False, 'items': []}
+
+    # Backends normalize names (Milvus underscores, Weaviate capitals), so match every spelling
+    spellings = {name: resolve_collection_names(name) for name in names}
+    candidates = set().union(*spellings.values())
+    file_ids = [c.removeprefix('file-') for c in candidates if c.startswith('file-')]
+    user_ids = [c.removeprefix('user-memory-') for c in candidates if c.startswith('user-memory-')]
+    files = (
+        {f.id: (f.meta or {}).get('name') for f in await Files.get_file_metadatas_by_ids(file_ids)} if file_ids else {}
+    )
+    users = {u.id: u.name for u in await Users.get_users_by_user_ids(user_ids)} if user_ids else {}
+    knowledge = await Knowledges.get_knowledge_names_by_ids(list(candidates))
+
+    def describe(name: str) -> dict:
+        for c in spellings[name]:
+            if c.startswith('file-') and c.removeprefix('file-') in files:
+                return {'type': 'file', 'label': files[c.removeprefix('file-')]}
+            if c in knowledge:
+                return {'type': 'knowledge', 'label': knowledge[c]}
+            if c.startswith('user-memory-'):
+                return {'type': 'memory', 'label': users.get(c.removeprefix('user-memory-'))}
+            if c.startswith('web-search-'):
+                return {'type': 'web_search', 'label': None}
+            # URL and YouTube collections are named by the first 63 characters of a SHA-256 digest
+            if len(c) == 63 and all(ch in '0123456789abcdef' for ch in c):
+                return {'type': 'web', 'label': None}
+        return {'type': None, 'label': None}
+
+    return {
+        'vector_db': VECTOR_DB,
+        'supported': True,
+        'items': [{'name': name, **describe(name)} for name in sorted(names)],
+    }
+
+
+@router.get('/vector/collections/{name}')
+async def get_vector_collection(name: str, page: int = Query(1, ge=1), user=Depends(get_admin_user)):
+    if not _is_safe_collection_name(name):
+        raise HTTPException(status.HTTP_404_NOT_FOUND, ERROR_MESSAGES.NOT_FOUND)
+    skip = (page - 1) * VECTOR_COLLECTION_PAGE_SIZE
+    try:
+        # query has no offset, so read through the end of this page plus one row to tell whether more follow
+        result = await ASYNC_VECTOR_DB_CLIENT.query(name, filter={}, limit=skip + VECTOR_COLLECTION_PAGE_SIZE + 1)
+    except Exception as e:
+        log.exception(e)
+        raise HTTPException(status.HTTP_400_BAD_REQUEST, ERROR_MESSAGES.DEFAULT(e))
+    if not result or not result.ids:
+        return {'items': [], 'has_more': False}
+
+    # Some backends ignore the limit for an empty filter, so slicing also bounds the page
+    rows = list(zip(result.ids[0], result.documents[0], result.metadatas[0]))[skip:]
+    return {
+        'items': [
+            {'id': str(id), 'text': text, 'metadata': metadata}
+            for id, text, metadata in rows[:VECTOR_COLLECTION_PAGE_SIZE]
+        ],
+        'has_more': len(rows) > VECTOR_COLLECTION_PAGE_SIZE,
+    }
 
 
 @router.post('/reset/db')

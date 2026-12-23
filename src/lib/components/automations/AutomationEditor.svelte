@@ -1,4 +1,5 @@
 <script lang="ts">
+	import { getAccessToken } from '$lib/stores/session';
 	import { getPageContext } from '$lib/utils/page';
 	const { goto, url: pageUrl, tab: pageTab } = getPageContext();
 
@@ -276,7 +277,7 @@
 						: dayjs(expiresAt).valueOf() * 1_000_000
 					: null
 			};
-			await updateAutomationById(localStorage.token, automation.id, form);
+			await updateAutomationById(getAccessToken(), automation.id, form);
 			await editSavedHandler();
 			await resetFields(automation);
 			toast.success($i18n.t('Automation updated'));
@@ -320,7 +321,7 @@
 		try {
 			const response = await fetch(
 				`${WEBUI_API_BASE_URL}/automations/${encodeURIComponent(automation.id)}/runs/${encodeURIComponent(id)}`,
-				{ headers: { Authorization: `Bearer ${localStorage.token}` } }
+				{ credentials: 'same-origin' }
 			);
 			if (!response.ok) throw new Error($i18n.t('Run not found'));
 			const run = await response.json();
@@ -342,14 +343,14 @@
 
 	const ensureFolders = async () => {
 		if (foldersLoaded || ($folders ?? []).length > 0) return;
-		const res = await getFolders(localStorage.token).catch(() => null);
+		const res = await getFolders(getAccessToken()).catch(() => null);
 		if (res) folders.set(res);
 		foldersLoaded = true;
 	};
 
 	const ensureChannels = async () => {
 		if (channelsLoaded || ($channels ?? []).length > 0) return;
-		const res = await getChannels(localStorage.token).catch(() => null);
+		const res = await getChannels(getAccessToken()).catch(() => null);
 		if (res) channels.set(res);
 		channelsLoaded = true;
 	};
@@ -396,7 +397,7 @@
 
 	const toggleHandler = async () => {
 		const previousState = automation.is_active;
-		const res = await toggleAutomationById(localStorage.token, automation.id).catch((err) => {
+		const res = await toggleAutomationById(getAccessToken(), automation.id).catch((err) => {
 			toast.error(`${err}`);
 			return null;
 		});
@@ -425,7 +426,7 @@
 	};
 
 	const regenerateHookUrlHandler = async () => {
-		const res = await regenerateAutomationToken(localStorage.token, automation.id).catch((err) => {
+		const res = await regenerateAutomationToken(getAccessToken(), automation.id).catch((err) => {
 			toast.error(`${err}`);
 			return null;
 		});
@@ -437,7 +438,7 @@
 
 	const run = async (variables?: Record<string, any>) => {
 		loading = true;
-		const res = await runAutomationById(localStorage.token, automation.id, variables).catch(
+		const res = await runAutomationById(getAccessToken(), automation.id, variables).catch(
 			(err) => {
 				toast.error(`${err}`);
 				return null;
@@ -452,7 +453,7 @@
 	};
 
 	const editSavedHandler = async () => {
-		const updated = await getAutomationById(localStorage.token, automation.id).catch((err) => {
+		const updated = await getAutomationById(getAccessToken(), automation.id).catch((err) => {
 			toast.error(`${err}`);
 			return null;
 		});
@@ -465,7 +466,7 @@
 	};
 
 	const deleteHandler = async () => {
-		const res = await deleteAutomationById(localStorage.token, automation.id).catch((err) => {
+		const res = await deleteAutomationById(getAccessToken(), automation.id).catch((err) => {
 			toast.error(`${err}`);
 			return null;
 		});
@@ -488,7 +489,7 @@
 		try {
 			const fetchedRuns =
 				(await getAutomationRuns(
-					localStorage.token,
+					getAccessToken(),
 					automation.id,
 					runsPage * RUNS_PAGE_SIZE,
 					// One extra row tells us whether another page exists without an empty "Show more".
@@ -544,7 +545,7 @@
 		showPrompt = !prompt.trim();
 		await ensureFolders();
 		await ensureChannels();
-		machines = await getMachines(localStorage.token).catch(() => []);
+		machines = await getMachines(getAccessToken()).catch(() => []);
 		await loadRuns();
 	});
 
@@ -592,7 +593,7 @@
 		onChange={async () => {
 			try {
 				automation = await updateAutomationAccessGrants(
-					localStorage.token,
+					getAccessToken(),
 					automation.id,
 					accessGrants
 				);
@@ -948,7 +949,7 @@
 
 						<div class={rowClass}>
 							<span class={labelClass}
-								><Icon name="terminal" size={12} class="shrink-0" />{$i18n.t('Machine')}</span
+								><Icon name="terminal" class="size-3 shrink-0" />{$i18n.t('Machine')}</span
 							>
 							<div class="min-w-0 flex-1" inert={!canEdit || undefined}>
 								<MachineDropdown
@@ -971,7 +972,7 @@
 							{#if action_type === 'code' && automation.data.action.type === 'code'}
 								<div class={rowClass}>
 									<span class={labelClass}
-										><Icon name="tools" size={12} class="shrink-0" />{$i18n.t('Tools')}</span
+										><Icon name="tools" class="size-3 shrink-0" />{$i18n.t('Tools')}</span
 									>
 									<span class="min-w-0 truncate {valueClass}"
 										>{automation.data.action.tools
@@ -1087,7 +1088,7 @@
 					<label
 						class="flex h-full min-w-0 flex-1 items-center gap-2 text-base-400 dark:text-base-500"
 					>
-						<Icon name="search" size={14} class="shrink-0" />
+						<Icon name="search" class="size-3.5 shrink-0" />
 						<input
 							bind:this={searchInput}
 							class="min-w-0 flex-1 bg-transparent text-[0.8125rem] text-base-800 outline-hidden placeholder:text-base-400 dark:text-base-100 dark:placeholder:text-base-500"
@@ -1163,7 +1164,7 @@
 					<Dropdown bind:show={runsSortMenuOpen} align="end" sideOffset={4}>
 						<Tooltip content={$i18n.t('Sort')}>
 							<button type="button" class={iconButton} aria-label={$i18n.t('Sort')}>
-								<Icon name="sort" size={13} strokeWidth={1.4} />
+								<Icon name="sort" class="size-3.25" strokeWidth={1.4} />
 							</button>
 						</Tooltip>
 

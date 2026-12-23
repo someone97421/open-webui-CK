@@ -1,4 +1,5 @@
 <script lang="ts">
+	import { getAccessToken } from '$lib/stores/session';
 	import { onDestroy } from 'svelte';
 	import { toast } from 'svelte-sonner';
 	import Spinner from '$lib/components/common/Spinner.svelte';
@@ -35,7 +36,7 @@
 		content = '';
 		savedContent = '';
 		try {
-			const result = await getProjectAgents(localStorage.token, id);
+			const result = await getProjectAgents(getAccessToken(), id);
 			if (!isCurrent(sequence, id)) return;
 			content = result.content;
 			savedContent = result.content;
@@ -61,7 +62,7 @@
 		const nextContent = create ? '' : content;
 		saving = true;
 		try {
-			const result = await updateProjectAgents(localStorage.token, id, nextContent);
+			const result = await updateProjectAgents(getAccessToken(), id, nextContent);
 			if (!isCurrent(sequence, id)) return false;
 			content = result.content;
 			savedContent = result.content;

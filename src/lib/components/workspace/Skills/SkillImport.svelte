@@ -1,4 +1,5 @@
 <script lang="ts">
+	import { getAccessToken } from '$lib/stores/session';
 	import { getContext } from 'svelte';
 	import Modal from '$lib/components/common/Modal.svelte';
 	import Spinner from '$lib/components/common/Spinner.svelte';
@@ -34,8 +35,8 @@
 		items = [];
 		try {
 			const previewItems = packageContext.source === 'terminal'
-				? (await previewSkillPackages(localStorage.token, previewFiles)).map((item: any) => ({ ...item, id: item.id?.startsWith('terminal:') ? slugify(item.name) : item.id, files: item.files.map((file: SkillFile) => ({ ...file, size: skillFileBlob(file).size })) }))
-				: await importSkillBundles(localStorage.token, previewFiles);
+				? (await previewSkillPackages(getAccessToken(), previewFiles)).map((item: any) => ({ ...item, id: item.id?.startsWith('terminal:') ? slugify(item.name) : item.id, files: item.files.map((file: SkillFile) => ({ ...file, size: skillFileBlob(file).size })) }))
+				: await importSkillBundles(getAccessToken(), previewFiles);
 			if (files !== previewFiles) return;
 			items = previewItems.map((item: any) => ({
 				...item,
@@ -60,11 +61,11 @@
 				for (const item of items) {
 					if (item.action === 'skip') { importResults.push({ status: 'skipped' }); continue; }
 					try {
-						await createSkillPackage(localStorage.token, { id: item.id, name: item.name, description: item.description, meta: item.meta, is_active: item.is_active ?? true, files: item.files.map(({ path, content, encoding }: SkillFile) => ({ path, content, encoding })) }, packageContext);
+						await createSkillPackage(getAccessToken(), { id: item.id, name: item.name, description: item.description, meta: item.meta, is_active: item.is_active ?? true, files: item.files.map(({ path, content, encoding }: SkillFile) => ({ path, content, encoding })) }, packageContext);
 						importResults.push({ status: 'saved' });
 					} catch (error) { importResults.push({ status: 'error', error }); }
 				}
-			} else importResults = await importSkillBundles(localStorage.token, importFiles, items.map(({ action, id, name, expected_version_id }) => ({ action, id, name, expected_version_id })));
+			} else importResults = await importSkillBundles(getAccessToken(), importFiles, items.map(({ action, id, name, expected_version_id }) => ({ action, id, name, expected_version_id })));
 			// A closed import can finish after a different bundle has opened.
 			if (files === importFiles) {
 				results = importResults.map((result, index) =>

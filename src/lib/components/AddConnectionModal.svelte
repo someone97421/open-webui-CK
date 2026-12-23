@@ -1,4 +1,5 @@
 <script lang="ts">
+	import { getAccessToken } from '$lib/stores/session';
 	import { toast } from 'svelte-sonner';
 	import { getContext, onMount } from 'svelte';
 	const i18n = getContext<any>('i18n');
@@ -88,7 +89,7 @@
 			}
 		}
 
-		const res = await verifyOllamaConnection(localStorage.token, {
+		const res = await verifyOllamaConnection(getAccessToken(), {
 			url,
 			key,
 			config: {
@@ -125,7 +126,7 @@
 			}
 		}
 
-		const res = await verifyOpenAIConnection(localStorage.token, {
+		const res = await verifyOpenAIConnection(getAccessToken(), {
 			url,
 			key,
 			config: {

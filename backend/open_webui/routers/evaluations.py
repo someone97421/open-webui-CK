@@ -2,11 +2,8 @@ import logging
 from typing import Optional
 
 from fastapi import APIRouter, Depends, HTTPException, Query, Request, status
-from fastapi.concurrency import run_in_threadpool
 from open_webui.constants import ERROR_MESSAGES
-from open_webui.env import MPS_INFERENCE_LOCK
 from open_webui.events import EVENTS, publish_event
-from open_webui.env import USE_SLIM
 from open_webui.retrieval.utils import cosine_similarity
 from open_webui.internal.db import get_async_session
 from open_webui.models.feedbacks import (
@@ -33,25 +30,6 @@ router = APIRouter()
 # and let a better score never go straight to our heads.
 
 # Elo starts at 1000 with K=32; query similarity optionally weights each match.
-
-import os
-
-EMBEDDING_MODEL_NAME = os.environ.get('AUXILIARY_EMBEDDING_MODEL', 'TaylorAI/bge-micro-v2')
-_embedding_model = None
-
-
-def _get_embedding_model():
-    global _embedding_model
-    if USE_SLIM:
-        return None
-    if _embedding_model is None:
-        try:
-            from sentence_transformers import SentenceTransformer
-
-            _embedding_model = SentenceTransformer(EMBEDDING_MODEL_NAME)
-        except Exception as e:
-            log.error(f'Embedding model load failed: {e}')
-    return _embedding_model
 
 
 def _calculate_elo(feedbacks: list[LeaderboardFeedbackData], similarities: dict = None) -> dict:
@@ -131,52 +109,6 @@ def _get_top_tags(feedbacks: list[LeaderboardFeedbackData], limit: int = 5) -> d
     }
 
 
-def _compute_similarities(feedbacks: list[LeaderboardFeedbackData], query: str) -> dict:
-    """
-    Compute how relevant each feedback is to a search query.
-
-    Uses embeddings to find semantic similarity between the query and
-    each feedback's tags. Higher similarity means the feedback is more
-    relevant to what the user searched for.
-
-    This is used to weight Elo calculations - feedbacks matching the
-    query have more influence on the final rankings.
-
-    Returns: {feedback_id: similarity_score (0-1)}
-    """
-    import numpy as np
-
-    embedding_model = _get_embedding_model()
-    if not embedding_model:
-        return {}
-
-    all_tags = list({tag for feedback in feedbacks if feedback.data for tag in feedback.data.get('tags', [])})
-    if not all_tags:
-        return {}
-
-    try:
-        with MPS_INFERENCE_LOCK:
-            tag_embeddings = embedding_model.encode(all_tags)
-            query_embedding = embedding_model.encode([query])[0]
-    except Exception as e:
-        log.error(f'Embedding error: {e}')
-        return {}
-
-    # Vectorized cosine similarity
-    tag_norms = np.linalg.norm(tag_embeddings, axis=1)
-    query_norm = np.linalg.norm(query_embedding)
-    similarities = np.dot(tag_embeddings, query_embedding) / (tag_norms * query_norm + 1e-9)
-    tag_similarity_map = dict(zip(all_tags, similarities.tolist()))
-
-    return {
-        feedback.id: max(
-            (tag_similarity_map.get(tag, 0) for tag in (feedback.data or {}).get('tags', [])),
-            default=0,
-        )
-        for feedback in feedbacks
-    }
-
-
 class LeaderboardEntry(BaseModel):
     model_id: str
     rating: int
@@ -202,8 +134,8 @@ async def get_leaderboard(
 
     similarities = None
     if query and query.strip():
-        if USE_SLIM:
-            tags = list({tag for feedback in feedbacks for tag in (feedback.data or {}).get('tags', [])})
+        tags = list({tag for feedback in feedbacks for tag in (feedback.data or {}).get('tags', [])})
+        if tags:
             embeddings = await request.app.state.EMBEDDING_FUNCTION([query.strip(), *tags], user=user)
             scores = cosine_similarity(embeddings[0], embeddings[1:])
             tag_scores = dict(zip(tags, scores.tolist()))
@@ -211,8 +143,6 @@ async def get_leaderboard(
                 feedback.id: max((tag_scores.get(tag, 0) for tag in (feedback.data or {}).get('tags', [])), default=0)
                 for feedback in feedbacks
             }
-        else:
-            similarities = await run_in_threadpool(_compute_similarities, feedbacks, query.strip())
 
     elo_stats = _calculate_elo(feedbacks, similarities)
     tags_by_model = _get_top_tags(feedbacks)

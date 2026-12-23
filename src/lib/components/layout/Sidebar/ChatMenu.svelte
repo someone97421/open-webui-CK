@@ -1,4 +1,5 @@
 <script lang="ts">
+	import { getAccessToken } from '$lib/stores/session';
 	import { toast } from 'svelte-sonner';
 	import { getContext, setContext, tick } from 'svelte';
 
@@ -68,7 +69,7 @@
 		if (promoting) return;
 		promoting = true;
 		try {
-			const folder = await continueChatInProject(localStorage.token, chatId);
+			const folder = await continueChatInProject(getAccessToken(), chatId);
 			currentFolderId = folder.id;
 			await onContinueInProject?.(folder.id);
 		} catch (error) {
@@ -84,12 +85,12 @@
 	}) => void | Promise<void> = () => {};
 
 	const pinHandler = async () => {
-		const chat = await toggleChatPinnedStatusById(localStorage.token, chatId);
+		const chat = await toggleChatPinnedStatusById(getAccessToken(), chatId);
 		await onPinChange(chat);
 	};
 
 	const checkPinned = async () => {
-		pinned = await getChatPinnedStatusById(localStorage.token, chatId);
+		pinned = await getChatPinnedStatusById(getAccessToken(), chatId);
 	};
 
 	const getChatAsText = async (chat) => {
@@ -104,7 +105,7 @@
 	};
 
 	const downloadText = async (format: 'txt' | 'md') => {
-		const chat = await getChatById(localStorage.token, chatId);
+		const chat = await getChatById(getAccessToken(), chatId);
 		if (!chat) {
 			return;
 		}
@@ -118,7 +119,7 @@
 	};
 
 	const downloadPdf = async () => {
-		chat = await getChatById(localStorage.token, chatId);
+		chat = await getChatById(getAccessToken(), chatId);
 		if (!chat) {
 			return;
 		}
@@ -139,7 +140,7 @@
 	};
 
 	const downloadJSONExport = async () => {
-		const chat = await getChatById(localStorage.token, chatId);
+		const chat = await getChatById(getAccessToken(), chatId);
 
 		if (chat) {
 			let blob = new Blob([JSON.stringify([chat])], {
@@ -151,7 +152,7 @@
 
 	const loadCurrentChat = async () => {
 		if (chat?.id === chatId) return;
-		chat = await getChatById(localStorage.token, chatId).catch(() => null);
+		chat = await getChatById(getAccessToken(), chatId).catch(() => null);
 	};
 
 	$: effectiveFolderId = currentFolderId ?? chat?.folder_id ?? null;

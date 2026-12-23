@@ -47,6 +47,8 @@ from starsessions.stores.redis import RedisStore
 
 from open_webui.utils.machines import normalize_machine_id
 from open_webui.config import (
+    BROWSER_SESSION_IDLE_SECONDS,
+    embedding_unavailable,
     BYPASS_ADMIN_ACCESS_CONTROL,
     CACHE_DIR,
     CORS_ALLOW_ORIGIN,
@@ -70,6 +72,7 @@ from open_webui.config import (
     ONEDRIVE_CLIENT_ID_PERSONAL,
     ONEDRIVE_SHAREPOINT_TENANT_ID,
     ONEDRIVE_SHAREPOINT_URL,
+    SAML_IDP_METADATA_URL,
     STATIC_DIR,
     THREAD_POOL_SIZE,
     THREAD_POOL_THREAD_NAME_PREFIX,
@@ -90,6 +93,7 @@ from open_webui.env import (
     DEPLOYMENT_ID,
     ENABLE_AUDIT_ANONYMOUS_REQUESTS,
     ENABLE_AUDIT_GET_REQUESTS,
+    ENABLE_BEARER_SESSIONS,
     ENABLE_COMPRESSION_MIDDLEWARE,
     ENABLE_CUSTOM_MODEL_FALLBACK,
     ENABLE_EASTER_EGGS,
@@ -161,10 +165,12 @@ from open_webui.routers import (
     activity,
     apps,
     analytics,
+    artifacts,
     browse,
     auths,
     automations,
     calendar,
+    canvases,
     channels,
     chats,
     comments,
@@ -184,6 +190,7 @@ from open_webui.routers import (
     notifications,
     ollama,
     openai,
+    pins,
     pipelines,
     prompts,
     retrieval,
@@ -231,7 +238,7 @@ from open_webui.runs import (
     stop_run,
 )
 from open_webui.utils import logger
-from open_webui.utils.access_control import has_permission
+from open_webui.utils.access_control import get_model_info, has_permission
 from open_webui.utils.access_control.folders import has_folder_write_access
 from open_webui.utils.actions import chat_action as chat_action_handler
 from open_webui.utils.asgi_middleware import AppHTTPMiddleware, BrowserCORSMiddleware
@@ -267,7 +274,7 @@ from open_webui.utils.embeddings import generate_embeddings
 from open_webui.utils.headers import get_headers_and_cookies
 from open_webui.utils.images.connections import migrate_legacy_image_config
 from open_webui.utils.json_codec import JSONCodec
-from open_webui.utils.json_response import apply_orjson_http_json
+from open_webui.utils.json_response import apply_jiter_request_json
 from open_webui.utils.logger import start_logger
 from open_webui.utils.middleware import (
     background_tasks_handler,
@@ -275,6 +282,7 @@ from open_webui.utils.middleware import (
     process_chat_payload,
     process_chat_response,
     publish_chat_failed_event,
+    route_chat_model,
 )
 from open_webui.utils.misc import get_response_error_detail, merge_model_params
 from open_webui.utils.model_ids import strip_provider_model_prefix
@@ -357,12 +365,15 @@ class SPAStaticFiles(StaticFiles):
         self, full_path: str, stat_result: os.stat_result, scope: dict, status_code: int = 200
     ) -> Response:
         response = super().file_response(full_path, stat_result, scope, status_code)
+        normalized_path = str(full_path).replace(os.sep, '/')
         if full_path.endswith('.html'):
             # Stale cached HTML references chunks from an older build
             response.headers['Cache-Control'] = 'no-cache'
-        elif '/_app/immutable/' in str(full_path).replace(os.sep, '/'):
+        elif '/_app/immutable/' in normalized_path:
             # Content-hashed build output never changes under the same name
             response.headers['Cache-Control'] = 'public, max-age=31536000, immutable'
+        elif '/assets/fonts/' in normalized_path:
+            response.headers['Cache-Control'] = 'public, max-age=604800'
         return response
 
 
@@ -537,7 +548,7 @@ async def lifespan(app: FastAPI):
             log.info('Initializing tool servers...')
             try:
                 await set_tool_servers(mock_request)
-                log.info('Initialized %s tool server(s)', len(app.state.TOOL_SERVERS))
+                log.info('Initialized %s tool server(s)', len(app.state.TOOL_SERVERS or []))
             except Exception as e:
                 log.warning(f'Failed to initialize tool servers at startup: {e}')
 
@@ -597,9 +608,8 @@ async def lifespan(app: FastAPI):
     await publish_event(request, EVENTS.SYSTEM_SHUTDOWN_COMPLETED, source='system')
 
 
-# ENABLE_ORJSON: orjson for request-body parsing and JSONResponse bodies;
-# response_model routes keep FastAPI's Pydantic fast path either way.
-apply_orjson_http_json()
+# ENABLE_JITER: jiter for request-body parsing; responses keep starlette's and FastAPI's own encoders.
+apply_jiter_request_json()
 
 # LICENSE covers this Open WebUI API metadata identifier.
 # Do not alter, remove, obscure, or replace it except as LICENSE permits:
@@ -664,7 +674,7 @@ app.state.OPENAI_MODELS = OPENAI_MODELS
 
 # Tool servers
 
-app.state.TOOL_SERVERS = []
+app.state.TOOL_SERVERS = None
 
 # Machines
 
@@ -772,7 +782,7 @@ app.add_middleware(AppHTTPMiddleware)
 app.add_middleware(
     BrowserCORSMiddleware,
     allow_origins=CORS_ALLOW_ORIGIN,
-    allow_credentials=True,
+    allow_credentials=CORS_ALLOW_ORIGIN != ['*'],
     allow_methods=['*'],
     allow_headers=['*'],
 )
@@ -806,6 +816,9 @@ app.include_router(channels.router, prefix='/api/v1/channels', tags=['channels']
 app.include_router(chats.router, prefix='/api/v1/chats', tags=['chats'])
 app.include_router(comments.router, prefix='/api/v1/comments', tags=['comments'])
 app.include_router(notes.router, prefix='/api/v1/notes', tags=['notes'])
+app.include_router(canvases.router, prefix='/api/v1/canvases', tags=['canvases'])
+app.include_router(artifacts.router, prefix='/api/v1/artifacts', tags=['artifacts'])
+app.include_router(pins.router, prefix='/api/v1/pins', tags=['pins'])
 app.include_router(search.router, prefix='/api/v1/search', tags=['search'])
 
 
@@ -834,6 +847,12 @@ app.include_router(calendar.router, prefix='/api/v1/calendars', tags=['calendars
 # SCIM 2.0 API for identity management
 if ENABLE_SCIM:
     app.include_router(scim.router, prefix='/api/v1/scim/v2', tags=['scim'])
+
+# SAML 2.0 sign-in; imported only when configured, and mounted before /oauth/{provider}/login
+if SAML_IDP_METADATA_URL:
+    from open_webui.routers import saml
+
+    app.include_router(saml.router, prefix='/oauth/saml', tags=['saml'])
 
 
 # Chat Endpoints
@@ -1124,6 +1143,7 @@ async def chat_completion(
 
         default_model_params = await Config.get('models.default_params', {}) or {}
         request_params = {key: value for key, value in (form_data.get('params') or {}).items() if value is not None}
+        form_data['params'] = request_params
         model_controls = request_params.pop('model_controls', {})
         if not isinstance(model_controls, dict):
             raise HTTPException(400, 'Model control options must be keyed by model.')
@@ -1176,6 +1196,12 @@ async def chat_completion(
             # Single-model fallback
             message_ids = [{'model_id': model_id, 'message_id': form_data.pop('id', None)}]
 
+        # 在写入多模型占位消息前检查每个目标。
+        if not BYPASS_MODEL_ACCESS_CONTROL and (user.role != 'admin' or not BYPASS_ADMIN_ACCESS_CONTROL):
+            for target_id in {item['model_id'] for item in message_ids} - {model_id}:
+                if target_model := request.app.state.MODELS.get(target_id):
+                    await check_model_access(user, target_model, get_model_info=get_entry_model_info)
+
         user_message = form_data.pop('user_message', None) or form_data.pop('parent_message', None)
         chat_id = form_data.pop('chat_id', None) or ''
         chat_variables = form_data.pop('chat_variables', None)
@@ -1192,6 +1218,7 @@ async def chat_completion(
         automation_id = form_data.pop('automation_id', None)
         from open_webui.utils.tool_permissions import resolve_tool_approval_mode
 
+        # A route must not change the tool permissions chosen for this chat.
         tool_approval_mode = await resolve_tool_approval_mode(
             entry_params.get('tool_approval_mode'),
             is_channel_chat=chat_id.startswith('channel:'),
@@ -1287,6 +1314,7 @@ async def chat_completion(
         if is_new_chat and tasks and TASKS.TITLE_GENERATION in tasks and model.get('owned_by') != 'router':
             initial_title_generation = tasks.pop(TASKS.TITLE_GENERATION)
 
+        reload_chat = bool(automation_id)
         if metadata.get('chat_id') and user:
             chat_id = metadata['chat_id']
 
@@ -1474,7 +1502,7 @@ async def chat_completion(
                                 [
                                     file_item.get('id')
                                     for file_item in user_message_files
-                                    if file_item.get('type') == 'file'
+                                    if file_item.get('type') in ('file', 'filesystem')
                                 ],
                                 user.id,
                             )
@@ -1578,7 +1606,11 @@ async def chat_completion(
                         await Chats.insert_chat_files(
                             chat_id,
                             user_message.get('id'),
-                            [file.get('id') for file in user_message_files if file.get('type') == 'file'],
+                            [
+                                file.get('id')
+                                for file in user_message_files
+                                if file.get('type') in ('file', 'filesystem')
+                            ],
                             user.id,
                         )
 
@@ -1625,6 +1657,10 @@ async def chat_completion(
                             response_meta.pop('response_ended_at', None)
                             message['meta'] = response_meta
                             message['done'] = False
+                routed = model.get('owned_by') == 'router'
+                if routed:
+                    model = await route_chat_model(request, form_data, user, metadata, model)
+                    metadata['model'] = model
                 target_id = form_data['model']
                 target = (
                     entry_model_infos[target_id]
@@ -1632,7 +1668,7 @@ async def chat_completion(
                     else await Models.get_model_by_id(target_id)
                 )
                 # 同一请求可扇出到不同协议，不能让第一个模型的默认值或能力污染其他分支。
-                params = entry_params if metadata['model_id'] == model_id else model_params(target)
+                params = entry_params if not routed and metadata['model_id'] == model_id else model_params(target)
                 controls = target.params.model_dump().get('model_controls', {}) if target else {}
                 form_data['params'] = apply_model_controls(
                     copy.deepcopy(params), controls, model_controls.get(target_id, {})
@@ -1640,6 +1676,8 @@ async def chat_completion(
                 if params.get('stream_response') is not None:
                     form_data['stream'] = params['stream_response']
                 capabilities = ((model.get('info') or {}).get('meta') or {}).get('capabilities') or {}
+                if tasks:
+                    tasks = {key: value and capabilities.get(key, True) for key, value in tasks.items()}
                 if form_data.get('stream') and capabilities.get('usage'):
                     form_data['stream_options'] = {**(form_data.get('stream_options') or {}), 'include_usage': True}
                 metadata['params'].update(
@@ -1660,7 +1698,7 @@ async def chat_completion(
                 if paused:
                     return {'status': True, 'chat_id': metadata.get('chat_id'), 'paused': True}
                 # Titled after routing, on the model the router picked.
-                if is_new_chat and tasks and TASKS.TITLE_GENERATION in tasks and model.get('owned_by') == 'router':
+                if is_new_chat and tasks and TASKS.TITLE_GENERATION in tasks and routed:
                     title_tasks = {TASKS.TITLE_GENERATION: tasks.pop(TASKS.TITLE_GENERATION)}
                     title_ctx = await build_chat_response_context(
                         request, form_data, user, model, metadata, title_tasks, []
@@ -1918,6 +1956,8 @@ async def chat_completion(
             if event_emitter:
                 folder_id = metadata.get('folder_id') or await Chats.get_chat_folder_id(chat_id, user.id)
                 await event_emitter({'type': 'chat:active', 'data': {'active': True, 'folder_id': folder_id}})
+                if reload_chat:
+                    await event_emitter({'type': 'chat:reload'})
 
         # Automation chat runs must finish before their caller records success.
         if metadata.get('automation_id'):
@@ -1953,9 +1993,8 @@ async def resolve_chat_message_tool_call(
     message_id: str,
     form_data: ResolveToolCallForm,
     user=Depends(get_verified_user),
-    db: AsyncSession = Depends(get_async_session),
 ):
-    resolution = await resolve_tool_call_output(id, message_id, form_data, user, db=db)
+    resolution = await resolve_tool_call_output(id, message_id, form_data, user)
     if resolution['resume'] is None:
         return {'status': True, 'chat_id': id, 'message_id': message_id, 'run_ids': []}
     request.state.tool_approval_resume = (id, message_id, resolution['resume'])
@@ -2090,7 +2129,7 @@ async def generate_messages(
         log.warning('Unable to count Anthropic input tokens for model %s', requested_model, exc_info=True)
 
     model_id = requested_model
-    model_info = await Models.get_model_by_id(model_id)
+    model_info = await get_model_info(request, model_id)
     if model_info and model_info.base_model_id:
         model_id = model_info.base_model_id
 
@@ -2386,12 +2425,7 @@ async def get_app_config(request: Request):
                 detail='Invalid token',
             )
         if data is not None and 'id' in data:
-            try:
-                user = await get_token_user(data, request.app.state.redis)
-            except HTTPException as e:
-                # A deleted or deactivated account gets the public config
-                if e.status_code != status.HTTP_401_UNAUTHORIZED:
-                    raise
+            user = await get_token_user(data, via_cookie=not auth_header)
 
     group_defaults = None
     if user is not None and user.role in ('admin', 'user'):
@@ -2422,6 +2456,8 @@ async def get_app_config(request: Request):
         'channels.encryption.enable',
         'teams.enable',
         'tasks.enable',
+        'canvas.enable',
+        'artifacts.enable',
         'apps.enable',
         'calendar.enable',
         'calendar.subscriptions.enable',
@@ -2465,6 +2501,8 @@ async def get_app_config(request: Request):
         'rag.file.max_size',
         'rag.file.max_count',
         'rag.full_context',
+        'rag.enable_local_model_inference',
+        'rag.embedding_engine',
         'rag.bypass_embedding_and_retrieval',
         'rag.full_context_char_threshold',
         'rag.full_text_threshold_type',
@@ -2497,6 +2535,9 @@ async def get_app_config(request: Request):
         },
         'features': {
             'slim': USE_SLIM,
+            'auth_sessions': ENABLE_BEARER_SESSIONS,
+            'browser_session_idle_timeout': BROWSER_SESSION_IDLE_SECONDS,
+            'tether': False,
             # Public: required by login/signup page pre-auth
             'auth': WEBUI_AUTH,
             'auth_trusted_header': bool(WEBUI_AUTH_TRUSTED_EMAIL_HEADER),
@@ -2524,6 +2565,7 @@ async def get_app_config(request: Request):
                     'enable_tools': ENABLE_TOOLS,
                     'enable_functions': ENABLE_FUNCTIONS,
                     'enable_tool_servers': ENABLE_TOOL_SERVERS,
+                    'enable_runtimes': False,
                     'enable_machines': ENABLE_TOOL_SERVERS
                     and any(connection.get('enabled', True) for connection in config.get('machines.connections') or []),
                     'enable_folders': config.get('folders.enable'),
@@ -2533,6 +2575,8 @@ async def get_app_config(request: Request):
                     'enable_channels': config.get('channels.enable'),
                     'enable_teams': config.get('teams.enable'),
                     'enable_tasks': config.get('tasks.enable'),
+                    'enable_canvas': config.get('canvas.enable'),
+                    'enable_artifacts': config.get('artifacts.enable'),
                     'enable_encrypted_channels': config.get('channels.encryption.enable'),
                     'enable_apps': config.get('apps.enable'),
                     'enable_calendar': config.get('calendar.enable'),
@@ -2601,6 +2645,7 @@ async def get_app_config(request: Request):
                     'max_count': config.get('rag.file.max_count'),
                     'full_context': bool(
                         config.get('rag.full_context') or config.get('rag.bypass_embedding_and_retrieval')
+                        or embedding_unavailable(config)
                     ),
                     'full_text_threshold': config.get('rag.full_context_char_threshold'),
                     'full_text_threshold_type': config.get('rag.full_text_threshold_type'),
@@ -3029,6 +3074,11 @@ async def oauth_client_callback(
     )
 
 
+@app.get('/oauth/{provider}/reauth')
+async def oauth_reauthenticate(provider: str, request: Request):
+    return await oauth_manager.handle_login(request, provider, reauthenticate=True)
+
+
 @app.get('/oauth/{provider}/login')
 async def oauth_login(provider: str, request: Request):
     return await oauth_manager.handle_login(request, provider)
@@ -3265,6 +3315,10 @@ async def get_site_branding_asset(request: Request):
         raise HTTPException(status_code=404, detail='File not found')
     return FileResponse(file_path, headers=headers)
 
+mimetypes.add_type('font/ttf', '.ttf')
+mimetypes.add_type('font/otf', '.otf')
+mimetypes.add_type('font/woff', '.woff')
+mimetypes.add_type('font/woff2', '.woff2')
 
 # Serve build-time static assets (CSS, JS, images, favicon, etc.)
 app.mount('/static', StaticFiles(directory=STATIC_DIR), name='static')

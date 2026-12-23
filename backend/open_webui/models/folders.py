@@ -66,6 +66,8 @@ class FolderNameIdResponse(BaseModel):
     created_at: int
     updated_at: int
     last_activity_at: Optional[int] = None
+    owner_name: Optional[str] = None
+    write_access: bool = False
 
 
 class SharedFolderResponse(BaseModel):

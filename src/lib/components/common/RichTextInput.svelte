@@ -2,38 +2,21 @@
 	import { marked } from 'marked';
 	import DOMPurify from 'dompurify';
 	import { toast } from 'svelte-sonner';
-	import { copyToClipboard } from '$lib/utils';
+	import { copyToClipboard, initMermaid, renderMermaidDiagram } from '$lib/utils';
 	import { equalEditorJSON } from '$lib/utils/editorJson';
 	import { rebaseInlineChips, readInlineChips, type InlineChip, type InlineChipRange } from '$lib/utils/inlineChips';
 	import InlineChipNode, {
 		inlineChipNodeName, inlineChipAttribute, readInlineChipElement, restoreInlineChipDocument
 	} from './RichTextInput/InlineChip';
 	import { mobile, skills, machineSkills } from '$lib/stores';
+	import { emptyTaskExtension } from '$lib/utils/marked/empty-task-extension';
+	import { taskListRenderer } from '$lib/utils/marked/task-list-renderer';
 
 	marked.use({
+		...emptyTaskExtension,
 		breaks: true,
 		gfm: true,
-		renderer: {
-			list(body, ordered, start) {
-				const isTaskList = body.includes('data-checked=');
-
-				if (isTaskList) {
-					return `<ul data-type="taskList">${body}</ul>`;
-				}
-
-				const type = ordered ? 'ol' : 'ul';
-				const startatt = ordered && start !== 1 ? ` start="${start}"` : '';
-				return `<${type}${startatt}>${body}</${type}>`;
-			},
-
-			listitem(text, task, checked) {
-				if (task) {
-					const checkedAttr = checked ? 'true' : 'false';
-					return `<li data-type="taskItem" data-checked="${checkedAttr}">${text}</li>`;
-				}
-				return `<li>${text}</li>`;
-			}
-		}
+		renderer: taskListRenderer
 	});
 
 	import TurndownService from 'turndown';
@@ -143,6 +126,42 @@
 		replacement: (content) => `<u>${content}</u>`
 	});
 
+	// Note nodes write Obsidian Markdown: callouts, $maths$, footnotes and ![embeds](/notes/...).
+	const dataType = (node: HTMLElement, type: string) => node.getAttribute?.('data-type') === type;
+	turndownService.addRule('callouts', {
+		filter: (node) => dataType(node, 'callout'),
+		replacement: (content, node: HTMLElement) => {
+			const collapsed = node.getAttribute('data-collapsed');
+			const fold = collapsed === 'true' ? '-' : collapsed === 'false' ? '+' : '';
+			const title = node.getAttribute('data-title');
+			const body = content.trim().replace(/^/gm, '> ');
+			return `\n> [!${node.getAttribute('data-callout') || 'note'}]${fold}${title ? ` ${title}` : ''}\n${body}\n\n`;
+		}
+	});
+	turndownService.addRule('mathInline', {
+		filter: (node) => dataType(node, 'math-inline'),
+		replacement: (_content, node: HTMLElement) => `$${node.getAttribute('data-latex') ?? ''}$`
+	});
+	turndownService.addRule('mathBlock', {
+		filter: (node) => dataType(node, 'math-block'),
+		replacement: (_content, node: HTMLElement) =>
+			`\n$$\n${node.getAttribute('data-latex') ?? ''}\n$$\n`
+	});
+	turndownService.addRule('footnoteReference', {
+		filter: (node) => dataType(node, 'footnote-reference'),
+		replacement: (_content, node: HTMLElement) => `[^${node.getAttribute('data-label')}]`
+	});
+	turndownService.addRule('footnoteDefinition', {
+		filter: (node) => dataType(node, 'footnote-definition'),
+		replacement: (content, node: HTMLElement) =>
+			`\n[^${node.getAttribute('data-label')}]: ${content.trim()}\n`
+	});
+	turndownService.addRule('noteEmbed', {
+		filter: (node) => dataType(node, 'note-embed'),
+		replacement: (content, node: HTMLElement) =>
+			`\n![${node.textContent ?? ''}](${node.getAttribute('data-href')})\n`
+	});
+
 	import { onMount, onDestroy, tick, getContext, getAllContexts } from 'svelte';
 	import { createEventDispatcher } from 'svelte';
 
@@ -160,7 +179,7 @@
 	} from 'prosemirror-model';
 	import { EditorState, Plugin, PluginKey, TextSelection, Selection } from 'prosemirror-state';
 	import { Decoration, DecorationSet } from 'prosemirror-view';
-	import { Editor, Extension, markInputRule, mergeAttributes } from '@tiptap/core';
+	import { Editor, Extension, markInputRule, markPasteRule, mergeAttributes } from '@tiptap/core';
 
 	import { AIAutocompletion, setFollowUpSuggestion } from './RichTextInput/AutoCompletion.js';
 
@@ -212,6 +231,7 @@
 	import Italic from '@tiptap/extension-italic';
 	import CodeBlockLowlight from '@tiptap/extension-code-block-lowlight';
 
+	let mermaidInstance: any = null;
 	const CopyableCodeBlock = CodeBlockLowlight.extend({
 		addNodeView() {
 			return ({ node, editor, getPos }) => {
@@ -241,10 +261,41 @@
 					}
 				};
 				dom.append(button, pre);
+				// Mermaid blocks show their diagram under the source, as Obsidian's live preview does.
+				const preview = document.createElement('div');
+				preview.className = 'not-prose mt-2 flex justify-center overflow-x-auto';
+				preview.contentEditable = 'false';
+				let current = node;
+				let rendering = 0;
+				const renderPreview = async () => {
+					const run = ++rendering;
+					if (messageInput || current.attrs.language !== 'mermaid' || !current.textContent.trim()) {
+						preview.replaceChildren();
+						return;
+					}
+					try {
+						mermaidInstance ??= await initMermaid();
+						const svg = await renderMermaidDiagram(mermaidInstance, current.textContent);
+						if (run === rendering) preview.innerHTML = svg;
+					} catch {
+						if (run === rendering) preview.replaceChildren();
+					}
+				};
+				dom.append(preview);
+				renderPreview();
 				return {
 					dom,
 					contentDOM: contentDOM as HTMLElement,
-					stopEvent: (event) => button.contains(event.target as globalThis.Node)
+					update: (updated) => {
+						if (updated.type !== current.type || updated.attrs.language !== current.attrs.language)
+							return false;
+						const changed = updated.textContent !== current.textContent;
+						current = updated;
+						if (changed) renderPreview();
+						return true;
+					},
+					stopEvent: (event) => button.contains(event.target as globalThis.Node),
+					ignoreMutation: (mutation) => preview.contains(mutation.target)
 				};
 			};
 		}
@@ -253,11 +304,20 @@
 	// Use lookbehind so the backtick rule does not capture and delete the preceding character.
 	// Upstream fix: https://github.com/ueberdosis/tiptap/pull/7124
 	const backtickInputRegex = /(?<=\s|^)`([^`]+)`(?!`)$/;
+	const backtickPasteRegex = /(?<!`)`([^`]+)`(?!`)/g;
 	const FixedCode = Code.extend({
 		addInputRules() {
 			return [
 				markInputRule({
 					find: backtickInputRegex,
+					type: this.type
+				})
+			];
+		},
+		addPasteRules() {
+			return [
+				markPasteRule({
+					find: backtickPasteRegex,
 					type: this.type
 				})
 			];
@@ -303,8 +363,8 @@
 	export let editor: Editor | null = null;
 	$: eventDispatch('editor', editor);
 
-	export let socket = null;
-	export let user = null;
+	export let socket: import('socket.io-client').Socket | null = null;
+	export let user: import('$lib/stores').SessionUser | null | undefined = null;
 	export let files = [];
 
 	export let documentId = '';
@@ -390,24 +450,33 @@
 	};
 
 	// Plain-text mode keeps inline entities from the clipboard's HTML.
-	const plainInlineEntityPaste = (slice: Slice, schema: Schema): Fragment | null => {
-		const nodes: Node[] = [];
+	const plainInlineEntityPaste = (slice: Slice, schema: Schema): Slice | null => {
+		const lines: Node[][] = [[]];
 		let hasInlineEntity = false;
 		let firstBlock = true;
 		slice.content.descendants((node) => {
 			if (node.isTextblock) {
-				if (!firstBlock) nodes.push(schema.nodes.hardBreak.create());
+				if (!firstBlock) lines.push([]);
 				firstBlock = false;
 			}
 			if (node.type.name === 'mention' || node.type.name === inlineChipNodeName) {
 				hasInlineEntity = true;
-				nodes.push(node.mark([]));
+				lines[lines.length - 1].push(node.mark([]));
 				return false;
 			}
-			if (node.isText) nodes.push(schema.text(node.text!));
-			else if (node.type.name === 'hardBreak') nodes.push(node.mark([]));
+			if (node.isText) lines[lines.length - 1].push(schema.text(node.text!));
+			else if (node.type.name === 'hardBreak') lines.push([]);
 		});
-		return hasInlineEntity ? Fragment.fromArray(nodes) : null;
+		if (!hasInlineEntity) return null;
+		const paragraphs = lines.map((nodes) => schema.nodes.paragraph.create(null, nodes));
+		return new Slice(Fragment.fromArray(paragraphs), 1, 1);
+	};
+
+	const plainTextPaste = (text: string, schema: Schema): Slice => {
+		const paragraphs = text
+			.split('\n')
+			.map((line) => schema.nodes.paragraph.create(null, line ? schema.text(line) : undefined));
+		return new Slice(Fragment.fromArray(paragraphs), 1, 1);
 	};
 
 	export let onSelectionUpdate = (e) => {};
@@ -441,6 +510,8 @@
 	export let largeTextAsFile = false;
 	export let insertPromptAsRichText = false;
 	export let floatingMenuPlacement = 'bottom-start';
+	/** The toolbar on an empty line; off, it shows only for a selection. */
+	export let floatingMenu = true;
 
 	// Avoid opening the mobile keyboard.
 	$: suppressAutoFocus = messageInput && ($mobile || !autofocus);
@@ -502,6 +573,9 @@
 		else
 			editor.commands.focus(Math.min(target.cursor_position ?? 0, editor.state.doc.content.size));
 	}
+	/** Markdown for editor HTML, as this input writes it, for content made outside the editor. */
+	export const htmlToMarkdown = (html: string) => turndownService.turndown(html);
+
 	export const flush = async () => {
 		await tick();
 		await provider?.flush();
@@ -586,6 +660,7 @@
 			const htmlContent = DOMPurify.sanitize(
 				marked
 					.parse(text, {
+						async: false,
 						breaks: true,
 						gfm: true
 					})
@@ -1176,34 +1251,42 @@
 									return view.hasFocus() && from !== to;
 								}
 							}),
-							MountedFloatingMenu.configure({
-								element: floatingMenuElement,
-								appendTo: formattingMenuContainer,
-								options: {
-									strategy: 'fixed',
-									placement: floatingMenuPlacement,
-									offset: 4
-								},
-								shouldShow: ({ editor, view, state, oldState }) => {
-									// safety check
-									if (!editor || !editor.view || editor.isDestroyed) {
-										return false;
-									}
-									const { selection } = state;
-									const { $anchor, empty } = selection;
-									const isRootDepth = $anchor.depth === 1;
-									const isEmptyTextBlock =
-										$anchor.parent.isTextblock &&
-										!$anchor.parent.type.spec.code &&
-										!$anchor.parent.textContent &&
-										$anchor.parent.childCount === 0;
+							...(floatingMenu
+								? [
+										MountedFloatingMenu.configure({
+											element: floatingMenuElement,
+											appendTo: formattingMenuContainer,
+											options: {
+												strategy: 'fixed',
+												placement: floatingMenuPlacement,
+												offset: 4
+											},
+											shouldShow: ({ editor, view, state, oldState }) => {
+												// safety check
+												if (!editor || !editor.view || editor.isDestroyed) {
+													return false;
+												}
+												const { selection } = state;
+												const { $anchor, empty } = selection;
+												const isRootDepth = $anchor.depth === 1;
+												const isEmptyTextBlock =
+													$anchor.parent.isTextblock &&
+													!$anchor.parent.type.spec.code &&
+													!$anchor.parent.textContent &&
+													$anchor.parent.childCount === 0;
 
-									// Only show on empty paragraphs at root depth
-									return (
-										view.hasFocus() && empty && isRootDepth && isEmptyTextBlock && editor.isEditable
-									);
-								}
-							})
+												// Only show on empty paragraphs at root depth
+												return (
+													view.hasFocus() &&
+													empty &&
+													isRootDepth &&
+													isEmptyTextBlock &&
+													editor.isEditable
+												);
+											}
+										})
+									]
+								: [])
 						]
 					: []),
 				...(collaboration && provider ? [provider.getEditorExtension()] : [])
@@ -1295,6 +1378,16 @@
 								// Swallow the drop — let the parent handler deal with it
 								return true;
 							}
+							// A note dragged from the notes list links to it where it lands.
+							if (data.type === 'note' && data.id) {
+								const noteLink = view.state.schema.nodes.noteLink;
+								const pos = view.posAtCoords({ left: event.clientX, top: event.clientY })?.pos;
+								if (noteLink && pos !== undefined && editable) {
+									event.preventDefault();
+									view.dispatch(view.state.tr.insert(pos, noteLink.create({ noteId: data.id })));
+								}
+								return true;
+							}
 						} catch (_) {
 							// Not JSON, let ProseMirror handle normally
 						}
@@ -1322,29 +1415,16 @@
 						if (inlineEntities) {
 							dispatch(
 								state.tr
-									.replaceWith(state.selection.from, state.selection.to, inlineEntities)
+									.replaceSelection(inlineEntities)
 									.setMeta('paste', true)
 									.scrollIntoView()
 							);
 							return true;
 						}
 
-						const lines = plainText.split('\n');
-						const nodes = [];
-
-						lines.forEach((line, index) => {
-							if (index > 0) {
-								nodes.push(state.schema.nodes.hardBreak.create());
-							}
-							if (line.length > 0) {
-								nodes.push(state.schema.text(line));
-							}
-						});
-
-						const fragment = Fragment.fromArray(nodes);
 						dispatch(
 							state.tr
-								.replaceWith(state.selection.from, state.selection.to, fragment)
+								.replaceSelection(plainTextPaste(plainText, state.schema))
 								.setMeta('paste', true)
 								.scrollIntoView()
 						);
@@ -1366,27 +1446,16 @@
 					beforeinput: (view, event) => {
 						// Workaround for Gboard's clipboard suggestion strip which sends
 						// multi-line pastes as 'insertText' rather than a standard paste event.
-						// Manually insert with hard breaks to preserve multi-line formatting.
 						const isAndroid = /Android/i.test(navigator.userAgent);
 						if (isAndroid && event.inputType === 'insertText' && event.data?.includes('\n')) {
 							event.preventDefault();
 
 							const { state, dispatch } = view;
-							const { from, to } = state.selection;
-							const lines = event.data.split('\n');
-							const nodes = [];
-
-							lines.forEach((line, index) => {
-								if (index > 0) {
-									nodes.push(state.schema.nodes.hardBreak.create());
-								}
-								if (line.length > 0) {
-									nodes.push(state.schema.text(line));
-								}
-							});
-
-							const fragment = Fragment.fromArray(nodes);
-							dispatch(state.tr.replaceWith(from, to, fragment).scrollIntoView());
+							const plainText = event.data.replace(/\r\n/g, '\n');
+							const tr = state.selection.$from.parent.type.spec.code
+								? state.tr.insertText(plainText)
+								: state.tr.replaceSelection(plainTextPaste(plainText, state.schema));
+							dispatch(tr.scrollIntoView());
 							return true;
 						}
 						return false;
@@ -1513,25 +1582,13 @@
 											!navigator.userAgent.includes('Version'))); // iOS WebView (in-app browsers)
 
 								if (isMobile && isWebView && plainText.includes('\n')) {
-									// Manually deconstruct the pasted text and insert it with hard breaks
-									// to preserve the multi-line formatting.
 									const { state, dispatch } = view;
-									const { from, to } = state.selection;
-
-									const lines = plainText.split('\n');
-									const nodes = [];
-
-									lines.forEach((line, index) => {
-										if (index > 0) {
-											nodes.push(state.schema.nodes.hardBreak.create());
-										}
-										if (line.length > 0) {
-											nodes.push(state.schema.text(line));
-										}
-									});
-
-									const fragment = Fragment.fromArray(nodes);
-									const tr = state.tr.replaceWith(from, to, fragment).setMeta('paste', true);
+									const normalizedText = plainText.replace(/\r\n/g, '\n');
+									const tr = (
+										state.selection.$from.parent.type.spec.code
+											? state.tr.insertText(normalizedText)
+											: state.tr.replaceSelection(plainTextPaste(normalizedText, state.schema))
+									).setMeta('paste', true);
 									dispatch(tr.scrollIntoView());
 									event.preventDefault();
 									return true;

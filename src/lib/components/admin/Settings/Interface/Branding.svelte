@@ -1,4 +1,5 @@
 <script lang="ts">
+	import { getAccessToken } from '$lib/stores/session';
 	import { getContext, onDestroy } from 'svelte';
 	import { toast } from 'svelte-sonner';
 	import { WEBUI_BASE_URL } from '$lib/constants';
@@ -56,7 +57,7 @@
 		uploading = true;
 		uploadController = new AbortController();
 		try {
-			const result = await uploadInterfaceLogo(localStorage.token, file, uploadController.signal);
+			const result = await uploadInterfaceLogo(getAccessToken(), file, uploadController.signal);
 			if (!disposed) value = { ...value, logo_url: result.url };
 		} catch (error) {
 			if (!disposed) toast.error(Array.isArray(error) ? error.map((entry) => entry.msg).join('\n') : String(error));

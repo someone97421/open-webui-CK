@@ -49,7 +49,12 @@ fi
 
 # Ollama (bundled docker image)
 
-if [[ "${USE_OLLAMA_DOCKER,,}" == "true" ]]; then
+# 内置服务由容器入口管理，仅在显式锁定开启时启动，避免绕过管理页的关闭状态。
+: "${ENABLE_LOCAL_MODEL_INFERENCE:=}" "${USE_LOCAL_INFERENCE_DOCKER:=}"
+if [[ "${USE_OLLAMA_DOCKER,,}" == "true" && "${USE_LOCAL_INFERENCE_DOCKER,,}" == "true" &&
+      "${USE_SLIM_DOCKER,,}" != "true" && "${ENABLE_LOCAL_MODEL_INFERENCE,,}" == "true" ]]; then
+  echo "WARNING: the :ollama image is deprecated and will stop being published in a future release." >&2
+  echo "Run Ollama as its own container." >&2
   echo "Starting bundled ollama serve..."
   ollama serve &
 fi

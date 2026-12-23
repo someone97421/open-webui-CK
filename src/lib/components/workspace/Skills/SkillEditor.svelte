@@ -1,4 +1,5 @@
 <script lang="ts">
+	import { getAccessToken } from '$lib/stores/session';
 	import { getPageContext, onTabLeave } from '$lib/utils/page';
 	const { goto, tab: pageTab } = getPageContext();
 
@@ -121,12 +122,12 @@
 		historyLoading = true;
 		historyError = false;
 		try {
-			history = await getSkillHistory(localStorage.token, id, historyPage);
+			history = await getSkillHistory(getAccessToken(), id, historyPage);
 			currentHistoryEntry =
 				history.find((entry) => entry.id === currentVersionId) ||
 				(currentHistoryEntry?.id === currentVersionId
 					? currentHistoryEntry
-					: await getSkillVersion(localStorage.token, id, currentVersionId!));
+					: await getSkillVersion(getAccessToken(), id, currentVersionId!));
 		} catch (error) {
 			historyError = true;
 			toast.error(skillError(error));
@@ -142,7 +143,7 @@
 		if (disabled || loading || !deleteVersionId || deleteVersionId === currentVersionId) return;
 		loading = true;
 		try {
-			await deleteSkillHistoryVersion(localStorage.token, id, deleteVersionId);
+			await deleteSkillHistoryVersion(getAccessToken(), id, deleteVersionId);
 			if (versionId === deleteVersionId) await reload();
 			historyPage = 1;
 			await loadHistory();
@@ -161,7 +162,7 @@
 		try {
 			const result = await (
 				await skillRequest(
-					localStorage.token,
+					getAccessToken(),
 					`/id/${id}/history/diff?${new URLSearchParams({ from_id: fromId, to_id: toId })}`
 				)
 			).json();
@@ -175,7 +176,7 @@
 	};
 	const selectVersion = async (selected: string) => {
 		try {
-			const entry = await getSkillVersion(localStorage.token, id, selected);
+			const entry = await getSkillVersion(getAccessToken(), id, selected);
 			name = entry.snapshot.name;
 			description = entry.snapshot.description || '';
 			meta = normalizeMeta(entry.snapshot.meta || {});
@@ -190,7 +191,7 @@
 	};
 	const reload = async () => {
 		try {
-			const latest = terminal ? await getSkillPackage(localStorage.token, id, packageContext) : await getSkillById(localStorage.token, id);
+			const latest = terminal ? await getSkillPackage(getAccessToken(), id, packageContext) : await getSkillById(getAccessToken(), id);
 			currentVersionId = latest.version_id;
 			if (terminal) {
 				skill = latest;
@@ -211,7 +212,7 @@
 		loading = true;
 		try {
 			const updated = await setProductionSkillVersion(
-				localStorage.token,
+				getAccessToken(),
 				id,
 				versionId!,
 				currentVersionId!
@@ -232,7 +233,7 @@
 	const exportVersion = async (format: 'json' | 'zip' | 'skill') => {
 		try {
 			saveAs(
-				terminal ? await exportSkillPackage(localStorage.token, id, format, packageContext) : await exportSkillBundle(localStorage.token, format, [id], versionId!),
+				terminal ? await exportSkillPackage(getAccessToken(), id, format, packageContext) : await exportSkillBundle(getAccessToken(), format, [id], versionId!),
 				`${terminal ? name : id}-${versionId?.slice(0, 7)}.${format}`
 			);
 		} catch (error) {
@@ -242,7 +243,7 @@
 	const saveCopy = async () => {
 		try {
 			const suffix = uuidv4().slice(0, 7);
-			const result = await createSkillPackage(localStorage.token, {
+			const result = await createSkillPackage(getAccessToken(), {
 				id: `${slugify(name)}-${suffix}`,
 				name: `${name} (${suffix})`,
 				description,
@@ -367,7 +368,7 @@
 	onChange={async () => {
 		if (edit && skill?.id) {
 			try {
-				const saved = await updateSkillAccessGrants(localStorage.token, skill.id, accessGrants);
+				const saved = await updateSkillAccessGrants(getAccessToken(), skill.id, accessGrants);
 				savedAccessGrants = structuredClone(saved.access_grants);
 				toast.success($i18n.t('Saved'));
 			} catch (error) {
@@ -508,7 +509,7 @@
 							try {
 								return await (
 									await skillRequest(
-										localStorage.token,
+										getAccessToken(),
 										`/id/${id}/history/diff/file?${new URLSearchParams({ from_id: historyDiff.fromId, to_id: historyDiff.toId, path })}`
 									)
 								).json();

@@ -81,7 +81,7 @@ export const createNewChat = async (
 		headers: {
 			Accept: 'application/json',
 			'Content-Type': 'application/json',
-			authorization: `Bearer ${token}`
+			...(token && { authorization: `Bearer ${token}` })
 		},
 		body: JSON.stringify({
 			chat: chat,
@@ -179,7 +179,7 @@ export const importChats = async (token: string, chats: object[]) => {
 		headers: {
 			Accept: 'application/json',
 			'Content-Type': 'application/json',
-			authorization: `Bearer ${token}`
+			...(token && { authorization: `Bearer ${token}` })
 		},
 		body: JSON.stringify({
 			chats
@@ -599,7 +599,7 @@ export const getChatsByFolderId = async (token: string, folderId: string) => {
 
 export const getRecentProjectChatId = async (token: string, folderId: string): Promise<string | null> => {
 	const res = await fetch(`${WEBUI_API_BASE_URL}/chats/folder/${folderId}/recent`, {
-		headers: { authorization: `Bearer ${token}` }
+		headers: { ...(token && { authorization: `Bearer ${token}` }) }
 	});
 	if (!res.ok) throw getErrorDetail(await res.json());
 	return res.json();
@@ -1173,7 +1173,7 @@ export const promoteQuickChat = async (
 ) => {
 	const res = await fetch(`${WEBUI_API_BASE_URL}/chats/${id}/auto-project`, {
 		method: 'POST',
-		headers: { 'Content-Type': 'application/json', authorization: `Bearer ${token}` },
+		headers: { 'Content-Type': 'application/json', ...(token && { authorization: `Bearer ${token}` }) },
 		body: JSON.stringify(data)
 	});
 	if (!res.ok) throw getErrorDetail(await res.json());
@@ -1183,7 +1183,7 @@ export const promoteQuickChat = async (
 export const continueChatInProject = async (token: string, id: string) => {
 	const res = await fetch(`${WEBUI_API_BASE_URL}/chats/${id}/continue-in-project`, {
 		method: 'POST',
-		headers: { 'Content-Type': 'application/json', authorization: `Bearer ${token}` },
+		headers: { 'Content-Type': 'application/json', ...(token && { authorization: `Bearer ${token}` }) },
 		body: '{}'
 	});
 	if (!res.ok) throw getErrorDetail(await res.json());
@@ -1541,7 +1541,7 @@ export const resolveChatMessageToolCall = async (
 export type ChatChild = {
 	id: string;
 	title: string;
-	type: 'subagent' | 'timer';
+	type: 'subagent' | 'process' | 'timer';
 	status: 'waiting' | 'running' | 'scheduled' | 'done';
 	created_at: number;
 	due_at: number | null;
@@ -1551,7 +1551,7 @@ export const getChatChildren = async (token: string, id: string): Promise<ChatCh
 	const res = await fetch(`${WEBUI_API_BASE_URL}/chats/${id}/children`, {
 		headers: {
 			Accept: 'application/json',
-			authorization: `Bearer ${token}`
+			...(token && { authorization: `Bearer ${token}` })
 		}
 	});
 	if (!res.ok) throw getErrorDetail(await res.json());
@@ -1883,7 +1883,7 @@ export const downloadChatStats = async (
 		method: 'GET',
 		headers: {
 			'Content-Type': 'application/json',
-			Authorization: `Bearer ${token}`
+			...(token && { Authorization: `Bearer ${token}` })
 		}
 	}).catch((err) => {
 		console.error(err);

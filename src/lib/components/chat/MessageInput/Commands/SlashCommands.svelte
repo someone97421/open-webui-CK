@@ -1,4 +1,5 @@
 <script lang="ts">
+	import { getAccessToken } from '$lib/stores/session';
 	import { resolveLocalizedResource } from '$lib/utils/localizedContent';
 	import { getContext, onDestroy } from 'svelte';
 	import { readable, type Readable } from 'svelte/store';
@@ -119,11 +120,11 @@
 	const cancelSearch = () => skillRequest?.abort();
 	const getItems = async () => {
 		const policy = $attachmentPolicy;
-		const request = readMenuSkills(localStorage.token, policy, query, (items) => {
+		const request = readMenuSkills(getAccessToken(), policy, query, (items) => {
 			skills = items.filter((skill) => skillAvailable(skill, policy.mode, policy.capabilities, policy.machineAvailable));
 		});
 		skillRequest = request;
-		const promptRes = await getPrompts(localStorage.token).catch(() => null);
+		const promptRes = await getPrompts(getAccessToken()).catch(() => null);
 		if (!request.signal.aborted && promptRes) prompts = promptRes;
 	};
 

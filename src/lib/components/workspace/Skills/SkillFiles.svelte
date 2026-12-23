@@ -1,4 +1,5 @@
 <script lang="ts">
+	import { getAccessToken } from '$lib/stores/session';
 	import { getPageContext } from '$lib/utils/page';
 	const { active } = getPageContext();
 	import { v4 as uuidv4 } from 'uuid';
@@ -200,7 +201,7 @@
 					: file.content
 			]);
 		if (file.upload) return file.upload;
-		return readFile ? readFile(file.sourcePath || file.path) : getSkillFile(localStorage.token, skillId, versionId!, file.sourcePath || file.path);
+		return readFile ? readFile(file.sourcePath || file.path) : getSkillFile(getAccessToken(), skillId, versionId!, file.sourcePath || file.path);
 	};
 	const resolveRelative = (href: string, base: string) => {
 		if (/^[a-z][a-z0-9+.-]*:/i.test(href) || href.startsWith('/') || href.startsWith('#'))
@@ -309,7 +310,7 @@
 		const key = loadKey;
 		try {
 			if (listFiles || versionId) {
-				const result = listFiles ? await listFiles() : await getSkillFiles(localStorage.token, skillId, versionId!);
+				const result = listFiles ? await listFiles() : await getSkillFiles(getAccessToken(), skillId, versionId!);
 				if (key !== loadKey) return;
 				files = result.files.map((file: SkillFileSummary) => ({ ...file, sourcePath: file.path }));
 			} else
@@ -526,7 +527,7 @@
 		// Reconcile structural edits against original paths. New draft files never reach the server until save.
 		const original = new Set(files.map((f) => f.sourcePath).filter(Boolean));
 		const baseline = listFiles || versionId
-			? (listFiles ? await listFiles() : await getSkillFiles(localStorage.token, skillId, versionId!)).files
+			? (listFiles ? await listFiles() : await getSkillFiles(getAccessToken(), skillId, versionId!)).files
 			: [];
 		const changes: SkillFileOperation[] = baseline
 			.filter((f: SkillFileSummary) => !original.has(f.path) && f.path !== 'SKILL.md')
@@ -743,7 +744,7 @@
 			class="flex h-7 items-center gap-1.5 pe-2"
 			style:padding-left={`${26 + currentPath.split('/').filter(Boolean).length * 16}px`}
 		>
-			<FileTypeIcon name={newName} type={creating} size={14} />
+			<FileTypeIcon name={newName} type={creating} class="size-3.5" />
 			<input
 				bind:this={newNameInput}
 				bind:value={newName}

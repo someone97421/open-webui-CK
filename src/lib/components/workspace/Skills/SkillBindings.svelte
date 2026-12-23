@@ -1,4 +1,5 @@
 <script lang="ts">
+	import { getAccessToken } from '$lib/stores/session';
 	import { onMount } from 'svelte';
 	import { toast } from 'svelte-sonner';
 	import Switch from '$lib/components/common/Switch.svelte';
@@ -21,7 +22,7 @@
 	const load = async () => {
 		loading = true;
 		error = '';
-		try { items = (await getSkillBindings(localStorage.token, skillId)).items; }
+		try { items = (await getSkillBindings(getAccessToken(), skillId)).items; }
 		catch (err) { error = skillError(err); }
 		finally { loading = false; }
 	};
@@ -40,7 +41,7 @@
 		if (pending || reason(item)) return;
 		pending = item.id;
 		try {
-			await setSkillBinding(localStorage.token, item.id, skillId, !item.bound);
+			await setSkillBinding(getAccessToken(), item.id, skillId, !item.bound);
 			await load();
 		} catch (err) { toast.error(skillError(err)); }
 		finally { pending = ''; }

@@ -1,4 +1,5 @@
 <script lang="ts">
+	import { getAccessToken } from '$lib/stores/session';
 	import {
 		getBackendConfig,
 		getModels,
@@ -54,8 +55,6 @@
 		TITLE_GENERATION_PROMPT_TEMPLATE: $i18n.t(
 			'settings.admin.interface.titleGenerationPrompt.label'
 		),
-		ENABLE_VOICE_MODE_PROMPT: $i18n.t('settings.admin.interface.voiceModePrompt.label'),
-		VOICE_MODE_PROMPT_TEMPLATE: $i18n.t('settings.admin.interface.promptTemplate.label'),
 		ENABLE_FOLLOW_UP_GENERATION: $i18n.t('settings.admin.interface.followUpGeneration.label'),
 		FOLLOW_UP_GENERATION_PROMPT_TEMPLATE: $i18n.t(
 			'settings.admin.interface.followUpGenerationPrompt.label'
@@ -130,7 +129,7 @@
 		if (saving) return;
 		saving = true;
 		try {
-			systemModelConfig = await updateSystemModelConfig(localStorage.token, {
+			systemModelConfig = await updateSystemModelConfig(getAccessToken(), {
 				...systemModelConfig,
 				SYSTEM_MODEL_PARAMS: configuredParams(systemModelConfig.SYSTEM_MODEL_PARAMS)
 			});
@@ -154,9 +153,9 @@
 	onMount(async () => {
 		try {
 			[systemModelConfig, workspaceModels, baseModels] = await Promise.all([
-				getSystemModelConfig(localStorage.token),
-				getBaseModels(localStorage.token),
-				getModels(localStorage.token)
+				getSystemModelConfig(getAccessToken()),
+				getBaseModels(getAccessToken()),
+				getModels(getAccessToken())
 			]);
 			systemModelConfig.SYSTEM_MODEL_PARAMS = systemModelConfig.SYSTEM_MODEL_PARAMS ?? {};
 			baseModels = baseModels.filter((model: any) => !isMachine(model.owned_by));
@@ -483,31 +482,6 @@
 						placeholder={$i18n.t('Leave empty to use the default prompt, or enter a custom prompt')}
 					/>
 				</AdminSettingField>
-				<AdminSettingRow
-					label={$i18n.t('settings.admin.interface.voiceModePrompt.label')}
-					description={$i18n.t('settings.admin.interface.voiceModePrompt.description')}
-					let:labelId
-				>
-					<Switch
-						bind:state={systemModelConfig.ENABLE_VOICE_MODE_PROMPT}
-						ariaLabelledbyId={labelId}
-					/>
-				</AdminSettingRow>
-				{#if systemModelConfig.ENABLE_VOICE_MODE_PROMPT}
-					<AdminSettingField
-						label={$i18n.t('settings.admin.interface.promptTemplate.label')}
-						description={$i18n.t('settings.admin.interface.promptTemplate.description')}
-					>
-						<Textarea
-							className={textareaClass}
-							bind:value={systemModelConfig.VOICE_MODE_PROMPT_TEMPLATE}
-							maxSize={300}
-							placeholder={$i18n.t(
-								'Leave empty to use the default prompt, or enter a custom prompt'
-							)}
-						/>
-					</AdminSettingField>
-				{/if}
 				<AdminSettingField
 					label={$i18n.t('settings.admin.interface.toolsFunctionCallingPrompt.label')}
 					description={$i18n.t('settings.admin.interface.toolsFunctionCallingPrompt.description')}

@@ -1,4 +1,5 @@
 <script lang="ts">
+	import { getAccessToken } from '$lib/stores/session';
 	import { onMount } from 'svelte';
 	import { page } from '$app/stores';
 	import { getMachines, type MachineServer } from '$lib/apis/machines';
@@ -45,8 +46,8 @@
 			chat_id: params.get('chat_id') || context.chat_id
 		};
 		const results = await Promise.allSettled([
-			getMachines(localStorage.token), getFolders(localStorage.token),
-			getChatList(localStorage.token, null, true, true)
+			getMachines(getAccessToken()), getFolders(getAccessToken()),
+			getChatList(getAccessToken(), null, true, true)
 		]);
 		if (results[0].status === 'fulfilled') servers = results[0].value;
 		else error = '无法读取 Terminal 位置';

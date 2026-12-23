@@ -130,7 +130,7 @@
 					: $i18n.t('Refresh')}
 				class="flex size-6 shrink-0 items-center justify-center rounded-lg text-base-500 transition hover:text-base-700 dark:text-base-400 dark:hover:text-base-200 disabled:opacity-50"
 			>
-				<Icon name="refresh" size={12} />
+				<Icon name="refresh" class="size-3" />
 			</button>
 			<button
 				type="button"

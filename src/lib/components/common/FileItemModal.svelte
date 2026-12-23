@@ -1,4 +1,5 @@
 <script lang="ts">
+	import { getAccessToken } from '$lib/stores/session';
 	import type { WorkBook } from 'xlsx';
 	import { isInlineMedia, mediaContentType } from '$lib/utils/mediaAttachments';
 	import ExcelPreview from './ExcelPreview.svelte';
@@ -58,6 +59,8 @@
 	let pptxSlides: string[] = [];
 	let pptxCurrentSlide = 0;
 	let pptxError = false;
+
+	let fileContent = '';
 
 	let panzoomRef: PanzoomContainer;
 	const resetImageView = () => {
@@ -185,7 +188,7 @@
 		if (item?.type === 'collection') {
 			loading = true;
 
-			const knowledge = await getKnowledgeById(localStorage.token, item.id).catch((e) => {
+			const knowledge = await getKnowledgeById(getAccessToken(), item.id).catch((e) => {
 				console.error('Error fetching knowledge base:', e);
 				return null;
 			});
@@ -198,7 +201,7 @@
 		} else if (item?.type === 'file' && item.id) {
 			loading = true;
 
-			const file = await getFileById(localStorage.token, item.id).catch((e) => {
+			const file = await getFileById(getAccessToken(), item.id).catch((e) => {
 				console.error('Error fetching file:', e);
 				return null;
 			});
@@ -216,6 +219,11 @@
 			}
 			if (isPptx) {
 				await loadPptxContent();
+			}
+			if ((isMarkdown || isCode) && !item?.file?.data?.content) {
+				fileContent = await getFileContentById(item.id)
+					.then((data) => new TextDecoder().decode(data))
+					.catch(() => '');
 			}
 
 			loading = false;
@@ -483,7 +491,7 @@
 					{:else if isCode}
 						<div class="max-h-[60vh] overflow-scroll scrollbar-hidden text-sm relative">
 							<CodeBlock
-								code={item.file.data.content}
+								code={item.file.data.content || fileContent}
 								lang={item.name.split('.').pop()}
 								token={null}
 								edit={false}
@@ -493,7 +501,10 @@
 						</div>
 					{:else if isMarkdown}
 						<div class="max-h-[60vh] overflow-scroll scrollbar-hidden">
-							<MarkdownDocument content={item.file.data.content} id="markdown-viewer" />
+							<MarkdownDocument
+								content={item.file.data.content || fileContent}
+								id="markdown-viewer"
+							/>
 						</div>
 					{:else if isDocx}
 						{#if docxError}

@@ -1,5 +1,6 @@
 import datetime as dt
 import importlib.metadata
+import importlib.util
 import json
 import logging
 import os
@@ -10,8 +11,9 @@ import sys
 import threading
 import traceback
 from contextlib import nullcontext
+from functools import cache
 from pathlib import Path
-from typing import Any, Optional
+from typing import Any
 from uuid import uuid4
 
 import markdown
@@ -50,33 +52,36 @@ os.environ.update(
 DOCKER = os.getenv('DOCKER', 'False').lower() == 'true'
 USE_SLIM = os.getenv('USE_SLIM_DOCKER', 'False').lower() == 'true'
 
-USE_CUDA = os.getenv('USE_CUDA_DOCKER', 'false')
-DEVICE_TYPE = 'cpu'
-_cuda_error: Optional[str] = None
+LOCAL_INFERENCE_AVAILABLE = (
+    not USE_SLIM
+    and os.getenv('USE_LOCAL_INFERENCE_DOCKER', 'true').lower() == 'true'
+    and all(
+        importlib.util.find_spec(module) is not None
+        for module in ('torch', 'sentence_transformers', 'transformers', 'rapidocr')
+    )
+)
+LOCAL_INFERENCE_OVERRIDE = (
+    os.environ['ENABLE_LOCAL_MODEL_INFERENCE'].lower() == 'true'
+    if 'ENABLE_LOCAL_MODEL_INFERENCE' in os.environ else None
+)
 
-if not USE_SLIM and USE_CUDA.lower() == 'true':
-    try:
-        import torch  # noqa: E402
 
-        if not torch.cuda.is_available():
-            raise RuntimeError('CUDA not available')
-        DEVICE_TYPE = 'cuda'
-    except Exception as exc:
-        _cuda_error = f'CUDA unavailable (USE_CUDA_DOCKER=true), falling back to CPU: {exc}'
-        os.environ['USE_CUDA_DOCKER'] = 'false'
-        USE_CUDA = 'false'
+# 读取持久化开关之前不导入 torch，也不初始化 GPU。
+@cache
+def local_inference_device() -> str:
+    import torch
 
-if not USE_SLIM and sys.platform == 'darwin' and DEVICE_TYPE == 'cpu':
-    try:
-        import torch  # noqa: E402
+    if os.getenv('USE_CUDA_DOCKER', 'false').lower() == 'true':
+        if torch.cuda.is_available():
+            return 'cuda'
+        log.warning('CUDA unavailable, falling back to CPU')
+    if sys.platform == 'darwin' and torch.backends.mps.is_available() and torch.backends.mps.is_built():
+        return 'mps'
+    return 'cpu'
 
-        if torch.backends.mps.is_available() and torch.backends.mps.is_built():
-            DEVICE_TYPE = 'mps'
-    except Exception:
-        pass
 
-# Torch MPS inference is not thread-safe and a concurrent call kills the whole process.
-MPS_INFERENCE_LOCK = threading.Lock() if DEVICE_TYPE == 'mps' else nullcontext()
+# MPS 并发推理可能导致进程崩溃。
+MPS_INFERENCE_LOCK = threading.Lock() if sys.platform == 'darwin' else nullcontext()
 
 # Logging
 
@@ -130,10 +135,6 @@ else:
 log = logging.getLogger(__name__)
 log.info('GLOBAL_LOG_LEVEL: %s', GLOBAL_LOG_LEVEL)
 
-if _cuda_error:
-    log.error(_cuda_error)
-    _cuda_error = None
-
 SRC_LOG_LEVELS = {}  # Legacy variable, do not remove
 
 # ENV (dev,test,prod)
@@ -158,15 +159,17 @@ INSTANCE_ID = os.getenv('INSTANCE_ID', str(uuid4()))
 
 ENABLE_DB_MIGRATIONS = os.getenv('ENABLE_DB_MIGRATIONS', 'True').lower() == 'true'
 
-# Swap the JSON encoder/decoder used across the app (HTTP request bodies, JSONResponse
-# bodies, upstream provider responses, socket.io payloads) from the stdlib `json` module
-# to orjson. Faster, but stricter: see open_webui/utils/json_codec.py for the differences.
-ENABLE_ORJSON = os.getenv('ENABLE_ORJSON', 'True').lower() == 'true'
+# Parse JSON across the app (HTTP request bodies, upstream provider responses, socket.io
+# payloads, DB JSON columns) with jiter instead of the stdlib `json` module. Serializing
+# stays stdlib either way: see open_webui/utils/json_codec.py.
+ENABLE_JITER = os.getenv('ENABLE_JITER', 'True').lower() == 'true'
 
 
 # Function to parse each section
 def parse_section(section):
     items = []
+    if section is None:
+        return items
     for li in section.find_all('li'):
         # Extract raw HTML string
         raw_html = str(li)
@@ -190,6 +193,9 @@ try:
 
 except Exception:
     changelog_content = (pkgutil.get_data('open_webui', 'CHANGELOG.md') or b'').decode()
+
+# Keep the file header and the five versions the popup shows
+changelog_content = '\n## ['.join(changelog_content.split('\n## [', 6)[:6])
 
 # Convert markdown content to HTML
 html_content = markdown.markdown(changelog_content)
@@ -297,6 +303,9 @@ elif DATABASE_TYPE == 'sqlite+sqlcipher' and not os.getenv('DATABASE_URL'):
 # Replace the postgres:// with postgresql://
 if 'postgres://' in DATABASE_URL:
     DATABASE_URL = DATABASE_URL.replace('postgres://', 'postgresql://')
+
+# Lets migrations bypass a pooler such as PgBouncer
+DATABASE_MIGRATION_URL = os.getenv('DATABASE_MIGRATION_URL', DATABASE_URL).replace('postgres://', 'postgresql://')
 
 DATABASE_SCHEMA = os.getenv('DATABASE_SCHEMA', None)
 DATABASE_ENABLE_IAM_TOKEN_AUTH = os.getenv('DATABASE_ENABLE_IAM_TOKEN_AUTH', 'False').lower() == 'true'
@@ -799,6 +808,8 @@ else:
 # Auth
 
 WEBUI_AUTH = os.getenv('WEBUI_AUTH', 'True').lower() == 'true'
+ENABLE_BEARER_SESSIONS = os.getenv('ENABLE_BEARER_SESSIONS', 'True').lower() == 'true'
+ENABLE_BROWSER_SESSION_BINDING = os.getenv('ENABLE_BROWSER_SESSION_BINDING', 'True').lower() == 'true'
 
 ENABLE_INITIAL_ADMIN_SIGNUP = os.getenv('ENABLE_INITIAL_ADMIN_SIGNUP', 'False').lower() == 'true'
 ENABLE_SIGNUP_PASSWORD_CONFIRMATION = os.getenv('ENABLE_SIGNUP_PASSWORD_CONFIRMATION', 'False').lower() == 'true'
@@ -898,6 +909,15 @@ VECTOR_METADATA_MAX_VALUE_CHARS = (
 
 MINERU_MAX_MARKDOWN_BYTES = (
     int(os.getenv('MINERU_MAX_MARKDOWN_BYTES')) if os.getenv('MINERU_MAX_MARKDOWN_BYTES') else None
+)
+
+# Per-PDF limits for the built-in PDF extractor: a small crafted PDF can unpack and emit
+# enough data to stall the server. Unset means no limit beyond pypdf's own.
+PDF_LOADER_MAX_CONTENT_BYTES = (
+    int(os.getenv('PDF_LOADER_MAX_CONTENT_BYTES')) if os.getenv('PDF_LOADER_MAX_CONTENT_BYTES') else None
+)
+PDF_LOADER_MAX_TEXT_CHARS = (
+    int(os.getenv('PDF_LOADER_MAX_TEXT_CHARS')) if os.getenv('PDF_LOADER_MAX_TEXT_CHARS') else None
 )
 
 rapidocr_params = os.getenv('RAPIDOCR_PARAMS', '{"EngineConfig.onnxruntime.intra_op_num_threads": 1}')
@@ -1251,7 +1271,6 @@ OFFLINE_MODE = os.getenv('OFFLINE_MODE', 'false').lower() == 'true'
 
 if OFFLINE_MODE:
     os.environ['HF_HUB_OFFLINE'] = '1'
-    ENABLE_VERSION_UPDATE_CHECK = False
 
 # Pyodide file persistence
 

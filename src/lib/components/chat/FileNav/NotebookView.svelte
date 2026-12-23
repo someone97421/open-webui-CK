@@ -129,10 +129,10 @@
 	let runningCell: number | null = null;
 	let runAllActive = false;
 
-	const canExecute = !readOnly && target?.baseUrl && target?.key && filePath;
+	const canExecute = !readOnly && target?.baseUrl && filePath;
 
 	const startSession = async (): Promise<boolean> => {
-		if (!target?.baseUrl || !target?.key || !filePath) return false;
+		if (!target?.baseUrl || !filePath) return false;
 		kernelStarting = true;
 		kernelError = null;
 
@@ -220,7 +220,7 @@
 
 <div class="notebook-view">
 	<!-- Toolbar -->
-	{#if !readOnly && target?.baseUrl && target?.key && filePath}
+	{#if !readOnly && target?.baseUrl && filePath}
 		<div class="nb-toolbar flex items-center gap-1 px-2 py-0.5">
 			<button
 				class="nb-btn text-[0.6rem]"
@@ -317,7 +317,7 @@
 					<div class="nb-cell-gutter">
 						{#if runningCell === i}
 							<div class="nb-cell-label"><Spinner className="size-3" /></div>
-						{:else if !readOnly && target?.baseUrl && target?.key && filePath}
+						{:else if !readOnly && target?.baseUrl && filePath}
 							<button
 								class="nb-run-btn"
 								on:click={() => runCell(i)}
