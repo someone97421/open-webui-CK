@@ -2,10 +2,21 @@
 
 import hashlib
 import json
+import logging
 import re
 from copy import deepcopy
 from dataclasses import dataclass
 
+
+log = logging.getLogger(__name__)
+
+# 普通拒收沿用无标记摘要组。音频累计超限要记住整组顺序（含保留项），不能封禁单个片段。
+_AUDIO_HINTS = {
+    'audio_rejected': '模型连接拒收媒体，具体原因未明确。请检查工作区原件，必要时尝试分段或转换格式。',
+    'audio_window': '本次音频总量超限，较早的片段未重发。请结合已有分段记录，缺失时单独回听。',
+    'audio_too_large': '该段音频超限。请按时间切成更短的片段，逐段读取并先记录要点，不要只降低码率。',
+    'audio_format': '上游拒收该音频的格式或编码。如有工作区原件，可转为 WAV 或 MP3 后重试。',
+}
 
 NATIVE_SUFFIX = ' 的原始媒体内容，可直接原生理解，无需调用 view_file 读取文本]'
 _PATH = re.compile(r'\b(messages|contents|input)[.\[]([0-9]{1,9})\]?\.(content|parts|output)[.\[]([0-9]{1,9})\]?')
@@ -34,10 +45,12 @@ def _digest(value: str, offset: int = 0) -> str:
     return digest.hexdigest()
 
 
-def record_source(metadata, url, *, file_id=None, path=None):
+def record_source(metadata, url, *, file_id=None, path=None, duration_s=None):
     state = (metadata or {}).get('_media_recovery')
     if state is not None and (path or file_id) and url and url.startswith('data:'):
         digest = _digest(url, url.find(',') + 1)
+        if isinstance(duration_s, (int, float)) and duration_s > 0:
+            state.setdefault('audio_durations', {})[digest] = duration_s
         source = {'id': file_id, 'path': path}
         # 同内容的多个来源在协议转换后不可区分，不把另一份原件的路径交给模型。
         if state['sources'].setdefault(digest, source) != source:
@@ -79,10 +92,13 @@ class Attachment:
     kind: str
     key: str
     label: str
+    raw_bytes: int | None
+    duration_s: float | None
 
-    def replace(self, protocol):
+    def replace(self, protocol, reason=''):
         part = self.parts[self.index]
-        text = f'[附件 {self.label} 未内联：模型连接拒收媒体。如有对应的工作区原件，可用工具检查或转换。]'
+        hint = _AUDIO_HINTS.get(reason, '模型连接拒收媒体。如有对应的工作区原件，可用工具检查或转换。')
+        text = f'[附件 {self.label} 未内联：{hint}]'
         replacement = {'text': text}
         if protocol != 'gemini':
             replacement['type'] = 'input_text' if protocol == 'responses' else 'text'
@@ -138,7 +154,8 @@ def _attachments(payload, protocol, scope, metadata):
     state = metadata.get('_media_recovery') or {}
     mounts = {file.get('id'): file['name'] for file in metadata.get('pyodide_files', []) if file.get('id')}
     for parts, index, location, kind, mime, data in _media_parts(payload, protocol):
-        digest = _digest(data, data.find(',') + 1 if data.startswith('data:') else 0)
+        offset = data.find(',') + 1 if data.startswith('data:') else 0
+        digest = _digest(data, offset)
         source = state.get('sources', {}).get(digest, {})
         file_id, path_name = source.get('id'), source.get('path')
         key = _digest(json.dumps([scope, mime, digest, file_id, path_name]))
@@ -154,19 +171,24 @@ def _attachments(payload, protocol, scope, metadata):
                 label += '，Pyodide 文件：' + json.dumps(mounts[file_id], ensure_ascii=False)
             else:
                 label += f'，文件 ID：{file_id}'
-        yield Attachment(parts, index, location, kind, key, label)
+        size = None
+        if kind == 'audio' and not mime.endswith('/url'):
+            padding = 2 if data.endswith('==') else int(data.endswith('='))
+            size = (len(data) - offset) // 4 * 3 - padding
+        duration = state.get('audio_durations', {}).get(digest)
+        yield Attachment(parts, index, location, kind, key, label, size, duration)
 
 
-def _select(parts, status, body):
+def _select(parts, status, body, protocol):
     if not parts or status not in (400, 413, 415, 422, 'stream'):
-        return []
+        return [], ''
     if status == 'stream':
         # 流已建立，不能把泛化的中转异常或服务端故障当作媒体拒收。
         error = body
         if error.get('type') not in (None, 'error', 'invalid_request_error', 'invalid_request'):
-            return []
+            return [], ''
         if error.get('status') not in (None, 400, 413, 415, 422):
-            return []
+            return [], ''
     else:
         try:
             error = json.loads(body)
@@ -182,27 +204,64 @@ def _select(parts, status, body):
         message, param, code = str(error), '', ''
     lower = f'{message} {param} {code}'.lower()
     if param and not param.startswith(('input', 'messages', 'contents', 'image_url', 'video_url', 'audio_url')):
-        return []
+        return [], ''
     if any(word in lower for word in ('context_length', 'context length', 'maximum context', 'too many tokens',
                                       'max_tokens', 'max_completion_tokens', 'invalid api key', 'quota',
                                       'output audio', 'audio.voice', 'response_format', 'tool_choice')):
-        return []
+        return [], ''
     kinds = set(re.findall(r'(?<![a-z])(image|audio|video|pdf)s?(?![a-z])', lower))
     kinds.update(kind for word, kind in (('图片', 'image'), ('音频', 'audio'), ('视频', 'video')) if word in lower)
     if status == 'stream' and not kinds:
-        return []
+        return [], ''
     paths = {(root, int(i), field, int(j)) for root, i, field, j in _PATH.findall(lower)}
-    if paths:
-        return [part for part in parts if part.path[:4] in paths]
-    if kinds:
-        return [part for part in parts if part.kind in kinds]
+    # 有的中转同时标出了触发累计超限的最后一段，它并非单独不合格。
+    if protocol == 'responses' and (
+        'combined audio input is too large' in lower or (not paths and code.lower() == 'audio_too_large')
+    ):
+        audio = [part for part in parts if part.kind == 'audio']
+        return audio, 'audio_window' if len(audio) > 1 else 'audio_too_large'
+    if paths or kinds:
+        if paths:
+            selected = [part for part in parts if part.path[:4] in paths]
+        else:
+            selected = [part for part in parts if part.kind in kinds]
+        reason = ''
+        if protocol == 'responses' and selected and all(part.kind == 'audio' for part in selected):
+            if code.lower() == 'audio_too_large':
+                reason = 'audio_too_large'
+            elif any(term in lower for term in ('supported audio mime', 'unsupported audio', 'invalid_audio_format')):
+                reason = 'audio_format'
+        return selected, reason
     ambiguous = not param and message.strip().lower().rstrip('.') == 'upstream request failed'
     if status not in (413, 415) and not ambiguous and not any(word in lower for word in (
         'inlinedata', 'inline_data', 'inline data', 'mime', 'unsupported media', 'media type', 'invalid base64',
         'payload size', 'payload too large', 'request too large', 'request entity too large', '媒体格式',
     )):
-        return []
-    return [part for part in parts if part.kind != 'image'] or parts
+        return [], ''
+    return ([part for part in parts if part.kind != 'image'] or parts), ''
+
+
+def _replay(parts, groups, protocol):
+    present = {part.key for part in parts}
+    replaced = set()
+    for group in groups:
+        reason = group[0] if group[0] in _AUDIO_HINTS else ''
+        keys = group[1:] if reason else group
+        if not keys or not present.issuperset(keys):
+            continue
+        if reason:
+            # 按原顺序和次数匹配，不能把后来单独重听的同一原件一并移除。
+            candidates = (part for part in parts if part.path not in replaced)
+            matched = [next((p for p in candidates if p.key == key), None) for key in keys]
+            if None in matched:
+                continue
+            selected = matched[:-1] if reason == 'audio_window' else matched
+        else:
+            selected = [part for part in parts if part.key in keys]
+        for part in selected:
+            part.replace(protocol, reason)
+            replaced.add(part.path)
+    return replaced
 
 
 def prepare(payload, protocol, scope, metadata, *, status=None, error=''):
@@ -215,20 +274,34 @@ def prepare(payload, protocol, scope, metadata, *, status=None, error=''):
         return payload, []
     candidate = deepcopy(payload)
     parts = list(_attachments(candidate, protocol, scope, metadata))
-    if status is not None:
-        selected = _select(parts, status, error)
-    else:
-        # 没有精确定位的多附件拒绝只能证明这一组有问题，不能单独封禁其中任何一个。
-        present = {part.key for part in parts}
-        skip = {key for group in groups if present.issuperset(group) for key in group}
-        selected = [part for part in parts if part.key in skip]
-    for part in selected:
-        part.replace(protocol)
-    return (candidate, sorted({part.key for part in selected})) if selected else (payload, [])
+    if status is None:
+        return (candidate if _replay(parts, groups, protocol) else payload), []
+
+    selected, reason = _select(parts, status, error, protocol)
+    if not selected:
+        return payload, []
+    if protocol == 'responses' and not reason and all(part.kind == 'audio' for part in selected):
+        reason = 'audio_rejected'
+    removed = selected[:-1] if reason == 'audio_window' else selected
+    for part in removed:
+        part.replace(protocol, reason)
+    audio = [part for part in parts if part.kind == 'audio']
+    if any(part.kind == 'audio' for part in removed):
+        log.warning(
+            '媒体拒收 protocol=%s status=%s action=%s audio_count=%d retained=%d raw_bytes=%s duration_s=%s',
+            protocol, status, reason or 'media_fallback', len(audio),
+            len(audio) - sum(part.kind == 'audio' for part in removed),
+            sum(p.raw_bytes for p in audio) if all(p.raw_bytes is not None for p in audio) else 'unknown',
+            round(sum(p.duration_s for p in audio), 2) if all(p.duration_s for p in audio) else 'unknown',
+        )
+    record = [reason, *(part.key for part in selected)] if reason else sorted({part.key for part in selected})
+    return candidate, record
 
 
 def confirm(metadata):
     state = metadata.get('_media_recovery')
     if state and (pending := state.pop('pending', None)):
+        if pending[0] in _AUDIO_HINTS:
+            log.info('音频恢复已完成 action=%s', pending[0])
         state['confirmed'].append(pending)
         return {'media_fallbacks': state['confirmed'].copy()}

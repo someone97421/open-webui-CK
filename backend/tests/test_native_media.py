@@ -177,6 +177,32 @@ class NativeMedia(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(route_payload(payload, 'chat')['messages'][0]['content'], chat)
         self.assertEqual(route_payload(payload, 'responses')['input'][0]['content'], parts)
 
+    async def test_responses_audio_metadata_is_available_even_when_file_is_too_large(self):
+        file_id = str(uuid4())
+        file = SimpleNamespace(
+            id=file_id, user_id='user', filename='clip.wav', path='/clip.wav', data={},
+            meta={'content_type': 'audio/wav', 'size': 3,
+                  'audio_info': {'duration_s': 12.5, 'sample_rate': 16000, 'channels': 1}},
+        )
+        files = SimpleNamespace(get_file_by_id=AsyncMock(return_value=file))
+        read = Mock(return_value='data:audio/wav;base64,AQID')
+        inline = media.inline_native_attachments
+        with patch.dict(inline.__globals__, Files=files, _read_inline_media=read):
+            for limit in (2, 3):
+                message = {'role': 'user', 'content': '听听'}
+                refs = {id(message): [{'type': 'file', 'id': file_id, 'name': file.filename}]}
+                meta = {'_media_recovery': media_recovery.history([])}
+                await inline([message], SimpleNamespace(id='user'), refs, model=model(audio_mb=limit / 1_000_000),
+                             protocol='responses', metadata=meta, request=None)
+                self.assertIn('时长 12.5秒', str(message))
+                self.assertIn('采样率 16000Hz', str(message))
+                if limit == 2:
+                    read.assert_not_called()
+                    self.assertIn('单文件上限', str(message))
+                else:
+                    self.assertIn('AQID', str(message))
+                    self.assertEqual(list(meta['_media_recovery']['audio_durations'].values()), [12.5])
+
     async def test_raw_size_boundary_and_history(self):
         audio = {'type': 'audio_url', 'audio_url': {'url': 'data:audio/wav;base64,AQID'}}
         for size in (2, 3):

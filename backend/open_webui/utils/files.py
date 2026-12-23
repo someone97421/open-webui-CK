@@ -508,6 +508,7 @@ async def inline_native_attachments(
         body_size = len(await asyncio.to_thread(dumps_bytes, body))
         remaining = max(0, remaining - max(existing_media, body_size))
     cache = {}
+    audio_details = {}
 
     def file_limit(mime):
         return limits.get(mime.split('/', 1)[0], GEMINI_MEDIA_FILE_LIMIT)
@@ -562,6 +563,7 @@ async def inline_native_attachments(
     async def uploaded_part(file_id, hinted, name):
         if file_id not in cache:
             mime, text, url = '', '', None
+            duration = None
             try:
                 file = await Files.get_file_by_id(file_id)
                 if file and user and (
@@ -577,17 +579,27 @@ async def inline_native_attachments(
                             '',
                         )
                     size = meta.get('size')
+                    info = meta.get('audio_info')
+                    if protocol == 'responses' and mime.startswith('audio/') and isinstance(info, dict):
+                        duration = info.get('duration_s')
+                        fields = (('时长', duration, '秒'), ('采样率', info.get('sample_rate'), 'Hz'),
+                                  ('声道', info.get('channels'), ''), ('大小', size, '字节'))
+                        audio_details[file_id] = '，'.join(
+                            f'{key} {value}{unit}' for key, value, unit in fields if isinstance(value, (int, float))
+                        )
                     limit = raw_limit(mime)
                     if not _is_gemini_media(mime) or (not gemini and not mime.startswith(('audio/', 'video/'))):
                         return skipped(name) if hinted else None
                     if notice := unavailable(name, mime, size, text):
+                        if details := audio_details.get(file_id):
+                            notice['text'] += f'\n[音频信息：{details}]'
                         return notice
                     if file.path and limit and (isinstance(size, int) or '://' not in file.path):
                         url = await asyncio.to_thread(_read_inline_media, file.path, mime, limit)
             except Exception:
                 pass
             cache[file_id] = mime, text, url
-            media_recovery.record_source(metadata, url, file_id=file_id)
+            media_recovery.record_source(metadata, url, file_id=file_id, duration_s=duration)
         mime, text, url = cache[file_id]
         if not hinted and not _is_gemini_media(mime):
             return None
@@ -676,6 +688,11 @@ async def inline_native_attachments(
             seen.add(file_id or url)
             if file_id:
                 parts[index] = await uploaded_part(file_id, True, name)
+                if index and (details := audio_details.get(file_id)) and isinstance(parts[index - 1], dict):
+                    previous = parts[index - 1]
+                    label = previous.get('text')
+                    if isinstance(label, str) and label.startswith('[工具 ') and '已读取音频：' in label:
+                        parts[index - 1] = {**previous, 'text': f'{label} [{details}]'}
             else:
                 already_inlined = continuation_payload is not None and url.startswith('data:')
                 if already_inlined and kind in ('image_url', 'input_image', 'file', 'input_file'):
@@ -718,6 +735,8 @@ async def inline_native_attachments(
                     cached_mime = cache[file_id][0] if file_id and file_id in cache else ''
                     mime = cached_mime or _gemini_media_mime(file.get('content_type'), name)
                     label = f'{name[:200]} ({mime})' if mime else name[:200]
+                    if details := audio_details.get(file_id):
+                        label += f'，{details}'
                     parts.append({
                         'type': 'text',
                         'text': f'[以下为附件 {label}{media_recovery.NATIVE_SUFFIX}',

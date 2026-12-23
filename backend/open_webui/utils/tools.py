@@ -2159,6 +2159,11 @@ async def get_machine_tools(
             f'可直接用 read_file 理解工作区媒体（模型单文件上限：{kinds_cn}，仍受终端和请求总量限制）。'
             '文件超限时可先用 ffmpeg 分段或压缩。'
         )
+        if 'audio' in enabled_media:
+            guidance.append(
+                '长音频按时间分段，每次只读取一段，先按时间范围记录要点再读下一段，最后依据记录汇总。'
+                '历史音频可能因累计超限不再随请求发送；缺少记录时单独回听，不要把读取成功当作已听到。'
+            )
     guidance.append(
         'Workspace files of any format can also be passed directly by path to custom tools or pulled into Open WebUI '
         'via fetch_terminal_file.'

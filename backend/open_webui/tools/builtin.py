@@ -2948,6 +2948,8 @@ async def list_chat_files(
                 file_info['content_type'] = content_type
             if size:
                 file_info['size'] = size
+            if audio_info := (file.meta or {}).get('audio_info'):
+                file_info['audio_info'] = audio_info
             files.append(file_info)
 
         return JSONCodec.dumps(files, ensure_ascii=False)

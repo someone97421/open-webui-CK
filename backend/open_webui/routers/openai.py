@@ -1603,7 +1603,9 @@ async def _media_stream(response, payload, protocol, scope, metadata, post, enco
                     async for line in stream:
                         yield line
                     return
+                log.warning('媒体补发未收到有效首事件 protocol=%s，保留原始错误', protocol)
         else:
+            log.warning('媒体补发未返回有效流 protocol=%s status=%d，保留原始错误', protocol, retry.status)
             retry.release()
     except (aiohttp.ClientError, TimeoutError, ConnectionError, HTTPException) as exc:
         if metadata['_media_recovery'].get('pending'):
@@ -1616,38 +1618,63 @@ async def _media_stream(response, payload, protocol, scope, metadata, post, enco
 
 async def _retry_rejected_media(response, payload, protocol, scope, metadata, post, encode):
     if response.status not in (400, 413, 415, 422):
-        return response
+        return response, None
     error = await response.text(errors='replace')
     if protocol == 'gemini' and (paths := gemini_transport.missing_part_data_paths(response.status, error)):
         if gemini_transport.remove_missing_part_data(payload, paths):
             response.release()
             try:
-                return await post(encode(payload))
+                return await post(encode(payload)), None
             except (aiohttp.ClientError, TimeoutError, ConnectionError) as exc:
                 raise HTTPException(502, ERROR_MESSAGES.SERVER_CONNECTION_ERROR) from exc
-        return response
+        return response, None
 
     # 压缩等后台任务会浅拷贝聊天元数据，不能占用主回答的恢复机会。
     state = None if metadata.get('task') else metadata.get('_media_recovery')
     if state and state.get('pending'):
-        return response
+        return response, None
     fallback, rejected = media_recovery.prepare(payload, protocol, scope, metadata, status=response.status, error=error)
     if not rejected:
-        return response
+        return response, None
 
     # 仅重发最终 HTTP 请求，不重新执行过滤器或工具。失败时保留已读的原始响应。
     try:
         retry = await post(encode(fallback))
     except (aiohttp.ClientError, TimeoutError, ConnectionError, HTTPException) as exc:
         log.warning('媒体降级请求失败：%s', type(exc).__name__)
-        return response
+        return response, None
     if not 200 <= retry.status < 300:
+        log.warning('媒体补发被拒 protocol=%s status=%d，保留原始错误', protocol, retry.status)
         retry.release()
-        return response
+        return response, None
+
+    iterator = None
+    if protocol == 'responses' and 'text/event-stream' in retry.headers.get('Content-Type', ''):
+        # HTTP 200 也可能只携带 response.failed。首事件通过前保留首次错误，不再次进入媒体重试。
+        stream = stream_wrapper(retry)
+        try:
+            prefix, failure = await _media_stream_start(stream)
+        except (aiohttp.ClientError, TimeoutError, ConnectionError, HTTPException) as exc:
+            log.warning('媒体补发读取首事件失败：%s', type(exc).__name__)
+            return response, None
+        if failure is not None:
+            await stream.aclose()
+            log.warning('媒体补发未收到有效首事件 protocol=%s，保留原始错误', protocol)
+            return response, None
+
+        async def replay_stream():
+            async with aclosing(stream):
+                for line in prefix:
+                    yield line
+                async for line in stream:
+                    yield line
+
+        iterator = replay_stream()
+
     response.release()
     if state is not None:
         state['pending'] = rejected
-    return retry
+    return retry, iterator
 
 
 async def generate_chat_completion_with_lookup(request, form_data, user, get_model_info):
@@ -1953,9 +1980,10 @@ async def generate_chat_completion_with_lookup(request, form_data, user, get_mod
             )
 
         r = await post(body)
+        retry_stream = None
         # 增强请求必须收到原件，不能把拒收后仅凭文件名生成的文字当成理解结果。
         if not media_inference:
-            r = await _retry_rejected_media(r, payload, protocol, scope, metadata or {}, post, encode)
+            r, retry_stream = await _retry_rejected_media(r, payload, protocol, scope, metadata or {}, post, encode)
 
         # Check if response is SSE
         if 'text/event-stream' in r.headers.get('Content-Type', ''):
@@ -2000,7 +2028,9 @@ async def generate_chat_completion_with_lookup(request, form_data, user, get_mod
                         headers=retry_headers,
                     )
 
-            if is_gemini:
+            if retry_stream is not None:
+                iterator = retry_stream
+            elif is_gemini:
                 iterator = _native_stream_wrapper(r, convert_gemini_stream_to_chat_completions, requested_model)
             elif is_messages:
                 iterator = _native_stream_wrapper(r, convert_anthropic_stream_to_chat_completions)

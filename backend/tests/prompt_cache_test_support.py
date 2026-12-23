@@ -8,7 +8,7 @@ import re
 from copy import deepcopy
 from pathlib import Path
 from types import SimpleNamespace
-from urllib.parse import quote, urlsplit
+from urllib.parse import quote, urlparse, urlsplit
 from uuid import NAMESPACE_URL, uuid5
 
 
@@ -124,6 +124,7 @@ def route_payload(form_data, api_type, *, user_id='test-user', request_headers=N
         'prepare_anthropic_headers': headers.prepare_anthropic_headers,
         'gemini_transport': gemini_transport,
         'quote': quote,
+        'urlparse': urlparse,
     }
     exec(_ROUTE_PREPROCESSING, namespace)
     return namespace['payload']

@@ -53,6 +53,7 @@ from open_webui.routers.knowledge import check_knowledge_upload_limits
 from open_webui.routers.retrieval import ProcessFileForm, index_file, process_file
 from open_webui.socket.main import emit_to_users
 from open_webui.storage.provider import Storage
+from open_webui.utils.audio_probe import probe_audio
 from open_webui.utils.auth import get_admin_user, get_verified_user
 from open_webui.utils.misc import get_audio_content_type, strict_match_mime_type
 from pydantic import BaseModel
@@ -539,6 +540,7 @@ async def upload_file_handler(
             return digest.hexdigest()
 
         file_hash = file_metadata.get('file_hash') or await asyncio.to_thread(_compute_hash)
+        audio_info = await asyncio.to_thread(probe_audio, Path(UPLOAD_DIR) / filename) if audio_content_type else {}
 
         file_item = await Files.insert_new_file(
             user.id,
@@ -557,6 +559,7 @@ async def upload_file_handler(
                         'content_type': audio_content_type or file.content_type,
                         'size': file_size,
                         'file_hash': file_hash,
+                        **({'audio_info': audio_info} if audio_info else {}),
                         'data': file_metadata,
                     },
                 }

@@ -13,23 +13,20 @@ from prompt_cache_test_support import _load, media_recovery as recovery, route_p
 
 
 gemini = _load('utils/gemini_transport.py', '_MISSING_PART_DATA missing_part_data_paths remove_missing_part_data')
-retry = _load(
-    'routers/openai.py', '_retry_rejected_media', media_recovery=recovery, gemini_transport=gemini,
-    aiohttp=SimpleNamespace(ClientError=OSError), HTTPException=ValueError, log=Mock(),
-    ERROR_MESSAGES=SimpleNamespace(SERVER_CONNECTION_ERROR='连接失败'),
-)._retry_rejected_media
-
 http = SimpleNamespace(StreamReader=object, ClientResponse=object, ClientSession=object, ClientError=OSError)
 chunks = _load('utils/misc.py', 'stream_chunks_handler', aiohttp=http, CHAT_STREAM_RESPONSE_CHUNK_MAX_BUFFER_SIZE=None)
 pool = _load(
     'utils/session_pool.py', 'cleanup_response stream_wrapper', aiohttp=http, Optional=Optional,
     stream_chunks_handler=chunks.stream_chunks_handler,
 )
-media_stream = _load(
-    'routers/openai.py', '_media_stream_start _media_stream', media_recovery=recovery,
-    aclosing=aclosing, stream_wrapper=pool.stream_wrapper, aiohttp=http,
-    HTTPException=ValueError, log=Mock(),
-)._media_stream
+router = _load(
+    'routers/openai.py', '_media_stream_start _media_stream _retry_rejected_media',
+    media_recovery=recovery, gemini_transport=gemini, aclosing=aclosing,
+    stream_wrapper=pool.stream_wrapper, aiohttp=http, HTTPException=ValueError, log=Mock(),
+    ERROR_MESSAGES=SimpleNamespace(SERVER_CONNECTION_ERROR='连接失败'),
+)
+retry = router._retry_rejected_media
+media_stream = router._media_stream
 
 AUDIO = 'data:audio/mp4;base64,AQID'
 IMAGE = {'type': 'image_url', 'image_url': {'url': 'data:image/png;base64,BAUG'}}
@@ -69,10 +66,139 @@ def payload(protocol='chat', audio=AUDIO):
 
 
 def response(status, error=GENERIC):
-    return SimpleNamespace(status=status, text=AsyncMock(return_value=error), release=Mock())
+    return SimpleNamespace(status=status, headers={}, text=AsyncMock(return_value=error), release=Mock())
 
 
 class MediaRecovery(unittest.IsolatedAsyncioTestCase):
+    async def test_http_audio_limit_retry_checks_sse_before_discarding_original_error(self):
+        original = payload('responses')
+        original['input'][0]['content'].append({'type': 'input_audio', 'audio_url': 'data:audio/wav;base64,BwgJ'})
+        error = {'code': 'audio_too_large', 'message': 'The combined audio input is too large.',
+                 'param': 'input[0].content[3].audio_url'}
+        handshake = sse({'type': 'response.created', 'response': {'output': []}})
+        success = sse({'type': 'response.output_text.delta', 'delta': 'ok'})
+        failure = sse({'type': 'response.failed', 'response': {'error': INVALID_AUDIO}})
+        for event in (failure, TimeoutError(), success):
+            meta = {'_media_recovery': recovery.history([])}
+            first = response(400, json.dumps({'error': error}))
+            second = stream_response(handshake, event, b'data: [DONE]\n\n')
+            post = AsyncMock(return_value=second)
+            result, stream = await retry(first, original, 'responses', SCOPE, meta, post, json.dumps)
+            post.assert_awaited_once()
+            self.assertNotIn(AUDIO, post.await_args.args[0])
+            self.assertIn('BwgJ', post.await_args.args[0])
+            if event == success:
+                self.assertIs(result, second)
+                self.assertEqual(b''.join([chunk async for chunk in stream]), handshake + success + b'data: [DONE]\n\n')
+                first.release.assert_called_once()
+                self.assertTrue(recovery.confirm(meta))
+            else:
+                self.assertIs(result, first)
+                self.assertIsNone(stream)
+                first.release.assert_not_called()
+                self.assertIsNone(recovery.confirm(meta))
+            second.close.assert_called_once()
+
+    async def test_newest_audio_rejected_again_keeps_first_error(self):
+        original = payload('responses')
+        original['input'][0]['content'].append({'type': 'input_audio', 'audio_url': 'data:audio/wav;base64,BwgJ'})
+        meta = {'_media_recovery': recovery.history([])}
+        failure = sse({'type': 'response.failed', 'response': {'error': {'code': 'audio_too_large'}}})
+        post = AsyncMock(return_value=stream_response(sse({'error': INVALID_AUDIO})))
+        result = await collect(stream_response(failure), original, 'responses', meta, post)
+        self.assertEqual(result, failure)
+        post.assert_awaited_once()
+        self.assertIn('BwgJ', post.await_args.args[0])
+        self.assertIsNone(recovery.confirm(meta))
+
+    async def test_combined_audio_keeps_latest_and_replays_only_ordered_group(self):
+        latest = 'data:audio/wav;base64,BwgJ'
+        original = payload('responses')
+        original['input'].extend([
+            {'type': 'function_call', 'call_id': 'a', 'name': 'read_file', 'arguments': '{}'},
+            {'type': 'function_call_output', 'call_id': 'a', 'output': [
+                {'type': 'input_text', 'text': '前段记录'}, {'type': 'input_audio', 'audio_url': latest},
+            ]},
+        ])
+        snapshot = deepcopy(original)
+        error = {'type': 'invalid_request_error', 'code': 'audio_too_large',
+                 'message': 'The combined audio input is too large.'}
+        for status in (400, 'stream'):
+            meta = {'_media_recovery': recovery.history([])}
+            recovery.record_source(meta, AUDIO, path='/private/audio', duration_s=12.5)
+            recovery.record_source(meta, latest, file_id='secret', duration_s=3)
+            with self.assertLogs(recovery.log, level='WARNING') as logs:
+                if status == 'stream':
+                    failure = sse({'type': 'response.failed', 'response': {'error': error, 'output': []}})
+                    success = sse({'type': 'response.output_text.delta', 'delta': 'ok'})
+                    post = AsyncMock(return_value=stream_response(success))
+                    self.assertEqual(await collect(stream_response(failure), original, 'responses', meta, post), success)
+                else:
+                    post = AsyncMock(return_value=response(200))
+                    await retry(response(400, json.dumps({'error': error})), original, 'responses', SCOPE, meta, post, json.dumps)
+            post.assert_awaited_once()
+            self.assertIn('audio_count=2 retained=1 raw_bytes=6 duration_s=15.5', logs.output[0])
+            for secret in ('secret', '/private/', 'AQID', 'BwgJ', '前段记录'):
+                self.assertNotIn(secret, str(logs.output))
+            sent = json.loads(post.await_args.args[0])
+            self.assertEqual(original, snapshot)
+            self.assertEqual(sent['input'][1:], original['input'][1:])
+            self.assertNotIn(AUDIO, str(sent))
+            self.assertIn('BAUG', str(sent))
+            self.assertIn('总量超限', str(sent))
+            saved = recovery.confirm(meta)
+            self.assertNotIn('private', str(saved))
+            state = recovery.history([{'role': 'assistant', 'meta': saved}])
+            replay = {'_media_recovery': state}
+            recovery.record_source(replay, AUDIO, path='/private/audio')
+            recovery.record_source(replay, latest, file_id='secret')
+            self.assertEqual(recovery.prepare(original, 'responses', SCOPE, replay)[0], sent)
+            self.assertIs(recovery.prepare(original, 'responses', ('other',), replay)[0], original)
+            for items in (original['input'][:1], original['input'][1:], original['input'][::-1]):
+                single = {'input': items}
+                self.assertIs(recovery.prepare(single, 'responses', SCOPE, replay)[0], single)
+            reread = {'input': original['input'] + deepcopy(original['input'][:1])}
+            resent = recovery.prepare(reread, 'responses', SCOPE, replay)[0]
+            self.assertIn(AUDIO, str(resent['input'][-1]))
+            self.assertNotIn(AUDIO, str(resent['input'][0]))
+
+    def test_single_audio_limit_format_and_generic_errors(self):
+        original = payload('responses')
+        for error, hint in [
+            ({'code': 'audio_too_large'}, '切成更短'),
+            ({'message': 'Invalid audio URL. Expected a raw base64 data URL with a supported audio MIME type.',
+              'param': 'input[0].content[2].audio_url'}, 'WAV 或 MP3'),
+            ({'message': 'Upstream request failed'}, '模型连接拒收媒体'),
+        ]:
+            sent, record = recovery.prepare(original, 'responses', SCOPE, {}, status=400, error=json.dumps(error))
+            self.assertIn(hint, str(sent))
+            self.assertNotIn(AUDIO, str(sent))
+            replay = {'_media_recovery': {'known': [record]}}
+            self.assertEqual(recovery.prepare(original, 'responses', SCOPE, replay)[0], sent)
+            repeated = deepcopy(original)
+            repeated['input'].extend(deepcopy(original['input']))
+            resent = recovery.prepare(repeated, 'responses', SCOPE, replay)[0]
+            self.assertEqual(resent['input'][0], sent['input'][0])
+            self.assertEqual(resent['input'][1], original['input'][0])
+
+    def test_duplicate_audio_and_multiple_windows(self):
+        original = payload('responses')
+        parts = original['input'][0]['content']
+        parts.append(deepcopy(parts[-1]))
+        error = {'code': 'audio_too_large'}
+        sent, record = recovery.prepare(original, 'responses', SCOPE, {}, status='stream', error=error)
+        self.assertEqual(str(sent).count(AUDIO), 1)
+        meta = {'_media_recovery': {'known': [record]}}
+        self.assertEqual(recovery.prepare(original, 'responses', SCOPE, meta)[0], sent)
+        self.assertEqual(str(recovery.prepare(payload('responses'), 'responses', SCOPE, meta)[0]).count(AUDIO), 1)
+        parts.append(deepcopy(parts[-1]))
+        replay = recovery.prepare(original, 'responses', SCOPE, meta)[0]
+        self.assertEqual(str(replay).count(AUDIO), 2)
+        second, record2 = recovery.prepare(replay, 'responses', SCOPE, meta, status='stream', error=error)
+        meta['_media_recovery']['known'].append(record2)
+        self.assertEqual(recovery.prepare(original, 'responses', SCOPE, meta)[0], second)
+        self.assertEqual(str(second).count(AUDIO), 1)
+
     async def test_responses_video_rejection_keeps_audio_and_removes_marker(self):
         video = 'data:video/mp4;base64,BwgJ'
         original = payload('responses')
@@ -173,7 +299,8 @@ class MediaRecovery(unittest.IsolatedAsyncioTestCase):
                 recovery.record_source(metadata, AUDIO, path='/work/sample.m4a')
                 first, second = response(400), response(200)
                 post = AsyncMock(return_value=second)
-                result = await retry(first, original, protocol, SCOPE, metadata, post, json.dumps)
+                result, stream = await retry(first, original, protocol, SCOPE, metadata, post, json.dumps)
+                self.assertIsNone(stream)
                 self.assertIs(result, second)
                 first.release.assert_called_once()
                 post.assert_awaited_once()
@@ -211,7 +338,7 @@ class MediaRecovery(unittest.IsolatedAsyncioTestCase):
                 with self.assertRaises(asyncio.CancelledError):
                     await request
             else:
-                self.assertIs(await request, first)
+                self.assertEqual(await request, (first, None))
             post.assert_awaited_once()
             self.assertIsNone(recovery.confirm(metadata))
 
@@ -243,7 +370,7 @@ class MediaRecovery(unittest.IsolatedAsyncioTestCase):
                               (400, '{"error":{"message":"invalid audio","param":"audio.voice"}}'),
                               (400, 'messages[0].content[0] must be text'), (429, GENERIC), (500, GENERIC)):
             first = response(status, error)
-            self.assertIs(await retry(first, payload(), 'chat', SCOPE, {}, post, json.dumps), first)
+            self.assertEqual(await retry(first, payload(), 'chat', SCOPE, {}, post, json.dumps), (first, None))
         await retry(response(400), {'messages': []}, 'chat', SCOPE, {}, post, json.dumps)
         post.assert_not_awaited()
 
