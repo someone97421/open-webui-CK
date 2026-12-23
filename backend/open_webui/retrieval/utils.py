@@ -1247,6 +1247,12 @@ async def generate_embeddings(
     return embeddings[0] if isinstance(text, str) else embeddings
 
 
+async def get_knowledge_embedding(request):
+    # 应用始终挂载嵌入函数，不能仅凭函数是否存在判断是否已配置引擎。
+    config = await Config.get_many('rag.embedding_engine', 'rag.enable_local_model_inference')
+    return None if embedding_unavailable(config) else request.app.state.EMBEDDING_FUNCTION
+
+
 def get_reranking_function(reranking_engine, reranking_model, reranking_function, reranking_batch_size=32):
     if reranking_function is None:
         return None

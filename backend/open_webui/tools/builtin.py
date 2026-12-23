@@ -3773,13 +3773,6 @@ async def list_knowledge(
         return JSONCodec.dumps({'error': str(e)})
 
 
-async def _knowledge_embedding(request):
-    from open_webui.config import embedding_unavailable
-
-    config = await Config.get_many('rag.embedding_engine', 'rag.enable_local_model_inference')
-    return None if embedding_unavailable(config) else request.app.state.EMBEDDING_FUNCTION
-
-
 async def query_knowledge_files(
     query: str,
     knowledge_ids: Optional[list[str]] = None,
@@ -3829,7 +3822,7 @@ async def query_knowledge_files(
         from open_webui.models.knowledge import Knowledges
         from open_webui.models.notes import Notes
         from open_webui.retrieval.external import retrieve_external_knowledge
-        from open_webui.retrieval.utils import query_collection
+        from open_webui.retrieval.utils import get_knowledge_embedding, query_collection
 
         user_id = __user__.get('id')
         user_role = __user__.get('role', 'user')
@@ -3929,7 +3922,7 @@ async def query_knowledge_files(
         chunks.extend(note_results)
 
         # Query vector collections if any
-        embedding_function = await _knowledge_embedding(__request__) if collection_names else None
+        embedding_function = await get_knowledge_embedding(__request__) if collection_names else None
         if embedding_function:
             query_results = await query_collection(
                 __request__,
@@ -4032,11 +4025,12 @@ async def query_knowledge_bases(
 
         from open_webui.models.knowledge import Knowledges
         from open_webui.retrieval.vector.async_client import ASYNC_VECTOR_DB_CLIENT
+        from open_webui.retrieval.utils import get_knowledge_embedding
         from open_webui.routers.knowledge import KNOWLEDGE_BASES_COLLECTION
 
         user_id = __user__.get('id')
         user_group_ids = [group.id for group in await Groups.get_groups_by_member_id(user_id, include_inherited=True)]
-        embedding_function = await _knowledge_embedding(__request__)
+        embedding_function = await get_knowledge_embedding(__request__)
         if not embedding_function:
             return JSONCodec.dumps({'error': 'Embedding function not configured'})
         user_model = UserModel(**__user__)

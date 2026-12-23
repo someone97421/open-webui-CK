@@ -41,6 +41,7 @@ from open_webui.retrieval.external import (
     retrieve_external_knowledge_for_connection,
 )
 from open_webui.retrieval.vector.async_client import ASYNC_VECTOR_DB_CLIENT
+from open_webui.retrieval.utils import get_knowledge_embedding
 from open_webui.routers.retrieval import (
     BatchProcessFilesForm,
     ProcessFileForm,
@@ -101,8 +102,12 @@ async def embed_knowledge_base_metadata(
 ) -> bool:
     """Generate and store embedding for knowledge base."""
     try:
+        embed = await get_knowledge_embedding(request)
+        if embed is None:
+            log.info('未配置嵌入服务，跳过知识库 %s 的元数据向量化。', knowledge_base_id)
+            return False
         content = f'{name}\n\n{description}' if description else name
-        embedding = await request.app.state.EMBEDDING_FUNCTION(
+        embedding = await embed(
             content, prefix=await Config.get('rag.embedding_content_prefix')
         )
         await ASYNC_VECTOR_DB_CLIENT.upsert(

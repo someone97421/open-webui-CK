@@ -15,6 +15,7 @@ def load_policy(**overrides):
     scope.update(overrides)
     for file, names in (
         ('config.py', {'local_inference_enabled', 'embedding_unavailable'}),
+        ('retrieval/utils.py', {'get_knowledge_embedding'}),
         ('routers/retrieval.py', {'load_embedding_model', 'load_reranking_model', 'require_reindex_engine'}),
     ):
         path = SOURCE / file
@@ -47,6 +48,16 @@ class LocalInferenceTests(unittest.IsolatedAsyncioTestCase):
         self.assertIsNone(app.state.transformers_tokenizer)
         self.assertIsNone(app.state.ef)
         self.assertIsNone(app.state.rf)
+
+    async def test_knowledge_checks_engine_instead_of_callable_presence(self):
+        config = {'rag.embedding_engine': '', 'rag.enable_local_model_inference': True}
+        policy = load_policy(LOCAL_INFERENCE_AVAILABLE=False, Config=SimpleNamespace(get_many=AsyncMock(return_value=config)))
+        embed = AsyncMock()
+        request = SimpleNamespace(app=SimpleNamespace(state=SimpleNamespace(EMBEDDING_FUNCTION=embed)))
+        self.assertIsNone(await policy.get_knowledge_embedding(request))
+        config['rag.embedding_engine'] = 'openai'
+        self.assertIs(await policy.get_knowledge_embedding(request), embed)
+        embed.assert_not_awaited()
 
     async def test_reindex_refuses_missing_or_unreachable_engine(self):
         config = {'rag.embedding_engine': '', 'rag.bypass_embedding_and_retrieval': False}

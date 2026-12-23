@@ -583,10 +583,10 @@ async def list_virtual_knowledge(user_id: Optional[str] = None, query: Optional[
     return knowledge
 
 
-async def _rerank(request, query: str, chunks: list[dict], embedding_function, user=None) -> list[dict]:
+async def _rerank(query: str, chunks: list[dict], embedding_function, reranking_function) -> list[dict]:
     """Rescore chunks with the configured reranker, keeping the top TOP_K_RERANKER above RELEVANCE_THRESHOLD."""
     from open_webui.retrieval.loaders.base import Document
-    from open_webui.retrieval.utils import RerankCompressor, get_app_reranking_function
+    from open_webui.retrieval.utils import RerankCompressor
 
     if not chunks:
         return []
@@ -595,7 +595,7 @@ async def _rerank(request, query: str, chunks: list[dict], embedding_function, u
     compressor = RerankCompressor(
         embedding_function=embedding_function,
         top_n=config.get('rag.top_k_reranker'),
-        reranking_function=await get_app_reranking_function(request.app, user),
+        reranking_function=reranking_function,
         r_score=config.get('rag.relevance_threshold'),
     )
     documents = await compressor.acompress_documents(
@@ -651,15 +651,20 @@ async def retrieve_external_knowledge_for_connection(
     if not retrieve:
         raise RuntimeError(f'Unsupported external knowledge provider: {connection.get("provider")}')
 
-    embedding_function = getattr(request.app.state, 'EMBEDDING_FUNCTION', None)
+    from open_webui.retrieval.utils import get_app_reranking_function, get_knowledge_embedding
+
+    embedding_function = await get_knowledge_embedding(request)
     query_chunks = await asyncio.gather(
         *(retrieve(connection, auth_config, knowledge, query, count, embedding_function) for query in queries)
     )
 
-    if (connection.get('config') or {}).get('rerank'):
+    rerank = (connection.get('config') or {}).get('rerank')
+    reranking_function = await get_app_reranking_function(request.app, user) if rerank else None
+    # 外部服务可自行搜索。没有二次打分能力时按原始排名合并，不混排不同分值尺度。
+    if rerank and (reranking_function is not None or embedding_function is not None):
         query_chunks = await asyncio.gather(
             *(
-                _rerank(request, query, query_result, embedding_function, user)
+                _rerank(query, query_result, embedding_function, reranking_function)
                 for query, query_result in zip(queries, query_chunks)
             )
         )
