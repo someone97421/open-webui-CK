@@ -159,6 +159,8 @@
 	let stopSession = () => {};
 	let stopActivity = () => {};
 	let tokenTimer = null;
+	let inBrowserSidebar = false;
+	let sidebarReconnectTimer;
 	let isAuthRedirectInProgress = false;
 
 	let showRefresh = false;
@@ -218,6 +220,12 @@
 	};
 
 	const setupSocket = async (enableWebsocket) => {
+		// 扩展侧栏先用同源 HTTP 携带会话握手，再由 Socket.IO 升级到 WebSocket。
+		/** @type {('websocket' | 'polling')[]} */
+		const transports = enableWebsocket && !inBrowserSidebar
+			? ['websocket', 'polling']
+			: ['polling', 'websocket'];
+		let connectedAt = 0;
 		const _socket = io(`${WEBUI_BASE_URL}` || undefined, {
 			autoConnect: false,
 			reconnection: true,
@@ -225,7 +233,7 @@
 			reconnectionDelayMax: 5000,
 			randomizationFactor: 0.5,
 			path: '/ws/socket.io',
-			transports: enableWebsocket ? ['websocket', 'polling'] : ['polling', 'websocket'],
+			transports: [...transports],
 			extraHeaders: { 'X-WebUI-Client': 'browser' },
 			auth: (cb) => cb(getAccessToken() ? { token: getAccessToken() } : {})
 		});
@@ -237,18 +245,19 @@
 		});
 
 		if (enableWebsocket) {
-			// Start the next attempt with the other transport; polling upgrades back to WebSocket when it can
+			// 握手失败时切换传输方式，断开后恢复当前页面的首选顺序。
 			_socket.on('connect_error', () => {
 				_socket.io.opts.transports.reverse();
 			});
 
-			// Polling needs sticky sessions, so every new connection tries WebSocket first
 			_socket.io.on('close', () => {
-				_socket.io.opts.transports = ['websocket', 'polling'];
+				_socket.io.opts.transports = [...transports];
 			});
 		}
 
 		_socket.on('connect', async () => {
+			clearTimeout(sidebarReconnectTimer);
+			connectedAt = performance.now();
 			console.log('connected', _socket.id);
 
 			// Cancel any pending disconnect toast if we reconnected quickly
@@ -262,7 +271,9 @@
 			disconnectWarningShown = false;
 			disconnectReason = null;
 
+			const connectionId = _socket.id;
 			const res = await getVersion(getAccessToken());
+			if (!_socket.connected || _socket.id !== connectionId) return;
 
 			const deploymentId = res?.deployment_id ?? null;
 			const version = res?.version ?? null;
@@ -329,10 +340,14 @@
 			}
 
 			if (reason === 'io server disconnect' && hasSession()) {
-				checkTokenExpiry().finally(() => {
-					// Reconnecting while signing out reloads the open page without access.
-					if (hasSession() && !isAuthRedirectInProgress) _socket.connect();
-				});
+				const reconnect = async () => {
+					await checkTokenExpiry();
+					if (hasSession() && !isAuthRedirectInProgress && !_socket.active) _socket.connect();
+				};
+				// 服务端主动断开不会走 Socket.IO 的自动退避，避免刚接通又被踢时刷爆接口。
+				const delay = inBrowserSidebar ? 5000 - (performance.now() - connectedAt) : 0;
+				if (delay > 0) sidebarReconnectTimer = setTimeout(reconnect, delay);
+				else void reconnect();
 			}
 
 			if (details) {
@@ -899,6 +914,7 @@
 	onMount(() => {
 		const removeBrowserSidebar = mountBrowserSidebar();
 		if (!removeBrowserSidebar) return;
+		inBrowserSidebar = true;
 		const unsubscribe = user.subscribe((account) => setBrowserSidebarUser(account?.id ?? ''));
 		return () => { unsubscribe(); removeBrowserSidebar(); };
 	});
@@ -1108,6 +1124,7 @@
 				}
 				tokenTimer = setInterval(checkTokenExpiry, 15000);
 			} else {
+				clearTimeout(sidebarReconnectTimer);
 				$socket?.disconnect();
 				$socket?.off('events', chatEventHandler);
 				$socket?.off('events:channel', channelEventHandler);
@@ -1263,6 +1280,7 @@
 	};
 
 	onDestroy(() => {
+		clearTimeout(sidebarReconnectTimer);
 		clearPyodideRuntime();
 		stopSession();
 		stopActivity();

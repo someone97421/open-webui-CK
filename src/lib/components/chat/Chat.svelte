@@ -126,6 +126,7 @@
 		deleteChatById,
 		forkChatById,
 		getAllTags,
+		fetchChatById,
 		getChatById,
 		importChats,
 		resolveChatMessageToolCall,
@@ -2056,11 +2057,21 @@
 		const signal = chatLoadController.signal;
 		const promise = (async () => {
 			try {
-				const fresh = await getChatById(getAccessToken(), id, signal);
+				const response = await fetchChatById(getAccessToken(), id, signal);
+				const fresh = response.ok ? await response.json() : null;
 				if ($chatId !== id || joinedChatId !== id || signal.aborted) return;
-				const folderChanged = fresh?.folder_id !== chat?.folder_id;
+				// 只有服务端明确拒绝访问或聊天已删除，才离开当前对话。
+				if ([401, 403, 404].includes(response.status)) {
+					clearPresence();
+					chat = null;
+					history = { messages: {}, currentId: null };
+					if (!embedded) await goto('/');
+					return;
+				}
+				if (!fresh?.chat) throw new Error(`刷新对话失败（HTTP ${response.status}）`);
+				const folderChanged = fresh.folder_id !== chat?.folder_id;
 				const stillShowingCachedHistory = cachedHistory && !loading && !generating && equal(history, cachedHistory);
-				if (fresh && (folderChanged || stillShowingCachedHistory)) {
+				if (folderChanged || stillShowingCachedHistory) {
 					await loadChat(signal, fresh);
 					return;
 				}
@@ -2070,10 +2081,7 @@
 				await drainStreamQueues(id, false);
 			} catch (error) {
 				if ($chatId === id && joinedChatId === id && !signal.aborted) {
-					clearPresence();
-					chat = null;
-					history = { messages: {}, currentId: null };
-					if (!embedded) await goto('/');
+					console.warn('刷新对话失败，保留当前内容', error);
 				}
 			} finally {
 				if (chatRefresh?.id === id) chatRefresh = null;

@@ -816,10 +816,8 @@ export const getChatListByTagName = async (token: string = '', tagName: string) 
 	}));
 };
 
-export const getChatById = async (token: string, id: string, signal?: AbortSignal) => {
-	let error = null;
-
-	const res = await fetch(`${WEBUI_API_BASE_URL}/chats/${id}`, {
+export const fetchChatById = (token: string, id: string, signal?: AbortSignal) =>
+	fetch(`${WEBUI_API_BASE_URL}/chats/${id}`, {
 		signal,
 		method: 'GET',
 		headers: {
@@ -827,7 +825,11 @@ export const getChatById = async (token: string, id: string, signal?: AbortSigna
 			'Content-Type': 'application/json',
 			...(token && { authorization: `Bearer ${token}` })
 		}
-	})
+	});
+
+export const getChatById = async (token: string, id: string, signal?: AbortSignal) => {
+	let error = null;
+	const res = await fetchChatById(token, id, signal)
 		.then(async (res) => {
 			if (!res.ok) throw await res.json();
 			return res.json();
