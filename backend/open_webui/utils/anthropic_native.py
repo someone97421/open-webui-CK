@@ -387,27 +387,44 @@ def convert_anthropic_to_chat_completion(response: dict) -> dict:
     }
 
 
-async def _sse_events(body_iterator):
+async def _sse_events(body_iterator, *, allow_json_lines=False):
     decoder = codecs.getincrementaldecoder('utf-8')()
     buffer = ''
     at_start = True
     event_name = ''
     data_lines = []
+    raw_lines = []
 
     def consume(line):
         nonlocal event_name, data_lines
+        # 裸 JSON 可能有缩进和嵌套对象；遇到内层右括号不能提前结束整帧。
+        if raw_lines or (allow_json_lines and not data_lines and line.lstrip().startswith('{')):
+            if line.startswith((':', 'event:', 'data:')):
+                raise StreamInterruptedError('SSE 在裸 JSON 对象结束前收到下一帧')
+            raw_lines.append(line)
+            if not line.rstrip().endswith('}'):
+                return None
+            try:
+                parsed = JSONCodec.loads('\n'.join(raw_lines))
+            except JSONCodec.JSONDecodeError:
+                return None
+            raw_lines.clear()
+            event, event_name = event_name, ''
+            return event, parsed
         if line == '':
             if not data_lines:
                 event_name = ''
                 return None
-            data = '\n'.join(data_lines)
+            data = '\n'.join(data_lines).strip()
             event = event_name
             event_name, data_lines = '', []
+            if allow_json_lines and (not data or event == 'ping'):
+                return None
             if data == '[DONE]':
                 return event, data
             parsed = JSONCodec.loads(data)
             if not isinstance(parsed, dict):
-                raise ValueError('Anthropic SSE data 必须是 JSON 对象')
+                raise ValueError('SSE data 必须是 JSON 对象')
             return event, parsed
         if line.startswith(':'):
             return None
@@ -450,6 +467,8 @@ async def _sse_events(body_iterator):
         event = consume(buffer)
         if event is not None:
             yield event
+    if raw_lines:
+        raise StreamInterruptedError('SSE 在裸 JSON 对象结束前中断')
     event = consume('')
     if event is not None:
         yield event

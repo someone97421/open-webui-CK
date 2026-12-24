@@ -6,6 +6,7 @@ from urllib.parse import urlsplit
 from fastapi import HTTPException
 from open_webui.env import AIOHTTP_CLIENT_SESSION_SSL
 from open_webui.utils.json_codec import JSONCodec, dumps_bytes
+from open_webui.utils.upstream_retry import is_retryable_status
 
 MAX_REQUEST_BYTES = 18 * 1024 * 1024
 _MAX_MODEL_PAGES = 50
@@ -14,6 +15,23 @@ _MISSING_PART_DATA = re.compile(
     r'(?<![\w.])(?:GenerateContentRequest\.)?contents\[([0-9]{1,9})\]\.parts\[([0-9]{1,9})\]'
     r'\.data\s*:\s*required oneof\b', re.IGNORECASE
 )
+
+
+def retryable_error_status(error) -> int | None:
+    """中转可能把 HTTP 错误放在成功响应体中。明确的数字码优先于状态名。"""
+    if not isinstance(error, dict):
+        return None
+    for value in (error.get('code'), error.get('status')):
+        if isinstance(value, str) and re.fullmatch(r'[0-9]{3}', value):
+            value = int(value)
+        if isinstance(value, int) and 100 <= value <= 599:
+            return value if is_retryable_status(value) else None
+    return {
+        'RESOURCE_EXHAUSTED': 429,
+        'INTERNAL': 500,
+        'UNAVAILABLE': 503,
+        'DEADLINE_EXCEEDED': 504,
+    }.get(str(error.get('status') or error.get('code')).upper())
 
 
 def is_valid_media_base64(value: str, start: int = 0) -> bool:

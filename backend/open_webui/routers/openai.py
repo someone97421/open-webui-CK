@@ -1985,13 +1985,13 @@ async def generate_chat_completion_with_lookup(request, form_data, user, get_mod
         if not media_inference:
             r, retry_stream = await _retry_rejected_media(r, payload, protocol, scope, metadata or {}, post, encode)
 
+        retry_headers = {k: v for k, v in r.headers.items() if k.lower() in ('retry-after', 'retry-after-ms')}
         # Check if response is SSE
         if 'text/event-stream' in r.headers.get('Content-Type', ''):
             # If the provider returned an error status with SSE content-type,
             # read the body and return a proper error response instead of
             # streaming the error back (which hides the error from logs).
             if r.status >= 400:
-                retry_headers = {k: v for k, v in r.headers.items() if k.lower() in ('retry-after', 'retry-after-ms')}
                 error_body = await r.text()
                 log.error(
                     'Provider returned HTTP %d with SSE content-type: %s',
@@ -2056,7 +2056,6 @@ async def generate_chat_completion_with_lookup(request, form_data, user, get_mod
                 response = await r.text()
 
             if r.status >= 400:
-                retry_headers = {k: v for k, v in r.headers.items() if k.lower() in ('retry-after', 'retry-after-ms')}
                 await publish_model_provider_request_failed(
                     request,
                     actor=user,
@@ -2083,6 +2082,13 @@ async def generate_chat_completion_with_lookup(request, form_data, user, get_mod
                 if not isinstance(response, dict):
                     raise HTTPException(status_code=502, detail='Gemini 上游返回了无效响应')
                 response = convert_gemini_to_chat_completion(response, requested_model)
+                # 有些中转连流式请求也用 HTTP 200 + JSON 返回错误。交给聊天轮次的共享预算处理。
+                if (
+                    metadata and metadata.get('message_id') and not metadata.get('task')
+                    and not getattr(request.state, 'direct', False)
+                    and (retry_status := gemini_transport.retryable_error_status(response.get('error')))
+                ):
+                    return JSONResponse(status_code=retry_status, content=response, headers=retry_headers)
 
             return response
     except HTTPException:

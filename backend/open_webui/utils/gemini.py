@@ -391,13 +391,16 @@ def _finish_reason(reason: str, has_tools: bool) -> str:
 
 
 def _error(response: dict) -> dict | None:
-    if 'error' in response:
+    if response.get('error') is not None:
         error = response['error']
         return error if isinstance(error, dict) else {'message': str(error)}
     feedback = response.get('promptFeedback') or {}
     reason = feedback.get('blockReason')
     if reason and reason != 'BLOCK_REASON_UNSPECIFIED':
         return {'code': reason, 'message': feedback.get('blockReasonMessage') or f'Gemini 拒绝了请求: {reason}'}
+    # 中转也可能直接返回错误对象而不是 {"error": ...}。
+    if 'candidates' not in response and response.get('message') and ('code' in response or 'status' in response):
+        return response
     return None
 
 
@@ -512,6 +515,14 @@ def convert_gemini_to_chat_completion(response: dict, model: str = '') -> dict:
     return result
 
 
+async def _gemini_events(body_iterator):
+    try:
+        async for event in _sse_events(body_iterator, allow_json_lines=True):
+            yield event
+    except (JSONCodec.JSONDecodeError, UnicodeDecodeError) as exc:
+        raise StreamInterruptedError('Gemini SSE 返回了不完整或无效的数据帧') from exc
+
+
 async def convert_gemini_stream_to_chat_completions(
     body_iterator: AsyncIterable[str | bytes], model: str = ''
 ) -> AsyncIterator[str]:
@@ -529,11 +540,9 @@ async def convert_gemini_stream_to_chat_completions(
         }
         return f'data: {JSONCodec.dumps(result)}\n\n'
 
-    async for event_name, event in _sse_events(body_iterator):
+    async for event_name, event in _gemini_events(body_iterator):
         if event == '[DONE]':
             break
-        if event_name == 'ping':
-            continue
         error = _error(event)
         if error is not None or event_name == 'error':
             yield f'data: {JSONCodec.dumps({"error": error if error is not None else event})}\n\n'

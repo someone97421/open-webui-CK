@@ -92,7 +92,7 @@ from open_webui.utils.code_interpreter import execute_code_jupyter, get_pyodide_
 from open_webui.utils.context_compaction import (
     apply_summary_checkpoint, compact_messages, estimate_context_breakdown, split_messages,
 )
-from open_webui.utils import media_recovery
+from open_webui.utils import gemini_transport, media_recovery
 from open_webui.utils.media_enhancement import BranchMedia, get_media_config
 from open_webui.utils.files import (
     _uploaded_file_id,
@@ -126,7 +126,9 @@ from open_webui.utils.memory import (
     recall_memories,
     review_memory_after_turn,
 )
-from open_webui.utils.upstream_retry import RetryBudget, describe_error, is_retryable_error, request_with_retry
+from open_webui.utils.upstream_retry import (
+    RetryBudget, describe_error, get_retry_after_seconds, is_retryable_error, request_with_retry,
+)
 from open_webui.utils.misc import (
     add_or_update_system_message,
     add_or_update_user_message,
@@ -5992,7 +5994,7 @@ async def streaming_chat_response_handler(response, ctx):
                             },
                         )
 
-                async def stream_body_handler(response, current_form_data):
+                async def stream_body_handler(response, current_form_data, retry_budget=None):
                     nonlocal usage
                     nonlocal current_usage
                     nonlocal finish_reason
@@ -6364,6 +6366,17 @@ async def streaming_chat_response_handler(response, ctx):
                                     ):
                                         error = error or choices[0].get('error') or 'Provider returned an error'
                                     if error:
+                                        # Gemini 中转可在 HTTP 200 的最后一帧返回临时错误。
+                                        # 还有预算时只回滚本轮，最后一次仍按原路径呈现完整错误。
+                                        if (
+                                            retry_budget is not None and retry_budget.can_retry()
+                                            and not getattr(request.state, 'direct', False)
+                                            and model_media_protocol(request, model) == 'gemini'
+                                            and (status := gemini_transport.retryable_error_status(error))
+                                        ):
+                                            log.warning('Gemini 流内返回临时错误 %s，按断流重试', status)
+                                            finish_reason = 'interrupted'
+                                            continue
                                         await flush_pending_delta_data()
                                         finish_reason = 'failed'
                                         log.error('Provider returned error (streaming): %s', error)
@@ -7083,7 +7096,7 @@ async def streaming_chat_response_handler(response, ctx):
                             pending_background = res.background
                         content_snapshot = list(content_parts)
                         try:
-                            current_usage = await stream_body_handler(res, round_form_data)
+                            current_usage = await stream_body_handler(res, round_form_data, budget)
                         finally:
                             log_model_usage(request, user, form_data['model'], current_usage)
                             if pending_background:
@@ -7107,7 +7120,7 @@ async def streaming_chat_response_handler(response, ctx):
                         await emit_output_snapshot(flush=True)
                         if not budget.can_retry():
                             return None, notice
-                        await budget.wait('Model round', reason)
+                        await budget.wait('Model round', reason, get_retry_after_seconds(res))
                         res = None
 
                 output_start = len(prior_output)
