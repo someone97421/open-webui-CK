@@ -51,7 +51,6 @@
 	let settleTimers: number[] = [];
 	let resolvedMaxHeight = maxHeight ?? DEFAULT_MAX_HEIGHT;
 	let lastContentHeight = 0;
-	let heightConstrained = false;
 	$: if (show) {
 		resolvedMaxHeight = effectiveMaxHeight;
 		schedulePositionUpdate();
@@ -73,17 +72,28 @@
 		if (triggerEl) triggerResizeObserver.observe(anchorElement ?? triggerEl);
 
 		// Items can render after the menu opens, e.g. an async list.
-		const mutationObserver = new MutationObserver(markMenuItems);
-		mutationObserver.observe(node, { childList: true, subtree: true });
+		const mutationObserver = role === 'menu' ? new MutationObserver(markMenuItems) : null;
+		mutationObserver?.observe(node, { childList: true, subtree: true });
+
+		// 只让已打开的菜单监听窗口事件，避免侧栏每一行都常驻监听器。
+		const onRightClick = (event: PointerEvent) => {
+			if (event.button === 2) handleOutsideInteraction(event);
+		};
+		window.addEventListener('click', handleOutsideInteraction, true);
+		window.addEventListener('dragstart', handleOutsideInteraction, true);
+		window.addEventListener('pointerdown', onRightClick, true);
+		window.addEventListener('keydown', handleKeydown);
+		window.addEventListener('scroll', positionContent, true);
+		window.addEventListener('resize', positionContent);
 
 		return {
 			destroy() {
 				resizeObserver.disconnect();
-				mutationObserver.disconnect();
 				triggerResizeObserver.disconnect();
 				mutationObserver?.disconnect();
 				window.removeEventListener('click', handleOutsideInteraction, true);
 				window.removeEventListener('dragstart', handleOutsideInteraction, true);
+				window.removeEventListener('pointerdown', onRightClick, true);
 				window.removeEventListener('keydown', handleKeydown);
 				window.removeEventListener('scroll', positionContent, true);
 				window.removeEventListener('resize', positionContent);
@@ -507,15 +517,6 @@
 		}
 	});
 </script>
-
-<svelte:window
-	on:click|capture={handleOutsideInteraction}
-	on:dragstart|capture={handleOutsideInteraction}
-	on:pointerdown|capture={(event) => { if (event.button === 2) handleOutsideInteraction(event); }}
-	on:keydown={handleKeydown}
-	on:scroll|capture={positionContent}
-	on:resize={positionContent}
-/>
 
 <span
 	use:trigger={show}

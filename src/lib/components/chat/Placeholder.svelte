@@ -14,7 +14,7 @@
 
 	const dispatch = createEventDispatcher();
 
-	import { activity, activityView, activeFolders, config, user, type Model } from '$lib/stores';
+	import { activity, activeFolders, config, user, type Model } from '$lib/stores';
 	import Activity from './Activity.svelte';
 	import { sanitizeResponseContent } from '$lib/utils';
 	import { isArchivedProject } from '$lib/utils/projects';

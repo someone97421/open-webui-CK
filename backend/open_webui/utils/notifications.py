@@ -5,7 +5,7 @@ import logging
 import re
 import time
 from typing import Any
-from urllib.parse import urlparse, quote
+from urllib.parse import urlparse
 
 from open_webui.events import EVENT_DEFINITIONS_BY_NAME, LEGACY_EVENT_NAMES, NOTIFICATION_EVENTS
 from open_webui.models.config import Config

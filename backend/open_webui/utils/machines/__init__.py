@@ -973,83 +973,19 @@ def format_terminal_skill_manifest_entry(skill: dict) -> str:
     )
 
 
-MACHINE_CHAT_UPLOAD_MODES = TERMINAL_CHAT_UPLOAD_MODES
-MissingMachineContext = MissingTerminalContext
 get_machine_url = get_terminal_server_url
-machine_chat_uploads = terminal_chat_uploads
 template_machine_id = template_terminal_id
 get_machine_context = get_terminal_context
 machine_headers = terminal_headers
-resolve_machine_connection = resolve_terminal_connection
 get_machine_json = get_terminal_json
 get_machine_file = get_terminal_file
 upload_files_to_machine = upload_files_to_terminal
 get_machine_agents_md = get_terminal_agents_md
 add_machine_agents_md = add_terminal_agents_md
-load_machine_skill = load_terminal_skill
-get_machine_skill = get_terminal_skill
-format_machine_skill_context = format_terminal_skill_context
-format_machine_skill_manifest_entry = format_terminal_skill_manifest_entry
 
 
 async def find_machine_connection(user, machine_id, metadata=None, request=None):
     return await find_terminal_connection(user, machine_id, metadata, request=request)
-
-
-async def has_machine_write_access(user, machine_id):
-    return await has_terminal_write_access(user, machine_id)
-
-
-async def require_machine_access(user, machine_id):
-    await require_terminal_access(user, machine_id)
-
-
-async def can_use_machine(user, machine_id, request=None):
-    try:
-        return await find_machine_connection(user, machine_id, request=request) is not None
-    except HTTPException:
-        return False
-
-
-async def get_folder_machine(folder_id):
-    from open_webui.models.folders import Folders
-
-    folder = await Folders.get_folder_by_id(folder_id) if folder_id else None
-    data = (folder.data or {}) if folder else {}
-    machine_id = machine_id_of(data)
-    return {'machine_id': machine_id, 'working_directory': data.get('working_directory')} if machine_id else None
-
-
-async def get_folder_machine_defaults(user, folder_id):
-    if folder_id:
-        await require_folder_panels(user, folder_id)
-    return {}
-
-
-async def require_folder_panels(user, folder_id):
-    from open_webui.models.folders import Folders
-    from open_webui.utils.access_control.folders import has_folder_access
-
-    folder = await Folders.get_folder_by_id(folder_id) if folder_id else None
-    if not folder or (user.role != 'admin' and not await has_folder_access(user.id, folder, 'read', None)):
-        raise HTTPException(403, 'Folder access denied')
-
-
-# 普通文件夹的面板数据不参与聊天的 Machine 选择或 cwd。
-async def get_folder_machine_mismatch(folder_id, machine_id):
-    return None
-
-
-async def get_folder_directory(folder_id):
-    return None
-
-
-async def require_chat_folder_machine(folder_id, machine_id):
-    return None
-
-
-async def initialize_machine_directory(request, user, metadata, machine_id, path):
-    return None
 
 
 async def save_tool_result_to_machine(request, user, metadata: dict | None, content: str) -> str | None:

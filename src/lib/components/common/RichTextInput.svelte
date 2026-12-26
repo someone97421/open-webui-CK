@@ -825,16 +825,6 @@
 		});
 		return nodes;
 	};
-	export const insertLiteralText = (text: string) => {
-		if (!text || !editor?.view || editor.isDestroyed || !editor.isEditable) return false;
-		const { state, view } = editor;
-		view.dispatch(state.tr.replaceSelectionWith(
-			state.schema.nodes.paragraph.create(null, textToNodes(state, text))
-		).scrollIntoView());
-		focus();
-		return true;
-	};
-
 
 	export const insertInlineChip = (chip: InlineChip) => {
 		if (!editor?.view || editor.isDestroyed || !editor.isEditable) return false;

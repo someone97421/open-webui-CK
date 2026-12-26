@@ -253,19 +253,3 @@ def terminal_skill_aliases(skill, metadata):
     if item.get('name'):
         aliases.add('terminal:' + quote(item['name'], safe=''))
     return aliases
-
-
-def terminal_skill_name(id, metadata, skills):
-    """仅从当前已发现列表解析名称；完整引用不能切换 Terminal 或工作区。"""
-    if len(id.split(':')) == 5:
-        terminal_id, scope, scope_id, _ = parse_terminal_package_id(id)
-        if terminal_id != metadata.get('terminal_id'):
-            raise ValueError('Skill 不属于当前 Terminal')
-        if scope == 'project' and scope_id != metadata.get('skill_project_id'):
-            raise ValueError('Skill 不属于当前项目')
-        if scope == 'chat' and (metadata.get('skill_project_id') or scope_id != metadata.get('chat_id')):
-            raise ValueError('Skill 不属于当前聊天')
-    for skill in skills:
-        if id in terminal_skill_aliases(skill, metadata):
-            return skill['name']
-    raise ValueError('Skill 不在当前工作区的可发现列表内')

@@ -45,7 +45,6 @@ from open_webui.env import (
 )
 from open_webui.events import EVENTS, build_event, publish_event
 from open_webui.models.access_grants import AccessGrants
-from open_webui.models.chat_messages import ChatMessages
 from open_webui.models.chats import Chats
 from open_webui.models.config import Config
 from open_webui.models.folders import Folders
@@ -99,7 +98,6 @@ from open_webui.utils.files import (
     FILE_CONTENT_URL_PATTERN,
     convert_markdown_base64_images,
     get_file_url_from_base64,
-    get_image_base64_from_file_id,
     get_image_base64_from_url,
     get_image_url_from_base64,
     get_media_base64_from_url,

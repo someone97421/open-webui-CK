@@ -67,19 +67,16 @@ export function buildSettingsSearchIndex(
 		const tabKeys = new Set(
 			keys.filter((key) => tab.searchPrefixes.some((prefix) => key.startsWith(prefix)))
 		);
-		const entries = [...tabKeys]
+		// 共享控件只索引自身标题，避免误用其原页面的说明。
+		const entries = [...new Set([...tabKeys, ...(tab.searchKeys ?? [])])]
 			.filter((key) => canSearchSetting(key, tab.id, context))
-			.map((key) => [
-				...variants(key),
-				...variants(key.replace(/\.(label|title)$/, '.description')),
-				...location
-			]);
-		// Shared controls may have a different description on their original page.
-		for (const key of new Set(tab.searchKeys)) {
-			if (!tabKeys.has(key) && canSearchSetting(key, tab.id, context)) {
-				entries.push([...variants(key), ...location]);
-			}
-		}
+			.map((key) => {
+				const labels = variants(key);
+				const contentTexts = tabKeys.has(key)
+					? [...labels, ...variants(key.replace(/\.(label|title)$/, '.description'))]
+					: labels;
+				return { key, label: displayText(key), labels, contentTexts, texts: [...contentTexts, ...location] };
+			});
 		// The tab itself is always a destination, including panels with only dynamic records.
 		return {
 			id: tab.id,
@@ -138,29 +135,4 @@ export function searchSettingsEntries(
 		)
 		.sort((a, b) => a.score - b.score)
 		.map(({ tabId, entry }) => ({ tabId, entry }));
-}
-
-export function getSettingsSearchMatch(
-	index: SettingsSearchIndex,
-	tabId: string,
-	query: string
-): SettingsSearchEntry | null {
-	const normalizedQuery = normalizeSettingsSearch(query);
-	const words = normalizedQuery.split(' ').filter(Boolean);
-	if (!words.length) return null;
-
-	const candidates =
-		index
-			.find((tab) => tab.id === tabId)
-			?.entries.filter((entry) => entryMatches(entry, words, Boolean(entry.key))) ?? [];
-
-	return (
-		candidates
-			.map((entry, order) => ({
-				entry,
-				order,
-				score: entry.key ? entryScore(entry, normalizedQuery, words) : 4
-			}))
-			.sort((a, b) => a.score - b.score || a.order - b.order)[0]?.entry ?? null
-	);
 }

@@ -40,9 +40,6 @@ export const isProjectFolder = (folder: ProjectFolder | null | undefined) =>
 export const isArchivedProject = (folder: ProjectFolder | null | undefined) =>
 	getFolderProject(folder)?.archived ?? false;
 
-export const getProjectTerminalId = (folder: ProjectFolder | null | undefined) =>
-	getFolderProject(folder)?.terminal_id ?? null;
-
 export const isProjectModelCompatible = (model: Model | null | undefined) =>
 	model != null &&
 	(model.info?.meta?.capabilities as { terminal?: boolean } | undefined)?.terminal !== false;

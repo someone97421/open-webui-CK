@@ -5,8 +5,6 @@ from open_webui.models.folders import Folders
 from open_webui.utils.access_control.folders import has_folder_access
 from open_webui.utils.projects import project_config
 
-SKILL_MODES = ('chat', 'assistant', 'project')
-
 
 def _mapping(value):
     if hasattr(value, 'model_dump'):

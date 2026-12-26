@@ -392,7 +392,6 @@ export const chatTabRequest = writable<
 	| null
 >(null);
 
-export type DesktopEventFile = { name: string; mimeType: string; dataUrl: string };
 export type DesktopEvent = { type: string; data?: any };
 export const desktopEvent: Writable<DesktopEvent | null> = writable(null);
 

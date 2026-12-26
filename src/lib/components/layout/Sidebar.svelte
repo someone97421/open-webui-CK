@@ -295,7 +295,6 @@
 	let showFolders = false;
 	let showProjects = true;
 	let showArchivedProjects = false;
-	let showSharedFolders = false;
 	let showChatsMenu = false;
 	$: chatListMenus = [
 		{

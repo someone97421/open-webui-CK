@@ -70,22 +70,6 @@ class FolderNameIdResponse(BaseModel):
     write_access: bool = False
 
 
-class SharedFolderResponse(BaseModel):
-    id: str
-    name: str
-    parent_id: Optional[str] = None
-    user_id: str
-    owner_name: Optional[str] = None
-    permission: str = 'read'
-    access_grants: list = []
-    is_expanded: bool = False
-    meta: Optional[dict] = None
-    project: Optional[dict] = None
-    created_at: int
-    updated_at: int
-    last_activity_at: Optional[int] = None
-
-
 # Forms
 
 

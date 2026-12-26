@@ -3979,20 +3979,6 @@
 		void processNextInQueue($chatId);
 	};
 
-	// Takes back a message whose chat could not be set up; it returns to the input after any draft.
-	const unsendMessage = async (id: string) => {
-		const message = history.messages[id];
-		const parent = history.messages[message?.parentId];
-		if (parent) parent.childrenIds = parent.childrenIds.filter((childId: string) => childId !== id);
-		delete history.messages[id];
-		if (history.currentId === id) history.currentId = message.parentId;
-		history = history;
-		files = [...files, ...(message.files ?? [])];
-		// An emptied chat shows the placeholder's input again.
-		await tick();
-		await draftPrompt(message.content, readInlineChips(message.content, message.chips));
-	};
-
 	const chatCompletedHandler = async (_chatId, modelId, responseMessageId, messages) => {
 		// Backend handles outlet filters and persistence inline.
 		// Just refresh the sidebar chat list.
@@ -4948,7 +4934,6 @@
 		const _history = history;
 		const signal = chatLoadController.signal;
 		const owner = $user?.id;
-		const token = getAccessToken();
 		workspacePreparation += 1;
 		try {
 			const id = terminalChat ? $chatId : await getChatId(_history, false, true);

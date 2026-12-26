@@ -8,13 +8,7 @@ from uuid import NAMESPACE_URL, uuid4, uuid5
 from fastapi import APIRouter, BackgroundTasks, Depends, HTTPException, Query, Request, Response, status
 from fastapi.responses import StreamingResponse
 from fastapi.security import HTTPAuthorizationCredentials
-from open_webui.utils.machines import (
-    get_folder_directory,
-    machine_id_of,
-    normalize_machine_id,
-    require_chat_folder_machine,
-    template_connection,
-)
+from open_webui.utils.machines import machine_id_of, normalize_machine_id, template_connection
 from open_webui.config import (
     CONTEXT_COMPACTION_RETENTION_PERCENTAGE,
     CONTEXT_COMPACTION_TOKEN_THRESHOLD,
@@ -62,7 +56,6 @@ from open_webui.utils.access_control.folders import has_folder_move_access, has_
 from open_webui.utils.auth import bearer_security, get_admin_user, get_current_user, get_verified_user
 from open_webui.utils.chat_fork import build_fork_history
 from open_webui.utils.context_compaction import compact_chat_branch, get_chat_context_usage
-from open_webui.utils.json_codec import JSONCodec
 from open_webui.utils.misc import get_message_list
 from open_webui.utils.models import get_all_models
 from open_webui.utils.project_chat import (
@@ -1085,11 +1078,6 @@ async def create_new_chat(
             raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=ERROR_MESSAGES.NOT_FOUND)
     normalize_machine_id(form_data.chat)
     project = await prepare_project_chat(request, user, form_data.folder_id, form_data.chat, db)
-    if not project:
-        await require_chat_folder_machine(form_data.folder_id, machine_id_of(form_data.chat))
-        directory = await get_folder_directory(form_data.folder_id)
-        if directory and machine_id_of(form_data.chat):
-            form_data.chat['working_directory'] = directory
 
     try:
         set_message_authors(form_data.chat, user)
@@ -1875,16 +1863,14 @@ async def update_chat_by_id(
             form_data.chat['title'] = title.strip()
     if chat:
         await require_project_chat_owner(chat, user, db)
-        if machine_id_of(form_data.chat) != machine_id_of(chat.chat):
-            await require_chat_folder_machine(chat.folder_id, machine_id_of(form_data.chat))
-            machine_id = machine_id_of(form_data.chat)
-            if chat.user_id != user.id and machine_id and machine_id.startswith('template:'):
-                await template_connection(user, machine_id)
-        directory = form_data.chat.get('working_directory')
-        if directory and directory != (chat.chat or {}).get('working_directory'):
-            folder_directory = await get_folder_directory(chat.folder_id)
-            if folder_directory and directory != folder_directory:
-                raise HTTPException(status.HTTP_409_CONFLICT, 'Chats in this folder start in its directory')
+        machine_id = machine_id_of(form_data.chat)
+        if (
+            chat.user_id != user.id
+            and machine_id
+            and machine_id != machine_id_of(chat.chat)
+            and machine_id.startswith('template:')
+        ):
+            await template_connection(user, machine_id)
         set_message_authors(form_data.chat, user)
         touch = 'history' in form_data.chat or 'messages' in form_data.chat
         chat = await Chats.update_chat_by_id(id, form_data.chat, db=db, touch=touch)
