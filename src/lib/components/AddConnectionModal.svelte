@@ -1,16 +1,18 @@
 <script lang="ts">
 	import { getAccessToken } from '$lib/stores/session';
 	import { toast } from 'svelte-sonner';
-	import { getContext, onMount } from 'svelte';
+	import { getContext, onDestroy } from 'svelte';
 	const i18n = getContext<any>('i18n');
 
 	import { verifyOpenAIConnection } from '$lib/apis/openai';
 	import { verifyOllamaConnection } from '$lib/apis/ollama';
+	import { uploadFile } from '$lib/apis/files';
+	import { WEBUI_BASE_URL } from '$lib/constants';
+	import { catalogLogoImage, compressImage } from '$lib/utils';
 
 	import Modal from '$lib/components/common/Modal.svelte';
 	import Plus from '$lib/components/icons/Plus.svelte';
-	import Minus from '$lib/components/icons/Minus.svelte';
-	import PencilSolid from '$lib/components/icons/PencilSolid.svelte';
+	import TagItem from './common/Tags/TagItem.svelte';
 	import SensitiveInput from '$lib/components/common/SensitiveInput.svelte';
 	import Tooltip from '$lib/components/common/Tooltip.svelte';
 	import Switch from '$lib/components/common/Switch.svelte';
@@ -53,6 +55,45 @@
 	let modelId = '';
 	let modelIds: string[] = [];
 	let availableModelIds: string[] = [];
+	let verificationId = 0;
+	let attemptedVerification = false;
+	let verifying = false;
+	let session = 0;
+
+	let profileImageUrl = '';
+	let profileImageInput: HTMLInputElement;
+	let profileImageButton: HTMLButtonElement;
+	let readingImage = false;
+	const profileImageTypes = ['image/png', 'image/jpeg', 'image/webp', 'image/gif'];
+
+	const profileImageHandler = async (event: Event) => {
+		const input = event.currentTarget as HTMLInputElement;
+		const file = input.files?.[0];
+		input.value = '';
+		if (!file) return;
+		if (!profileImageTypes.includes(file.type)) {
+			toast.error($i18n.t('Unsupported file type.'));
+			return;
+		}
+
+		const current = session;
+		readingImage = true;
+		try {
+			const dataUrl = await new Promise<string>((resolve, reject) => {
+				const reader = new FileReader();
+				reader.onload = () => resolve(String(reader.result));
+				reader.onerror = reject;
+				reader.readAsDataURL(file);
+			});
+			// GIF 不缩放，以免丢失动画帧。
+			const image = file.type === 'image/gif' ? dataUrl : await compressImage(dataUrl, 250, 250);
+			if (show && current === session) profileImageUrl = String(image);
+		} catch {
+			if (show && current === session) toast.error($i18n.t('Failed to read file'));
+		} finally {
+			if (current === session) readingImage = false;
+		}
+	};
 
 	let loading = false;
 	let showDeleteConfirmDialog = false;
@@ -69,102 +110,66 @@
 			.map((param) => param.trim())
 			.filter(Boolean);
 
-	const verifyOllamaHandler = async () => {
-		// remove trailing slash from url
-		url = url.replace(/\/$/, '');
-
-		let _headers = null;
-
-		if (headers) {
-			try {
-				_headers = JSON.parse(headers);
-				if (typeof _headers !== 'object' || Array.isArray(_headers)) {
-					_headers = null;
-					throw new Error('Headers must be a valid JSON object');
-				}
-				headers = JSON.stringify(_headers, null, 2);
-			} catch (error) {
-				toast.error($i18n.t('Headers must be a valid JSON object'));
-				return;
-			}
-		}
-
-		const res = await verifyOllamaConnection(getAccessToken(), {
-			url,
-			key,
-			config: {
-				auth_type,
-				...(_headers ? { headers: _headers } : {})
-			}
-		}).catch((error) => {
-			toast.error(`${error}`);
-		});
-
-		if (res) {
-			toast.success($i18n.t('Server connection verified'));
-		}
+	const parseHeaders = (value: string): Record<string, string> | undefined => {
+		if (!value) return undefined;
+		const parsed = JSON.parse(value);
+		if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) throw new TypeError();
+		return parsed;
 	};
 
-	const verifyOpenAIHandler = async () => {
+	const resetVerification = () => {
+		verificationId++;
 		availableModelIds = [];
-		// remove trailing slash from url
-		url = url.replace(/\/$/, '');
+		attemptedVerification = false;
+		verifying = false;
+	};
 
-		let _headers = null;
-
-		if (headers) {
+	const verifyHandler = async (silent = false) => {
+		const id = ++verificationId;
+		attemptedVerification = true;
+		availableModelIds = [];
+		verifying = true;
+		try {
+			let parsedHeaders;
 			try {
-				_headers = JSON.parse(headers);
-				if (typeof _headers !== 'object' || Array.isArray(_headers)) {
-					_headers = null;
-					throw new Error('Headers must be a valid JSON object');
-				}
-				headers = JSON.stringify(_headers, null, 2);
-			} catch (error) {
-				toast.error($i18n.t('Headers must be a valid JSON object'));
+				parsedHeaders = parseHeaders(verificationTarget.headers);
+			} catch {
+				if (!silent) toast.error($i18n.t('Headers must be a valid JSON object'));
 				return;
 			}
-		}
 
-		const res = await verifyOpenAIConnection(getAccessToken(), {
-			url,
-			key,
-			config: {
-				auth_type,
-				...(!ollama ? { forward_cookies: forwardCookies } : {}),
-				...(provider ? { provider } : {}),
-				...(azure ? { azure: true } : {}),
-				api_version: apiVersion,
-				...(apiType ? { api_type: apiType } : {}),
-				passthrough_params: parsePassthroughParams(passthroughParams),
-				...(_headers ? { headers: _headers } : {})
+			const verify = ollama ? verifyOllamaConnection : verifyOpenAIConnection;
+			const res = await verify(getAccessToken(), {
+				url: verificationTarget.url,
+				key: verificationTarget.key,
+				config: { ...verificationTarget.config, headers: parsedHeaders }
+			});
+			if (!show || id !== verificationId) return;
+			const models = Array.isArray(res) ? res : res?.data;
+			if (!ollama && !azure && Array.isArray(models)) {
+				availableModelIds = [
+					...new Set<string>(
+						models.map((model) => model?.id).filter((id) => typeof id === 'string' && id.trim())
+					)
+				];
 			}
-		}).catch((error) => {
-			toast.error(`${error}`);
-		});
-
-		const models = Array.isArray(res) ? res : res?.data;
-		if (show && !azure && Array.isArray(models)) {
-			availableModelIds = [
-				...new Set<string>(
-					models.map((model) => model?.id).filter((id) => typeof id === 'string' && id.trim())
-				)
-			];
-		}
-
-		if (res) {
-			toast.success($i18n.t('Server connection verified'));
+			if (res && !silent) toast.success($i18n.t('Server connection verified'));
+		} catch (error) {
+			if (!silent && show && id === verificationId) toast.error(`${error}`);
+		} finally {
+			if (id === verificationId) verifying = false;
 		}
 	};
 
-	const verifyHandler = () => {
-		if (ollama) {
-			verifyOllamaHandler();
-		} else {
-			verifyOpenAIHandler();
+	const toggleAdvanced = () => {
+		showAdvanced = !showAdvanced;
+		// Ollama 验证只返回版本；Azure 需填写部署名，不使用模型列表。
+		if (showAdvanced && edit && !ollama && !azure && url && url === connection?.url && !attemptedVerification) {
+			void verifyHandler(true);
 		}
 	};
 
+	// 通用 Tags 会忽略大小写并按空格拆分，模型 ID 只按完整字符串去重。
 	const addModelHandler = () => {
 		const newModelId = modelId.trim();
 
@@ -182,17 +187,22 @@
 	};
 
 	const submitHandler = async () => {
-		loading = true;
+		if (loading || readingImage) return;
+		if (modelId.trim()) {
+			addModelHandler();
+			if (modelId) {
+				showAdvanced = true;
+				return;
+			}
+		}
 
 		if (!ollama && !url) {
-			loading = false;
 			toast.error($i18n.t('URL is required'));
 			return;
 		}
 
 		if (azure) {
 			if (!apiVersion) {
-				loading = false;
 				showAdvanced = true;
 
 				toast.error($i18n.t('API Version is required'));
@@ -200,35 +210,25 @@
 			}
 
 			if (!key && auth_type === 'bearer') {
-				loading = false;
-
 				toast.error($i18n.t('Key is required'));
 				return;
 			}
 
 			if (modelIds.length === 0) {
-				loading = false;
 				showAdvanced = true;
 				toast.error($i18n.t('Deployment names are required for Azure OpenAI'));
 				return;
 			}
 		}
 
-		if (headers) {
-			try {
-				const _headers = JSON.parse(headers);
-				if (typeof _headers !== 'object' || Array.isArray(_headers)) {
-					throw new Error('Headers must be a valid JSON object');
-				}
-				headers = JSON.stringify(_headers, null, 2);
-			} catch (error) {
-				loading = false;
-				toast.error($i18n.t('Headers must be a valid JSON object'));
-				return;
-			}
+		let parsedHeaders;
+		try {
+			parsedHeaders = parseHeaders(headers);
+		} catch {
+			toast.error($i18n.t('Headers must be a valid JSON object'));
+			return;
 		}
 
-		// remove trailing slash from url
 		url = url.replace(/\/$/, '');
 
 		const updatedConnection: ApiConnection = {
@@ -237,6 +237,7 @@
 			config: {
 				...connection?.config,
 				name: name.trim() || undefined,
+				profile_image_url: profileImageUrl || undefined,
 				enable: enable,
 				tags: tags,
 				prefix_id: prefixId,
@@ -244,7 +245,7 @@
 				connection_type: connectionType,
 				auth_type,
 				...(!ollama ? { forward_cookies: forwardCookies } : {}),
-				headers: headers ? JSON.parse(headers) : undefined,
+				headers: parsedHeaders,
 				passthrough_params: parsePassthroughParams(passthroughParams),
 				provider: !ollama && provider ? provider : undefined,
 				azure: !ollama && azure ? true : undefined,
@@ -253,64 +254,81 @@
 			}
 		};
 
-		await onSubmit(updatedConnection);
-
-		loading = false;
-		show = false;
-
-		url = '';
-		name = '';
-		key = '';
-		auth_type = 'bearer';
-		forwardCookies = false;
-		prefixId = '';
-		passthroughParams = '';
-		showAdvanced = false;
-		tags = [];
-		modelIds = [];
-		headers = '';
-		enable = true;
-		connectionType = 'external';
-		provider = '';
-		apiVersion = '';
-		apiType = '';
-	};
-
-	const init = () => {
-		availableModelIds = [];
-		name = connection?.config?.name ?? '';
-		forwardCookies = connection?.config?.forward_cookies ?? false;
-		if (connection) {
-			url = connection.url;
-			key = connection.key;
-
-			auth_type = connection.config?.auth_type ?? 'bearer';
-			headers = connection.config?.headers
-				? JSON.stringify(connection.config.headers, null, 2)
-				: '';
-
-			enable = connection.config?.enable ?? true;
-			tags = normalizeTags(connection.config?.tags);
-			prefixId = connection.config?.prefix_id ?? '';
-			passthroughParams = Array.isArray(connection.config?.passthrough_params)
-				? connection.config.passthrough_params.join(', ')
-				: (connection.config?.passthrough_params ?? '');
-			modelIds = [...new Set(connection.config?.model_ids ?? [])];
-
-			if (ollama) {
-				connectionType = connection.config?.connection_type ?? 'local';
-			} else {
-				connectionType = connection.config?.connection_type ?? 'external';
-				provider = connection.config?.provider ?? (connection.config?.azure ? 'azure' : '');
-				apiVersion = connection.config?.api_version ?? '';
-				apiType = connection.config?.api_type ?? '';
+		const current = session;
+		loading = true;
+		try {
+			// 目录预填和本地选图共用保存流程，配置只存文件地址。
+			if (profileImageUrl.startsWith('data:')) {
+				const blob = await (await fetch(profileImageUrl)).blob();
+				if (!show || current !== session) return;
+				const file = new File([blob], `profile.${blob.type.split('/')[1]}`, { type: blob.type });
+				const uploaded = await uploadFile(getAccessToken(), file, null, false, false);
+				if (!show || current !== session) return;
+				if (!uploaded?.id) {
+					toast.error($i18n.t('Failed to upload file.'));
+					return;
+				}
+				profileImageUrl = `/api/v1/files/${uploaded.id}/content`;
+				updatedConnection.config.profile_image_url = profileImageUrl;
 			}
+			const pending = onSubmit(updatedConnection);
+			if (pending) await pending;
+			if (current === session) show = false;
+		} catch (error) {
+			if (show && current === session) toast.error(`${error}`);
+		} finally {
+			if (current === session) loading = false;
 		}
 	};
 
-	$: if (show) {
-		init();
-	}
+	const init = () => {
+		const source = connection;
+		session++;
+		resetVerification();
+		loading = false;
+		readingImage = false;
+		showAdvanced = false;
+		showDeleteConfirmDialog = false;
+		modelId = '';
+		const config = source?.config;
+		url = source?.url ?? '';
+		key = source?.key ?? '';
+		name = config?.name ?? '';
+		profileImageUrl = config?.profile_image_url ?? '';
+		if (!edit && profileImageUrl && !profileImageUrl.startsWith('data:')) {
+			const current = session;
+			const logo = profileImageUrl;
+			profileImageUrl = '';
+			// 目录图标延迟到达时，不覆盖用户上传的头像或正在提交的配置。
+			void catalogLogoImage(logo).then((image) => {
+				if (image && current === session && show && !readingImage && !profileImageUrl && !loading) {
+					profileImageUrl = image;
+				}
+			}).catch(() => {
+				if (show && current === session) toast.error($i18n.t('Failed to read file'));
+			});
+		}
+		forwardCookies = config?.forward_cookies ?? false;
+		auth_type = config?.auth_type ?? 'bearer';
+		headers = config?.headers ? JSON.stringify(config.headers, null, 2) : '';
+		enable = config?.enable ?? true;
+		tags = normalizeTags(config?.tags);
+		prefixId = config?.prefix_id ?? '';
+		passthroughParams = Array.isArray(config?.passthrough_params)
+			? config.passthrough_params.join(', ')
+			: (config?.passthrough_params ?? '');
+		modelIds = [...new Set(config?.model_ids ?? [])];
+		connectionType = config?.connection_type ?? (ollama && source ? 'local' : 'external');
+		provider = ollama ? '' : (config?.provider ?? (config?.azure ? 'azure' : ''));
+		apiVersion = ollama ? '' : (config?.api_version ?? '');
+		apiType = ollama ? '' : (config?.api_type ?? '');
+	};
+
+	// 父级刷新连接状态时会重建 connection 对象，仅在打开窗口时重置草稿。
+	$: if (show) init();
+	$: profileImageSrc = profileImageUrl.startsWith('/')
+		? `${WEBUI_BASE_URL}${profileImageUrl}`
+		: profileImageUrl || `${WEBUI_BASE_URL}/static/favicon.png`;
 
 	const handleUrlInput = () => {
 		if (!ollama && !apiType) {
@@ -336,8 +354,28 @@
 		apiType = 'messages';
 	}
 
-	onMount(() => {
-		init();
+	// 连接参数变化时撤销旧候选；修改显示名、头像或模型标签不影响验证。
+	$: verificationTarget = {
+		url: url.replace(/\/$/, ''),
+		key,
+		headers,
+		config: ollama
+			? { auth_type }
+			: {
+					auth_type,
+					forward_cookies: forwardCookies,
+					provider: provider || undefined,
+					azure: azure || undefined,
+					api_version: apiVersion,
+					api_type: apiType || undefined,
+					passthrough_params: parsePassthroughParams(passthroughParams)
+				}
+	};
+	$: if (verificationTarget) resetVerification();
+
+	onDestroy(() => {
+		session++;
+		verificationId++;
 	});
 </script>
 
@@ -398,16 +436,57 @@
 							</div>
 						</div>
 
-						<label class="mt-1.5 flex flex-col">
-							<span class="mb-0.5 text-xs text-base-500">{$i18n.t('Connection Display Name')}</span>
-							<input
-								class={`w-full text-sm ${inputClass}`}
-								type="text"
-								bind:value={name}
-								placeholder={$i18n.t('Optional')}
-								autocomplete="off"
-							/>
-						</label>
+						<div class="mt-1.5 flex items-center gap-2">
+							<div class="relative shrink-0">
+								<input
+									bind:this={profileImageInput}
+									type="file"
+									hidden
+									accept={profileImageTypes.join(',')}
+									on:change={profileImageHandler}
+								/>
+								<Tooltip content={$i18n.t('Upload profile image')}>
+									<button
+										bind:this={profileImageButton}
+										class="grid size-8 place-items-center rounded-lg focus-visible:outline-2 disabled:opacity-60"
+										type="button"
+										disabled={loading || readingImage}
+										aria-label={$i18n.t('Upload profile image')}
+										on:click={() => profileImageInput.click()}
+									>
+										{#if readingImage}
+											<Spinner className="size-4" />
+										{:else}
+											<img src={profileImageSrc} alt="" class="size-8 rounded-lg object-cover" />
+										{/if}
+									</button>
+								</Tooltip>
+								{#if profileImageUrl}
+									<button
+										class="absolute -end-1 -top-1 flex size-4 items-center justify-center rounded-full bg-base-0 text-base-500 shadow-sm hover:text-base-900 dark:bg-base-850 dark:text-base-400 dark:hover:text-base-0 focus-visible:outline-2"
+										type="button"
+										disabled={loading || readingImage}
+										aria-label={$i18n.t('Remove image')}
+										on:click={() => {
+											profileImageUrl = '';
+											profileImageButton.focus();
+										}}
+									>
+										<XMark className="size-3" strokeWidth="2.5" />
+									</button>
+								{/if}
+							</div>
+							<label class="flex min-w-0 flex-1 flex-col">
+								<span class="mb-0.5 text-xs text-base-500">{$i18n.t('Connection Display Name')}</span>
+								<input
+									class={`w-full text-sm ${inputClass}`}
+									type="text"
+									bind:value={name}
+									placeholder={$i18n.t('Optional')}
+									autocomplete="off"
+								/>
+							</label>
+						</div>
 
 						<div class="flex gap-2 mt-1.5">
 							<div class="flex flex-col w-full">
@@ -567,7 +646,8 @@
 							<button
 								type="button"
 								class="flex items-center gap-1 text-xs text-base-500 dark:text-base-400 hover:text-base-700 dark:hover:text-base-200 transition mt-2"
-								on:click={() => (showAdvanced = !showAdvanced)}
+								aria-expanded={showAdvanced}
+								on:click={toggleAdvanced}
 							>
 								<svg
 									xmlns="http://www.w3.org/2000/svg"
@@ -736,95 +816,61 @@
 								</div>
 							{/if}
 
-							<div class="flex flex-col w-full mt-2">
-								<div class="mb-1 flex justify-between">
-									<div
-										class={`mb-0.5 text-xs text-base-500
-								`}
-									>
-										{$i18n.t('Model IDs')}
+							<div class="mt-2 flex flex-col gap-1">
+								<label for="add-model-id-input" class="flex items-center gap-1 text-xs text-base-500">
+									{$i18n.t('Model IDs')}
+									{#if verifying}<Spinner className="size-3" />{/if}
+								</label>
+								<div class="flex flex-wrap items-center gap-1 [overflow-wrap:anywhere]">
+									{#each modelIds as id (id)}
+										<TagItem
+											tag={{ name: id }}
+											onDelete={() => (modelIds = modelIds.filter((value) => value !== id))}
+										/>
+									{/each}
+									<div class="flex min-w-32 flex-1 items-center gap-1">
+										<div class="min-w-0 flex-1">
+											<Tooltip
+												content={ollama
+													? $i18n.t('Leave empty to include all models from "{{url}}/api/tags" endpoint', { url })
+													: azure
+														? $i18n.t('Deployment names are required for Azure OpenAI')
+														: $i18n.t('Leave empty to include all models from "{{url}}/models" endpoint', { url })}
+											>
+												<input
+													class={`w-full text-xs focus-visible:outline-2 ${inputClass}`}
+													bind:value={modelId}
+													id="add-model-id-input"
+													autocomplete="off"
+													placeholder={!modelIds.length && !azure
+														? $i18n.t('Leave empty to include all models')
+														: $i18n.t('Add a model ID')}
+													list={availableModelIds.length ? 'model-id-suggestions' : undefined}
+													on:keydown={(event) => {
+														if (event.key !== 'Enter' || event.isComposing || event.keyCode === 229) return;
+														event.preventDefault();
+														addModelHandler();
+													}}
+												/>
+											</Tooltip>
+											{#if availableModelIds.length}
+												<datalist id="model-id-suggestions">
+													{#each availableModelIds.filter((id) => !modelIds.includes(id)) as id}
+														<option value={id}></option>
+													{/each}
+												</datalist>
+											{/if}
+										</div>
+										<button
+											type="button"
+											class="rounded p-1 hover:bg-base-100 dark:hover:bg-base-800 disabled:opacity-50 focus-visible:outline-2"
+											aria-label={$i18n.t('Add a model ID')}
+											disabled={!modelId.trim()}
+											on:click={addModelHandler}
+										>
+											<Plus className="size-3.5" strokeWidth="2" />
+										</button>
 									</div>
-								</div>
-
-								{#if modelIds.length > 0}
-									<ul class="flex flex-col">
-										{#each modelIds as modelId, modelIdx}
-											<li class=" flex gap-2 w-full justify-between items-center">
-												<div class=" text-sm flex-1 py-1 rounded-lg">
-													{modelId}
-												</div>
-												<div class="shrink-0">
-													<button
-														aria-label={$i18n.t(`Remove {{MODELID}} from list.`, {
-															MODELID: modelId
-														})}
-														type="button"
-														on:click={() => {
-															modelIds = modelIds.filter((_, idx) => idx !== modelIdx);
-														}}
-													>
-														<Minus strokeWidth="2" className="size-3.5" />
-													</button>
-												</div>
-											</li>
-										{/each}
-									</ul>
-								{:else}
-									<div
-										class={`text-base-500 text-xs text-center py-2 px-10
-								`}
-									>
-										{#if ollama}
-											{$i18n.t(
-												'Leave empty to include all models from "{{url}}/api/tags" endpoint',
-												{
-													url: url
-												}
-											)}
-										{:else if azure}
-											{$i18n.t('Deployment names are required for Azure OpenAI')}
-											<!-- {$i18n.t('Leave empty to include all models from "{{url}}" endpoint', {
-											url: `${url}/openai/deployments`
-										})} -->
-										{:else}
-											{$i18n.t('Leave empty to include all models from "{{url}}/models" endpoint', {
-												url: url
-											})}
-										{/if}
-									</div>
-								{/if}
-							</div>
-
-							<div class="flex items-center">
-								<label class="sr-only" for="add-model-id-input">{$i18n.t('Add a model ID')}</label>
-								<input
-									class={`w-full text-sm ${inputClass} ${modelId ? '' : 'text-base-500'}`}
-									bind:value={modelId}
-									id="add-model-id-input"
-									placeholder={$i18n.t('Add a model ID')}
-									list={availableModelIds.length ? 'model-id-suggestions' : undefined}
-									on:keydown={(event) => {
-										if (event.key === 'Enter') event.preventDefault();
-									}}
-								/>
-								{#if availableModelIds.length}
-									<datalist id="model-id-suggestions">
-										{#each availableModelIds.filter((id) => !modelIds.includes(id)) as id}
-											<option value={id}></option>
-										{/each}
-									</datalist>
-								{/if}
-
-								<div>
-									<button
-										type="button"
-										aria-label={$i18n.t('Add')}
-										on:click={() => {
-											addModelHandler();
-										}}
-									>
-										<Plus className="size-3.5" strokeWidth="2" />
-									</button>
 								</div>
 							</div>
 
@@ -876,7 +922,7 @@
 						<button
 							class="flex h-7 shrink-0 items-center justify-center gap-1.5 rounded-lg bg-base-900 px-2.5 text-xs font-normal text-base-0 transition hover:bg-base-1000 disabled:opacity-60 dark:bg-base-100 dark:text-base-900 dark:hover:bg-base-0 disabled:cursor-not-allowed"
 							type="submit"
-							disabled={loading}
+							disabled={loading || readingImage}
 						>
 							{$i18n.t('Save')}
 

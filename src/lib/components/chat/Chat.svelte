@@ -13,6 +13,8 @@
 	import { toast } from 'svelte-sonner';
 
 	import { getContext, setContext, onDestroy, onMount, tick } from 'svelte';
+	import { darkAppearance } from '$lib/utils/chatAppearance';
+	import ChatWallpaper from '$lib/components/common/ChatWallpaper.svelte';
 	import { fade } from 'svelte/transition';
 	const i18n: Writable<i18nType> = getContext('i18n');
 	const appLayout = getContext<AppLayoutContext | undefined>('appLayout');
@@ -32,6 +34,7 @@
 		models as _models,
 		tags as allTags,
 		settings,
+		chatAppearance,
 		showSidebar,
 		WEBUI_NAME,
 		banners,
@@ -217,6 +220,7 @@
 	// Unsaved chats have no /c/ page, so they keep the new-chat address set by initNewChat.
 	$: if (isSavedChatId($chatId)) mainChatHref = `/c/${$chatId}`;
 	export let embedded = false;
+	export let sidebarWallpaper: string | null = null;
 	export let tabbed = false;
 	// A chat in a background tab must not take focus, or focusing it makes it the active tab.
 	export let tabActive = true;
@@ -377,14 +381,27 @@
 	let selectedModels = [''];
 	let selectedModelIdx = 0;
 	$: selectedModelIdx = Math.max(0, selectedModels.length - 1);
-	$: backgroundImage = embedded
+	$: contextBackground = ($selectedFolder as { meta?: { background_image_url?: string } } | null)?.meta
+		?.background_image_url || atSelectedModel?.info?.meta?.background_image_url ||
+		($models ?? []).find((model) => model.id === selectedModels[selectedModelIdx])?.info?.meta
+			?.background_image_url;
+	$: siteBackground = $config?.ui?.default_interface_settings?.backgroundImageUrl;
+	$: appearance = (!embedded || tabbed) && !mainTeamId ? $chatAppearance : null;
+	// 全局设置已合入站点默认值。没有自己的图片时，不能拿站点图覆盖项目或模型。
+	$: personalBackground = appearance?.separateDark && $darkAppearance
+		? appearance.darkImageUrl
+		: appearance?.hasLightImage ? $settings.backgroundImageUrl : null;
+	// 项目标签和分屏聊天共用外层画布，避免重复叠加两层背景。
+	$: chatVisible = !fullWidthTabs || mainChatActive || chatTabVisible;
+	$: wallpaper = !embedded && chatVisible && appearance && (appearance.override || !contextBackground)
+		? personalBackground
+		: null;
+	$: sidebarWallpaper = appearance?.sidebar && wallpaper ? wallpaper : null;
+	// 未使用增强设置的旧壁纸仍走原有渐变遮罩；关闭个人背景不删除图片。
+	$: backgroundImage = embedded || wallpaper || (appearance && !chatVisible)
 		? null
-		: ($selectedFolder as { meta?: { background_image_url?: string } } | null)?.meta
-				?.background_image_url ||
-			atSelectedModel?.info?.meta?.background_image_url ||
-			($models ?? []).find((model) => model.id === selectedModels[selectedModelIdx])?.info?.meta
-				?.background_image_url ||
-			($settings?.backgroundImageUrl ?? $config?.license_metadata?.background_image_url);
+		: contextBackground || (!$settings?.chatAppearance ? $settings?.backgroundImageUrl : null) ||
+			(typeof siteBackground === 'string' ? siteBackground : null) || $config?.license_metadata?.background_image_url;
 
 	let atSelectedModel: Model | undefined;
 	let selectedModelIds: string[] = [];
@@ -4632,6 +4649,7 @@
 	}
 	let fullWidthTabs = false;
 	let mainChatActive = false;
+	let chatTabVisible = false;
 	let mainChatStyle = '';
 	let mainChatGroupId = '';
 	export let tabTitleEditor: import('svelte').Snippet | undefined = undefined;
@@ -6785,11 +6803,16 @@
 		{/if}
 
 		<div class="relative w-full h-full min-h-0 flex">
+			{#if wallpaper && appearance && !sidebarWallpaper}
+				<ChatWallpaper url={wallpaper} {appearance} />
+			{/if}
 			<div
 				class="h-full flex relative max-w-full min-w-0 min-h-0 flex-1 flex-col col-start-1 row-start-2"
 				class:hidden={fullWidthTabs && !mainChatActive}
 				style={fullWidthTabs ? mainChatStyle : undefined}
 				data-main-chat-pane
+				data-personal-composer={appearance ? (appearance.glass ? 'glass' : 'solid') : undefined}
+				style:--chat-bubble-opacity={appearance ? `${appearance.bubbleOpacity}%` : undefined}
 				data-chat-id={$chatId}
 				data-panel-group={fullWidthTabs ? mainChatGroupId : undefined}
 				on:focusin={() => fullWidthTabs && tabs?.focusMainChat()}
@@ -7270,6 +7293,7 @@
 					chatStreaming={streaming}
 					bind:fullWidth={fullWidthTabs}
 					bind:mainChatActive
+					bind:chatTabVisible
 					bind:mainChatStyle
 					bind:mainChatGroupId
 					title={$chatTitle || $i18n.t('New Chat')}
@@ -7325,6 +7349,30 @@
 </div>
 
 <style>
+	[data-personal-composer] :global(.chat-bubble) {
+		--bubble-surface: var(--color-base-50);
+		background-color: color-mix(in srgb, var(--bubble-surface) var(--chat-bubble-opacity), transparent);
+	}
+
+	:global(.dark) [data-personal-composer] :global(.chat-bubble) {
+		--bubble-surface: var(--color-base-850);
+	}
+
+	[data-personal-composer] :global([data-composer-id]) {
+		--composer-surface: var(--color-base-0);
+		background-color: var(--composer-surface);
+		backdrop-filter: none;
+	}
+
+	:global(.dark) [data-personal-composer] :global([data-composer-id]) {
+		--composer-surface: var(--color-base-850);
+	}
+
+	[data-personal-composer='glass'] :global([data-composer-id]) {
+		background-color: color-mix(in srgb, var(--composer-surface) 55%, transparent);
+		backdrop-filter: blur(16px) saturate(130%);
+	}
+
 	:global(:where(html:not(.native-scrollbars))) ::-webkit-scrollbar {
 		height: 0.5rem;
 		width: 0.5rem;

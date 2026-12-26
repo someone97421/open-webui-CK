@@ -372,6 +372,7 @@
 						class="flex {chatBubble ? `${isOwn ? 'justify-end' : 'justify-start'} pb-1` : 'w-full'}"
 					>
 						<div
+							class:chat-bubble={chatBubble && !compactPreview}
 							class="rounded-3xl {chatBubble
 								? `max-w-[90%] px-4 py-1.5  bg-base-50 dark:bg-base-850 ${
 										message.files ? (isOwn ? 'rounded-se-lg' : 'rounded-ss-lg') : ''

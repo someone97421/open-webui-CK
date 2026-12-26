@@ -78,10 +78,13 @@
 	};
 
 	const loadPersonalUiSettings = async () => {
+		const beforeLoad = personalUiSettings;
 		const userSettings = await getUserSettings(getAccessToken(), true).catch((error) => {
 			console.error(error);
 			return null;
 		});
+		// 打开设置时的请求可能比用户随后的保存更晚返回。
+		if (beforeLoad !== personalUiSettings) return;
 		personalUiSettings =
 			userSettings?.ui && typeof userSettings.ui === 'object' && !Array.isArray(userSettings.ui)
 				? userSettings.ui
@@ -707,6 +710,11 @@
 			toast.error(`${error}`);
 			throw error;
 		});
+		if (!saved) {
+			const message = $i18n.t('Failed to save settings');
+			toast.error(message);
+			throw new Error(message);
+		}
 		personalUiSettings =
 			saved?.ui && typeof saved.ui === 'object' && !Array.isArray(saved.ui) ? saved.ui : {};
 		await settings.set(

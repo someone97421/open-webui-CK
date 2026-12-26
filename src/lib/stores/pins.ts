@@ -4,6 +4,7 @@ import { getPins, pinResource, unpinResource, type Pin, type PinType } from '$li
 import { updateUserSettings } from '$lib/apis/users';
 import { settings } from './index';
 import { pinnedChats } from './chatList';
+import { chatActivity } from '$lib/utils/folders';
 
 const pinsStore = writable<Pin[]>([]);
 export const pins = readonly(pinsStore);
@@ -32,7 +33,9 @@ export const pinnedItems = derived(
 	([$pinnedChats, $pins, $savedOrder]): PinnedItem[] => {
 		const position = new Map($savedOrder.map((id, index) => [id, index]));
 		return [
-			...$pinnedChats.map((chat) => ({ type: 'chat' as const, id: chat.id, chat })),
+			...[...$pinnedChats]
+				.sort((a, b) => chatActivity(b) - chatActivity(a))
+				.map((chat) => ({ type: 'chat' as const, id: chat.id, chat })),
 			...$pins.map(({ resource_type, resource_id, title, icon }) => ({
 				type: resource_type,
 				id: resource_id,

@@ -1,4 +1,5 @@
 import type { InlineChipRange } from '$lib/utils/inlineChips';
+import { defaultChatAppearance, type ChatAppearance } from '$lib/utils/chatAppearance';
 import {
 	CONTROL_LABELS,
 	isControlVisible,
@@ -155,6 +156,9 @@ export const pyodideWorker: Writable<Worker | null> = writable(null);
 export const banners: Writable<Banner[]> = writable([]);
 
 export const settings: Writable<Settings> = writable({});
+export const chatAppearance = derived(settings, ($settings) =>
+	$settings?.chatAppearance?.enabled ? { ...defaultChatAppearance, ...$settings.chatAppearance } : null
+);
 
 // Users who never pinned a model follow the admin default, so changes to it keep reaching them
 export const pinnedModels = derived([settings, config], ([$settings, $config]) =>
@@ -506,6 +510,7 @@ type Settings = {
 	autoFollowUps?: boolean;
 	splitLargeChunks?(body: any, splitLargeChunks: any): unknown;
 	backgroundImageUrl?: string | null;
+	chatAppearance?: ChatAppearance | null;
 	landingPageMode?: string;
 	iframeSandboxAllowScripts?: boolean;
 	iframeSandboxAllowForms?: boolean;

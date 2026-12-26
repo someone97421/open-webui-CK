@@ -4,6 +4,7 @@ export type OpenAIApiType = 'responses' | 'messages' | 'gemini';
 
 export type ApiConnectionConfig = {
 	name?: string;
+	profile_image_url?: string;
 	enable?: boolean;
 	auth_type?: string;
 	forward_cookies?: boolean;

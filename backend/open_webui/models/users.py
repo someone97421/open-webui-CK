@@ -124,6 +124,7 @@ class InterfaceSettings(BaseModel):
     webSearch: Literal['always'] | None = None
     models: list[str] | None = None
     backgroundImageUrl: str | None = None
+    chatAppearance: dict | None = None
     fontFamily: str | None = None
     textScale: float | None = None
     title: InterfaceTitleSettings | None = None

@@ -7,12 +7,14 @@
 
 	import { goto } from '$app/navigation';
 	import type { AppLayoutContext } from '$lib/types';
+	import ChatWallpaper from '$lib/components/common/ChatWallpaper.svelte';
 	import { pageTabKey } from '$lib/components/chat/Tabs/tabs';
 	import { page } from '$app/stores';
 	import {
 		user,
 		chats,
 		settings,
+		chatAppearance,
 		chatId,
 		tags,
 		folders as _folders,
@@ -60,6 +62,7 @@
 
 	const i18n: any = getContext('i18n');
 	const appLayout = getContext<AppLayoutContext | undefined>('appLayout');
+	export let wallpaper: string | null = null;
 	// Preserve the former app sidebar label for i18n extraction.
 	// t('App navigation')
 
@@ -82,7 +85,7 @@
 		getFolders,
 		updateFolderParentIdById
 	} from '$lib/apis/folders';
-	import { pins, refreshPins } from '$lib/stores/pins';
+	import { isPinned, pinnedItems as pinned, pins, refreshPins, togglePin } from '$lib/stores/pins';
 	import { updateUserSettings } from '$lib/apis/users';
 	import { createNoteHandler } from '$lib/components/notes/utils';
 	import { WEBUI_API_BASE_URL } from '$lib/constants';
@@ -109,7 +112,6 @@
 	import ChatItem from './Sidebar/ChatItem.svelte';
 	import Spinner from '../common/Spinner.svelte';
 	import SiteLogo from '../common/SiteLogo.svelte';
-	import Folder from '../common/Folder.svelte';
 	import SidebarSection from './Sidebar/Section.svelte';
 	import Tooltip from '../common/Tooltip.svelte';
 	import Folders from './Sidebar/Folders.svelte';
@@ -276,15 +278,14 @@
 	const SIDEBAR_PAGE_SIZE = 5;
 	let showChats = true;
 	let visibleChatCount = SIDEBAR_PAGE_SIZE;
-	let showPinnedChats = true;
-	let visiblePinnedChatCount = SIDEBAR_PAGE_SIZE;
+	let showPinned = true;
+	let visiblePinCount = SIDEBAR_PAGE_SIZE;
 	$: if (!showChats) visibleChatCount = SIDEBAR_PAGE_SIZE;
-	$: if (!showChats || !showPinnedChats) visiblePinnedChatCount = SIDEBAR_PAGE_SIZE;
+	$: if (!showPinned) visiblePinCount = SIDEBAR_PAGE_SIZE;
 
 	let showCreateProjectModal = false;
 
 	let showPinnedModels = true;
-	let showPinnedNotes = false;
 	let showChannels = false;
 	$: channelGroups = [
 		$channels.filter((channel) => channel.type !== 'group' && channel.type !== 'dm'),
@@ -345,12 +346,11 @@
 	);
 	const getLatestFolderActivity = (items: { sidebar_activity_at?: number }[]) =>
 		items.reduce((latest, item) => Math.max(latest, item.sidebar_activity_at ?? 0), 0);
-	$: sortedPinnedChats = [...$pinnedChats].sort((a, b) => chatActivity(b) - chatActivity(a));
 
 	$: canUseFolders =
 		$config?.features?.enable_folders &&
 		($user?.role === 'admin' || ($user?.permissions?.features?.folders ?? true));
-	$: sidebarSections = [
+	$: activitySections = [
 		{
 			id: 'chats',
 			activity: [...($chats ?? []), ...$pinnedChats]
@@ -367,6 +367,61 @@
 			index: 2
 		}
 	].sort((a, b) => b.activity - a.activity || a.index - b.index);
+
+	// 默认只在快速聊天、历史分组和项目之间按活动时间排序；首次拖动后固定全部分区。
+	$: automaticOrder = ['pinned', 'teams', 'channels', ...activitySections.map(({ id }) => id)];
+	$: savedOrder = $settings?.sidebarSectionOrder ?? [];
+	$: sectionOrder = [...new Set([...savedOrder, ...automaticOrder])].filter((id) =>
+		automaticOrder.includes(id)
+	);
+	let sectionVisibility: Record<string, boolean>;
+	$: sectionVisibility = {
+		pinned: $pinned.length > 0 || $visiblePinnedModels.length > 0,
+		teams: canUseTeams && ($teams.length > 0 || browsableTeams.length > 0 || canCreateTeams),
+		channels: !!$config?.features?.enable_channels &&
+			($user?.role === 'admin' || ($user?.permissions?.features?.channels ?? true)),
+		chats: true,
+		folders: !!canUseFolders && Object.keys(legacyFolders).length > 0,
+		projects: !!canUseFolders
+	};
+	$: visibleSections = sectionOrder.filter((id) => sectionVisibility[id]);
+
+	const saveSectionOrder = async (order: string[]) => {
+		const previous = savedOrder;
+		settings.set({ ...$settings, sidebarSectionOrder: order });
+		try {
+			const result = await updateUserSettings(getAccessToken(), { ui: { sidebarSectionOrder: order } });
+			if (!result) throw new Error('侧栏分区顺序保存失败');
+		} catch (error) {
+			if ($settings.sidebarSectionOrder === order) {
+				settings.set({ ...$settings, sidebarSectionOrder: previous });
+			}
+			toast.error(`${error}`);
+		}
+	};
+
+	const sortableSections = (node: HTMLElement) => {
+		const sortable = new Sortable(node, {
+			forceFallback: true,
+			fallbackOnBody: true,
+			fallbackTolerance: 4,
+			delayOnTouchOnly: true,
+			delay: 250,
+			ghostClass: 'opacity-40',
+			draggable: '[data-section-id]',
+			dataIdAttr: 'data-section-id',
+			handle: '[data-section-handle] h2',
+			onEnd: ({ item, from, oldIndex, newIndex }) => {
+				if (oldIndex == null || newIndex == null || oldIndex === newIndex) return;
+				const ordered = sortable.toArray();
+				// 先还原 DOM，让 Svelte 按 key 移动组件；不可见分区保留原位置。
+				from.insertBefore(item, from.children[oldIndex + (oldIndex < newIndex ? 0 : 1)] ?? null);
+				let index = 0;
+				void saveSectionOrder(sectionOrder.map((id) => ordered.includes(id) ? ordered[index++] : id));
+			}
+		});
+		return { destroy: () => sortable.destroy() };
+	};
 
 	let retainedFolderId: string | null = null;
 	$: if ($selectedFolder?.id) {
@@ -748,6 +803,27 @@
 		}
 
 		initChatList();
+	};
+
+	const pinDropHandler = async ({ type, id, item }: { type: string; id: string; item?: unknown }) => {
+		if (type === 'folder' || type === 'note' || type === 'canvas' || type === 'artifact') {
+			if (!isPinned($pins, type, id)) await togglePin(getAccessToken(), type, id);
+			return;
+		}
+		if (type !== 'chat') return;
+		const chat = await getChatById(getAccessToken(), id).catch(() => null);
+		if (!chat) {
+			if (item) await importChatHandler([item], true);
+			return;
+		}
+		// 置顶仅添加快捷入口，不迁移聊天或解除项目绑定。
+		if (chat.pinned) return;
+		try {
+			await toggleChatPinnedStatusById(getAccessToken(), id);
+			await initChatList();
+		} catch (error) {
+			toast.error(`${error}`);
+		}
 	};
 
 	const inputFilesHandler = async (files) => {
@@ -1520,6 +1596,8 @@
 			aria-hidden={!$showSidebar}
 			inert={!$showSidebar}
 			on:contextmenu={sidebarContextMenuHandler}
+			class:wallpaper-sidebar={!!wallpaper}
+			class:wallpaper-desktop={!!wallpaper && !$mobile}
 			class="h-screen max-h-[100dvh] min-h-screen select-none {$mobile
 				? visible
 					? 'bg-base-50 dark:bg-base-950 z-50'
@@ -1531,6 +1609,12 @@
 				: `width: ${$showSidebar ? 'var(--sidebar-width)' : '0'}; transition: width 250ms cubic-bezier(0.22, 1, 0.36, 1);`}
 			data-state={$showSidebar}
 		>
+			{#if $mobile && wallpaper && $chatAppearance}
+				<!-- 移动端抽屉覆盖正文，单独绘制壁纸以免透出聊天文字。 -->
+				<div class="absolute inset-0 -z-10 pointer-events-none opacity-75">
+					<ChatWallpaper url={wallpaper} appearance={$chatAppearance} />
+				</div>
+			{/if}
 			<div
 				class=" my-auto flex flex-col justify-between h-screen max-h-[100dvh] w-[var(--sidebar-width)] overflow-x-hidden scrollbar-hidden z-50 border-e border-base-50 dark:border-base-850/30"
 			>
@@ -1730,7 +1814,10 @@
 						</div>
 					</div>
 
-					{#if canUseTeams && ($teams.length || browsableTeams.length || canCreateTeams)}
+					<div class="flex flex-col space-y-1.5" use:sortableSections>
+					{#each visibleSections as sectionId (sectionId)}
+					<div data-section-id={sectionId}>
+					{#if sectionId === 'teams'}
 						<SidebarSection id="sidebar-teams" bind:open={showTeams} name={$i18n.t('Teams')}
 							on:drop={({ detail: { type, id } }) => {
 								if (type === 'team' && $teams.find((team) => team.id === id)?.parent_id) moveTeam(id, null);
@@ -1755,24 +1842,13 @@
 								{/if}
 							{/if}
 						</SidebarSection>
-					{/if}
-					{#if $visiblePinnedModels.length > 0}
+					{:else if sectionId === 'pinned'}
 						<SidebarSection
-							id="sidebar-models"
-							bind:open={showPinnedModels}
-							name={$i18n.t('Models')}
-							dragAndDrop={false}
-						>
-							<PinnedModelList bind:selectedChatId {shiftKey} />
-						</SidebarSection>
-					{/if}
-
-					{#if $pins.length > 0}
-						<SidebarSection
-							id="sidebar-pinned-notes"
-							bind:open={showPinnedNotes}
+							id="sidebar-pinned"
+							bind:open={showPinned}
 							name={$i18n.t('Pinned')}
-							dragAndDrop={false}
+							on:import={(e) => importChatHandler(e.detail, true)}
+							on:drop={(e) => pinDropHandler(e.detail)}
 							onAdd={$canUseNotes ? async () => {
 								const note = await createNoteHandler('New Note');
 								if (note) {
@@ -1781,11 +1857,40 @@
 							} : undefined}
 							onAddLabel={$i18n.t('New Note')}
 						>
-							<PinnedList bind:selectedChatId />
+							<div class="max-h-[50dvh] overflow-y-auto md:overscroll-contain scrollbar-hidden">
+								{#if $pinned.length}
+									<PinnedList
+										bind:selectedChatId
+										{shiftKey}
+										{folders}
+										limit={visiblePinCount}
+										onChange={initChatList}
+										onReadStateChange={applyChatReadState}
+										onTag={tagEventHandler}
+									/>
+									{#if $pinned.length > visiblePinCount}
+										<button
+											type="button"
+											class="w-full px-2.5 py-1.5 text-start text-xs text-base-500 hover:text-base-700 dark:hover:text-base-300"
+											on:click={() => (visiblePinCount += SIDEBAR_PAGE_SIZE)}
+										>{$i18n.t('Click to show more')}</button>
+									{/if}
+								{/if}
+								{#if $visiblePinnedModels.length}
+									<SidebarSection
+										id="sidebar-models"
+										bind:open={showPinnedModels}
+										name={$i18n.t('Models')}
+										sortHandle={false}
+										dragAndDrop={false}
+										contentClassName=""
+									>
+										<PinnedModelList bind:selectedChatId {shiftKey} />
+									</SidebarSection>
+								{/if}
+							</div>
 						</SidebarSection>
-					{/if}
-
-					{#if $config?.features?.enable_channels && ($user?.role === 'admin' || ($user?.permissions?.features?.channels ?? true))}
+					{:else if sectionId === 'channels'}
 						<SidebarSection
 							id="sidebar-channels"
 							bind:open={showChannels}
@@ -1816,10 +1921,7 @@
 								{/each}
 							{/each}
 						</SidebarSection>
-					{/if}
-
-					{#each sidebarSections as section (section.id)}
-					{#if section.id === 'chats'}
+					{:else if sectionId === 'chats'}
 					<SidebarSection
 						id="sidebar-chats"
 						bind:open={showChats}
@@ -1969,6 +2071,20 @@
 										{/each}
 										<hr class="border-base-50/30 dark:border-base-800/30" />
 										<button
+											type="button"
+											role="menuitemcheckbox"
+											aria-checked={savedOrder.length > 0}
+											title={savedOrder.length ? '取消勾选，恢复按最近活动排序' : '拖动分区标题即可固定顺序'}
+											class="flex h-[1.6875rem] w-full items-center gap-2 rounded-xl px-2 text-[0.8125rem] hover:bg-base-100 dark:hover:bg-base-900"
+											on:click={() => {
+												showChatsMenu = false;
+												void saveSectionOrder(savedOrder.length ? [] : automaticOrder);
+											}}
+										>
+											<span class="flex-1 text-start">手动排列侧栏分区</span>
+											{#if savedOrder.length}<CheckIcon className="size-3! shrink-0" />{/if}
+										</button>
+										<button
 											class="flex h-[1.6875rem] w-full items-center gap-2 rounded-xl px-2 text-[0.8125rem] select-none cursor-pointer hover:bg-base-100 dark:hover:bg-base-900"
 											on:click={markAllChatsReadHandler}
 										>
@@ -1981,126 +2097,6 @@
 						</svelte:fragment>
 
 						<div class="max-h-[50dvh] overflow-y-auto md:overscroll-contain scrollbar-hidden">
-						{#if $pinnedChats.length > 0}
-							<div class="mb-1">
-								<div class="flex flex-col space-y-1 rounded-xl">
-									<Folder
-										id="sidebar-pinned-chats"
-										bind:open={showPinnedChats}
-										buttonClassName=" text-gray-500"
-										on:import={(e) => {
-											importChatHandler(e.detail, true);
-										}}
-										on:drop={async (e) => {
-											const { type, id, item } = e.detail;
-
-											if (type === 'chat') {
-												let chat = await getChatById(getAccessToken(), id).catch((error) => {
-													return null;
-												});
-												if (!chat && item) {
-													if (!canImportChats) {
-														toast.error($i18n.t('Access prohibited'));
-														return;
-													}
-
-													chat = await importChats(getAccessToken(), [
-														{
-															chat: item.chat,
-															meta: item?.meta ?? {},
-															pinned: false,
-															folder_id: null,
-															created_at: item?.created_at ?? null,
-															updated_at: item?.updated_at ?? null
-														}
-													]);
-												}
-
-												if (chat) {
-													console.log(chat);
-														if (isProjectFolder(folders[chat.folder_id])) {
-															toast.error('项目会话不能跨项目或移至普通会话。');
-															return;
-														}
-													if (chat.folder_id) {
-														const res = await updateChatFolderIdById(
-															getAccessToken(),
-															chat.id,
-															null
-														).catch((error) => {
-															toast.error(`${error}`);
-															return null;
-														});
-
-														if (res) {
-															updateFolderChatLists(res, null);
-															chat = res;
-														}
-													}
-
-													if (!chat.pinned) {
-														const res = await toggleChatPinnedStatusById(
-															getAccessToken(),
-															chat.id
-														);
-													}
-
-													await initChatList();
-													void refreshFolderChatLists();
-												}
-											}
-										}}
-										name={$i18n.t('Pinned')}
-									>
-										<div
-											class="ml-3 pl-1 mt-[0.0625rem] flex flex-col overflow-y-auto scrollbar-hidden border-s border-base-100 dark:border-base-900 text-base-700 dark:text-base-300"
-											role="list"
-										>
-											{#each sortedPinnedChats.slice(0, visiblePinnedChatCount) as chat, idx (`pinned-chat-${chat?.id ?? idx}`)}
-												<div role="listitem">
-													<ChatItem
-														className=""
-														id={chat.id}
-														title={chat.title}
-														createdAt={chat.created_at}
-														updatedAt={chat.updated_at}
-														lastReadAt={chat.last_read_at}
-														active={chat.active ?? false}
-														pendingApproval={chat.pending_approval ?? false}
-														{shiftKey}
-														selected={selectedChatId === chat.id}
-														on:select={() => {
-															selectedChatId = chat.id;
-														}}
-														on:unselect={() => {
-															selectedChatId = null;
-														}}
-														on:change={async () => {
-															initChatList();
-														}}
-														onReadStateChange={applyChatReadState}
-														on:tag={(e) => {
-															const { type, name } = e.detail;
-															tagEventHandler(type, name, chat.id);
-														}}
-													/>
-												</div>
-											{/each}
-										</div>
-										{#if $pinnedChats.length > visiblePinnedChatCount}
-											<button
-												type="button"
-												class="w-full px-2.5 py-1.5 text-left text-xs text-gray-500 hover:text-gray-700 dark:hover:text-gray-300"
-												on:click={() => (visiblePinnedChatCount += SIDEBAR_PAGE_SIZE)}
-											>
-												{$i18n.t('Click to show more')}
-											</button>
-										{/if}
-									</Folder>
-								</div>
-							</div>
-						{/if}
-
 						<div class=" flex-1 flex flex-col overflow-y-auto scrollbar-hidden">
 							<div class="pt-1.5">
 								{#if $chats}
@@ -2191,7 +2187,7 @@
 						</div>
 					</SidebarSection>
 
-					{:else if section.id === 'folders' && canUseFolders && Object.keys(legacyFolders).length > 0}
+					{:else if sectionId === 'folders'}
 						<SidebarSection
 							id="sidebar-folders"
 							bind:open={showFolders}
@@ -2247,7 +2243,7 @@
 								}}
 							/>
 						</SidebarSection>
-					{:else if section.id === 'projects' && canUseFolders}
+					{:else if sectionId === 'projects'}
 						<SidebarSection
 							id="sidebar-projects"
 							bind:open={showProjects}
@@ -2272,6 +2268,7 @@
 							{#if Object.keys(archivedProjectFolders).length > 0}
 								<SidebarSection
 									id="sidebar-archived-projects"
+									sortHandle={false}
 									bind:open={showArchivedProjects}
 									name={`已归档项目 (${Object.keys(archivedProjectFolders).length})`}
 									dragAndDrop={false}
@@ -2294,7 +2291,9 @@
 							{/if}
 						</SidebarSection>
 					{/if}
+					</div>
 					{/each}
+					</div>
 				</div>
 
 				<div class="px-1 pt-1 pb-1.5 sticky bottom-0 z-10 -mt-2 sidebar">
@@ -2417,6 +2416,22 @@
 </MobileSwipePanel>
 
 <style>
+	.wallpaper-desktop {
+		background-color: color-mix(in srgb, var(--color-base-50) 25%, transparent);
+	}
+
+	:global(.dark) .wallpaper-desktop {
+		background-color: color-mix(in srgb, var(--color-base-950) 25%, transparent);
+	}
+
+	.wallpaper-sidebar .sidebar {
+		background-color: transparent;
+	}
+
+	.wallpaper-sidebar :is(.sidebar-bg-gradient-to-b, .sidebar-bg-gradient-to-t) {
+		opacity: 0.3;
+	}
+
 	@media (max-width: 767px) {
 		#sidebar {
 			will-change: transform;

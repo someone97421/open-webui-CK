@@ -17,6 +17,7 @@
 	import Minus from '$lib/components/icons/Minus.svelte';
 	import Plus from '$lib/components/icons/Plus.svelte';
 	import Switch from '$lib/components/common/Switch.svelte';
+	import ChatAppearanceSettings from './ChatAppearanceSettings.svelte';
 	import ManageFloatingActionButtonsModal from '$lib/components/chat/Settings/Interface/ManageFloatingActionButtonsModal.svelte';
 	import ManageImageCompressionModal from '$lib/components/chat/Settings/Interface/ManageImageCompressionModal.svelte';
 
@@ -432,6 +433,7 @@
 	}}
 />
 
+{#if externalSettings}
 <input
 	bind:this={filesInputElement}
 	bind:files={inputFiles}
@@ -459,6 +461,7 @@
 		}
 	}}
 />
+{/if}
 
 <div class="flex flex-col gap-2.5">
 	<h3 class={firstSectionHeadingClass}>
@@ -845,6 +848,15 @@
 		</p>
 	</div>
 
+	{#if !externalSettings}
+		<ChatAppearanceSettings
+			imageUrl={personalSettingsValue.backgroundImageUrl ??
+				(currentSettings.chatAppearance?.hasLightImage || !defaultSettings.backgroundImageUrl
+					? currentSettings.backgroundImageUrl ?? null : null)}
+			appearance={personalSettingsValue.chatAppearance ?? currentSettings.chatAppearance ?? null}
+			saveSettings={(patch) => saveSettings(patch)}
+		/>
+	{:else}
 	<div>
 		<div class={settingRowClass}>
 			<label
@@ -878,6 +890,7 @@
 			{$i18n.t('settings.personal.interface.chatBackgroundImage.description')}
 		</p>
 	</div>
+	{/if}
 
 	{#if $visibleControls['settings.chat_bubble']}
 		<div>

@@ -25,6 +25,7 @@
 		config,
 		user,
 		settings,
+		chatAppearance,
 		models,
 		knowledge,
 		tools,
@@ -50,6 +51,7 @@
 
 	import Sidebar from '$lib/components/layout/Sidebar.svelte';
 	import Chat from '$lib/components/chat/Chat.svelte';
+	import ChatWallpaper from '$lib/components/common/ChatWallpaper.svelte';
 	import { pageTabKey } from '$lib/components/chat/Tabs/tabs';
 	import SettingsModal from '$lib/components/chat/SettingsModal.svelte';
 	import ChangelogModal from '$lib/components/ChangelogModal.svelte';
@@ -77,6 +79,8 @@
 		'/(app)/teams/[id]'
 	].includes($page.route.id ?? '');
 	$: usePageTabs = !routeHasTabs && !!pageTabKey($page.url);
+	let sidebarWallpaper: string | null = null;
+	$: extendedBackground = loaded && (routeHasTabs || usePageTabs) ? sidebarWallpaper : null;
 
 	let version;
 	let handledSettingsUrl = '';
@@ -580,13 +584,17 @@
 			{#if !['user', 'admin'].includes($user?.role)}
 				<AccountPending />
 			{:else}
-				<Sidebar />
+				{#if extendedBackground && $chatAppearance}
+					<ChatWallpaper url={extendedBackground} appearance={$chatAppearance} />
+				{/if}
+				<Sidebar wallpaper={extendedBackground} />
 
 				{#if loaded}
 					<main class="contents" inert={$mobile && $showSidebar}>
 						<div id="main-content" tabindex="-1" class="sr-only start-0 top-0"></div>
 						{#if routeHasTabs || usePageTabs}
 							<Chat
+								bind:sidebarWallpaper
 								initialPage={usePageTabs
 									? $page.url.pathname + $page.url.search + $page.url.hash
 									: ''}

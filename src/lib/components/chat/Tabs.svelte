@@ -175,6 +175,7 @@
 	// $i18n.t('Use side tabs')
 	export let fullWidth = false;
 	export let mainChatActive = false;
+	export let chatTabVisible = false;
 	export let mainChatStyle = '';
 	export let mainChatGroupId = '';
 	let paneCanvas: HTMLDivElement;
@@ -2105,6 +2106,7 @@
 		fullWidth &&
 		(visibleTabIds.has(mainChatTabId) ||
 			(viewState.status === 'idle' && !isFolderSessionId(panelChatId)));
+	$: chatTabVisible = tabs.tabs.some((tab) => tab.kind === 'chat' && visibleTabIds.has(tab.id));
 	$: if (isMounted && viewReady && !chatLoading) {
 		const active = tabs.tabs.find((tab) => tab.id === tabs.activeId);
 		const main = active?.id === mainChatTabId || (active?.kind === 'chat' && isSavedChatId(chatId));

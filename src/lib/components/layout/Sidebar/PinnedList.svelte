@@ -6,6 +6,7 @@
 	import { chatId, mobile, showSidebar } from '$lib/stores';
 	import { movePin, pinnedItems, togglePin, type PinnedItem } from '$lib/stores/pins';
 	import type { PinType } from '$lib/apis/pins';
+	import { isProjectFolder } from '$lib/utils/projects';
 
 	import Emoji from '$lib/components/common/Emoji.svelte';
 	import Tooltip from '$lib/components/common/Tooltip.svelte';
@@ -20,6 +21,8 @@
 
 	export let selectedChatId: string | null = null;
 	export let shiftKey = false;
+	export let folders: Record<string, any>;
+	export let limit: number;
 	export let onChange: () => void = () => {};
 	export let onReadStateChange: (data: Record<string, unknown>) => void = () => {};
 	export let onTag: (type: string, name: string, chatId: string) => void = () => {};
@@ -75,7 +78,7 @@
 </script>
 
 <div class="mt-0.5 pb-1.5 text-base-700 dark:text-base-300" role="list">
-	{#each $pinnedItems.filter((item) => item.type !== 'chat') as item (`${item.type}-${item.id}`)}
+	{#each $pinnedItems.slice(0, limit) as item (`${item.type}-${item.id}`)}
 		<!-- A chat row handles its own drag and stops the event, so the list listens on the way down. -->
 		<div
 			class="relative"
@@ -101,8 +104,13 @@
 			{/if}
 
 			{#if item.type === 'chat'}
+				{@const project = isProjectFolder(folders[item.chat.folder_id])}
 				<ChatItem
 					id={item.id}
+					folderId={item.chat.folder_id ?? null}
+					currentFolderId={item.chat.folder_id ?? null}
+					preserveSelectedFolder={project}
+					allowDrag={!project}
 					title={item.chat.title}
 					createdAt={item.chat.created_at}
 					updatedAt={item.chat.updated_at}

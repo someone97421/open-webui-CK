@@ -2629,8 +2629,7 @@ export const getChangedKeys = (
 			)
 		: [];
 
-// A catalog.openwebui.com logo, embedded once so avatars never load it from the catalog. It sits on a white rounded
-// square, so black logos show in both themes. SVG, PNG, JPEG or WebP; undefined if it can't be fetched.
+// 将目录图标和白底一起转成后端头像接口支持的 PNG，避免保存外部链接。
 export const catalogLogoImage = async (url: string) => {
 	const logo = await fetch(url)
 		.then((res) => (res.ok ? res.blob() : null))
@@ -2640,7 +2639,10 @@ export const catalogLogoImage = async (url: string) => {
 		btoa(Array.from(bytes, (byte) => String.fromCharCode(byte)).join(''));
 	const logoData = `data:${logo.type};base64,${toBase64(new Uint8Array(await logo.arrayBuffer()))}`;
 	const tile = `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 32 32"><rect width="32" height="32" rx="8" fill="#fff"/><image x="6" y="6" width="20" height="20" href="${logoData}"/></svg>`;
-	return `data:image/svg+xml;base64,${toBase64(new TextEncoder().encode(tile))}`;
+	const image = new Image();
+	image.src = `data:image/svg+xml;base64,${toBase64(new TextEncoder().encode(tile))}`;
+	await image.decode();
+	return resizeImageToDataURL(image, 128, 128, 'image/png');
 };
 
 export const autoResizeTextarea = (textarea: HTMLTextAreaElement) => {
