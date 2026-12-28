@@ -387,21 +387,21 @@
 			?.background_image_url;
 	$: siteBackground = $config?.ui?.default_interface_settings?.backgroundImageUrl;
 	$: appearance = (!embedded || tabbed) && !mainTeamId ? $chatAppearance : null;
-	// 全局设置已合入站点默认值。没有自己的图片时，不能拿站点图覆盖项目或模型。
-	$: personalBackground = appearance?.separateDark && $darkAppearance
-		? appearance.darkImageUrl
-		: appearance?.hasLightImage ? $settings.backgroundImageUrl : null;
+	// enabled 只控制个人图片，通用样式适用于实际选中的任意背景。
+	$: personalBackground = !appearance?.enabled
+		? null
+		: appearance.separateDark && $darkAppearance
+			? appearance.darkImageUrl
+			: appearance.hasLightImage ? $settings.backgroundImageUrl : null;
+	$: selectedBackground = (appearance?.override && personalBackground) || contextBackground ||
+		personalBackground || (!$settings?.chatAppearance ? $settings?.backgroundImageUrl : null) ||
+		(typeof siteBackground === 'string' ? siteBackground : null) || $config?.license_metadata?.background_image_url;
 	// 项目标签和分屏聊天共用外层画布，避免重复叠加两层背景。
 	$: chatVisible = !fullWidthTabs || mainChatActive || chatTabVisible;
-	$: wallpaper = !embedded && chatVisible && appearance && (appearance.override || !contextBackground)
-		? personalBackground
-		: null;
+	$: wallpaper = !embedded && chatVisible && appearance ? selectedBackground : null;
 	$: sidebarWallpaper = appearance?.sidebar && wallpaper ? wallpaper : null;
-	// 未使用增强设置的旧壁纸仍走原有渐变遮罩；关闭个人背景不删除图片。
-	$: backgroundImage = embedded || wallpaper || (appearance && !chatVisible)
-		? null
-		: contextBackground || (!$settings?.chatAppearance ? $settings?.backgroundImageUrl : null) ||
-			(typeof siteBackground === 'string' ? siteBackground : null) || $config?.license_metadata?.background_image_url;
+	// 未设置个性化时保留原有渐变遮罩。
+	$: backgroundImage = !embedded && !appearance ? selectedBackground : null;
 
 	let atSelectedModel: Model | undefined;
 	let selectedModelIds: string[] = [];

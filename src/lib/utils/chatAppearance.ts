@@ -1,6 +1,7 @@
 import { readable } from 'svelte/store';
 
 export type ChatAppearance = {
+	// 仅决定是否使用个人壁纸，不影响通用界面样式。
 	enabled: boolean;
 	visibility: number;
 	blur: number;
@@ -17,17 +18,21 @@ export type ChatAppearance = {
 	darkImageUrl: string | null;
 };
 
-export const defaultChatAppearance: ChatAppearance = {
-	enabled: true,
+export const defaultChatStyle = {
 	visibility: 45,
 	blur: 0,
 	brightness: 100,
 	bubbleOpacity: 85,
 	fit: 'cover',
 	position: 'center',
-	override: false,
 	sidebar: false,
-	glass: true,
+	glass: true
+} as const;
+
+export const defaultChatAppearance: ChatAppearance = {
+	...defaultChatStyle,
+	enabled: true,
+	override: false,
 	separateDark: false,
 	hasLightImage: false,
 	darkImageUrl: null

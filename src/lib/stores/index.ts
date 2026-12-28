@@ -157,7 +157,7 @@ export const banners: Writable<Banner[]> = writable([]);
 
 export const settings: Writable<Settings> = writable({});
 export const chatAppearance = derived(settings, ($settings) =>
-	$settings?.chatAppearance?.enabled ? { ...defaultChatAppearance, ...$settings.chatAppearance } : null
+	$settings?.chatAppearance ? { ...defaultChatAppearance, ...$settings.chatAppearance } : null
 );
 
 // Users who never pinned a model follow the admin default, so changes to it keep reaching them

@@ -3,7 +3,9 @@
 	import { toast } from 'svelte-sonner';
 	import { uploadFile } from '$lib/apis/files';
 	import { getAccessToken } from '$lib/stores/session';
-	import { darkAppearance, defaultChatAppearance, type ChatAppearance } from '$lib/utils/chatAppearance';
+	import {
+		darkAppearance, defaultChatAppearance, defaultChatStyle, type ChatAppearance
+	} from '$lib/utils/chatAppearance';
 	import ChevronDown from '../icons/ChevronDown.svelte';
 	import Photo from '../icons/Photo.svelte';
 	import ArrowUpTray from '../icons/ArrowUpTray.svelte';
@@ -17,6 +19,13 @@
 
 	const i18n = getContext<typeof import('$lib/i18n').default>('i18n');
 	const formats = ['image/gif', 'image/png', 'image/webp', 'image/jpeg'];
+	// 仅在预览中使用，保留固有尺寸以便区分平铺、裁切和拉伸。
+	const sample = 'data:image/svg+xml,' + encodeURIComponent(`<svg xmlns="http://www.w3.org/2000/svg" width="240" height="120" viewBox="0 0 240 120" preserveAspectRatio="none">
+		<path fill="#9cc9e8" d="M0 0h240v120H0z"/>
+		<circle fill="#ffe1a3" cx="161" cy="48" r="18"/>
+		<path fill="#6588ad" d="M0 85 77 32 158 85 216 44 240 63V120H0z"/>
+		<path fill="#295269" d="M0 59Q90 135 240 67V120H0z"/>
+	</svg>`);
 	const sliders = [
 		{ key: 'visibility', label: '背景可见度', max: 100, unit: '%' },
 		{ key: 'blur', label: '背景模糊', max: 30, unit: 'px' },
@@ -24,9 +33,13 @@
 		{ key: 'bubbleOpacity', label: '气泡不透明度', max: 100, unit: '%' }
 	] as const;
 	const switches = [
-		{ key: 'override', label: '强制使用个人背景' },
 		{ key: 'sidebar', label: '背景延伸至侧栏' },
 		{ key: 'glass', label: '输入框毛玻璃' }
+	] as const;
+	const wallpaperSwitches = [
+		{ key: 'enabled', label: '启用个人背景' },
+		{ key: 'separateDark', label: '深色独立背景' },
+		{ key: 'override', label: '强制使用个人背景' }
 	] as const;
 	const fits = [
 		['cover', '铺满裁切'], ['contain', '完整显示'], ['stretch', '拉伸'], ['tile', '平铺']
@@ -58,6 +71,7 @@
 	$: darkTarget = dark && draft.separateDark;
 	$: target = draft.separateDark ? (dark ? '深色' : '浅色') : '通用';
 	$: url = darkTarget ? draft.darkImageUrl : lightUrl;
+	$: previewUrl = preview.enabled && url ? url : sample;
 
 	// 串行合并待保存的改动；仅替换、移除通用图或重置时提交图片字段。
 	async function save(patch: Patch) {
@@ -134,28 +148,18 @@
 	>
 		<span class="flex items-center gap-2">
 			<Photo className="size-4 shrink-0" />
-			<span id="chat-background-label">{$i18n.t('settings.personal.interface.chatBackgroundImage.label')}</span>
+			<span id="chat-background-label">界面个性化</span>
 		</span>
 		<span class="flex shrink-0 items-center gap-1.5">
-			<span aria-live="polite">{uploading ? '上传中…' : saving ? '保存中…' : failed ? '保存失败' : '界面个性化'}</span>
+			<span aria-live="polite">{uploading ? '上传中…' : saving ? '保存中…' : failed ? '保存失败' : '通用样式与聊天背景'}</span>
 			<ChevronDown className="size-3.5 motion-safe:transition-transform {open ? 'rotate-180' : ''}" />
 		</span>
 	</button>
 
 	{#if open}
 		<div class="mt-2 space-y-3 rounded-2xl border border-gray-200 p-3 dark:border-gray-800">
-			<div class="pairs">
-				<div class="row">
-					<label for="chat-wallpaper-enabled" class="cursor-pointer font-medium text-gray-900 dark:text-white">启用个人背景</label>
-					<Switch id="chat-wallpaper-enabled" ariaLabel="启用个人背景" disabled={uploading} state={draft.enabled} on:change={(e) => update({ enabled: e.detail })} />
-				</div>
-				<div class="row">
-					<label for="chat-wallpaper-separate">深色独立背景</label>
-					<Switch id="chat-wallpaper-separate" ariaLabel="深色独立背景" disabled={uploading} state={draft.separateDark} on:change={(e) => update({ separateDark: e.detail })} />
-				</div>
-			</div>
-
 			<div class="row flex-wrap">
+				<span class="font-medium text-gray-900 dark:text-white" title="图片样式适用于项目、模型、站点和个人背景">通用界面样式</span>
 				<div class="flex rounded-lg bg-gray-100 p-0.5 dark:bg-gray-850">
 					{#each [false, true] as isDark}
 						<button
@@ -166,22 +170,6 @@
 							on:click={() => (previewDark = isDark)}>{isDark ? '深色' : '浅色'}</button>
 					{/each}
 				</div>
-				<div class="flex flex-wrap items-center gap-2">
-					<input bind:this={picker} type="file" hidden accept={formats.join(',')} on:change={upload} />
-					{#if url}
-						<button type="button" class="rounded-md p-1 hover:text-red-600 disabled:opacity-50" disabled={uploading} on:click={() => setImage(null, darkTarget)}>移除</button>
-					{/if}
-					<button
-						type="button"
-						class="flex items-center gap-1.5 rounded-lg bg-gray-900 px-3 py-1.5 text-white hover:bg-gray-700 disabled:opacity-50 dark:bg-white dark:text-gray-900 dark:hover:bg-gray-200"
-						disabled={uploading}
-						title="GIF、PNG、WebP 或 JPEG"
-						on:click={() => picker.click()}
-					>
-						<ArrowUpTray className="size-3.5" />
-						{uploading ? '上传中…' : `${url ? '替换' : '上传'}${target}图`}
-					</button>
-				</div>
 			</div>
 
 			<div
@@ -189,22 +177,20 @@
 				class:night={dark}
 				aria-hidden="true"
 			>
-				{#if url && preview.enabled}
-					<ChatWallpaper {url} appearance={preview} />
-				{/if}
-				<div class="relative w-1/5 space-y-2 border-e border-gray-500/15 p-2.5" style:background={preview.sidebar && preview.enabled && url ? 'transparent' : 'var(--panel)'}>
+				<ChatWallpaper url={previewUrl} appearance={preview} />
+				<div class="relative w-1/5 space-y-2 border-e border-gray-500/15 p-2.5" style:background={preview.sidebar ? 'transparent' : 'var(--panel)'}>
 					<div class="mb-4 size-3 rounded-full bg-current opacity-60"></div>
 					{#each ['80%', '100%', '60%'] as width}
 						<div class="h-1 rounded-full bg-current opacity-25" style:width></div>
 					{/each}
 				</div>
 				<div class="relative flex min-w-0 flex-1 flex-col gap-2 p-3">
-					<div class="self-end rounded-xl rounded-tr-sm px-3 py-1.5" style:background="color-mix(in srgb, var(--bubble) {preview.enabled ? preview.bubbleOpacity : 100}%, transparent)">你好！</div>
+					<div class="self-end rounded-xl rounded-tr-sm px-3 py-1.5" style:background="color-mix(in srgb, var(--bubble) {preview.bubbleOpacity}%, transparent)">你好！</div>
 					<div class="flex items-center gap-2">
 						<div class="size-4 shrink-0 rounded-full bg-current opacity-70"></div>
-						<span>{!preview.enabled ? '个人背景已关闭' : !url ? `尚未上传${target}图` : '今天聊点什么？'}</span>
+						<span>{previewUrl === sample ? '示例背景 · 仅预览' : '今天聊点什么？'}</span>
 					</div>
-					<div class="row mt-2 rounded-full border border-gray-500/20 px-2.5 py-1.5" class:glass={preview.enabled && preview.glass} style:background={preview.enabled && preview.glass ? 'color-mix(in srgb, var(--surface) 55%, transparent)' : 'var(--surface)'}>
+					<div class="row mt-2 rounded-full border border-gray-500/20 px-2.5 py-1.5" class:glass={preview.glass} style:background={preview.glass ? 'color-mix(in srgb, var(--surface) 55%, transparent)' : 'var(--surface)'}>
 						<span class="opacity-60">输入消息…</span>
 						<span class="grid size-4 place-items-center rounded-full bg-current"><span style:color="var(--surface)">↑</span></span>
 					</div>
@@ -244,13 +230,41 @@
 						{#each positions as [value, label]}<option {value}>{label}</option>{/each}
 					</select>
 				</label>
-			</div>
-
-			<div class="pairs border-t border-gray-200 pt-3 dark:border-gray-800">
 				{#each switches as { key, label }}
 					<div class="row">
 						<label for="chat-wallpaper-{key}" class="cursor-pointer">{label}</label>
 						<Switch id="chat-wallpaper-{key}" ariaLabel={label} state={draft[key]} on:change={(e) => update({ [key]: e.detail })} />
+					</div>
+				{/each}
+			</div>
+			<div class="flex justify-end">
+				<button type="button" class="hover:text-gray-900 dark:hover:text-white" title="仅还原通用样式，保留个人图片及其设置" on:click={() => update(defaultChatStyle)}>还原通用样式</button>
+			</div>
+
+			<div class="row flex-wrap border-t border-gray-200 pt-3 dark:border-gray-800">
+				<span class="font-medium text-gray-900 dark:text-white">{$i18n.t('settings.personal.interface.chatBackgroundImage.label')}</span>
+				<div class="flex flex-wrap items-center gap-2">
+					<input bind:this={picker} type="file" hidden accept={formats.join(',')} on:change={upload} />
+					{#if url}
+						<button type="button" class="rounded-md p-1 hover:text-red-600 disabled:opacity-50" disabled={uploading} on:click={() => setImage(null, darkTarget)}>移除{target}图</button>
+					{/if}
+					<button
+						type="button"
+						class="flex items-center gap-1.5 rounded-lg bg-gray-900 px-3 py-1.5 text-white hover:bg-gray-700 disabled:opacity-50 dark:bg-white dark:text-gray-900 dark:hover:bg-gray-200"
+						disabled={uploading}
+						title="GIF、PNG、WebP 或 JPEG"
+						on:click={() => picker.click()}
+					>
+						<ArrowUpTray className="size-3.5" />
+						{uploading ? '上传中…' : `${url ? '替换' : '上传'}${target}图`}
+					</button>
+				</div>
+			</div>
+			<div class="pairs">
+				{#each wallpaperSwitches as { key, label }}
+					<div class="row">
+						<label for="chat-wallpaper-{key}" class="cursor-pointer">{label}</label>
+						<Switch id="chat-wallpaper-{key}" ariaLabel={label} disabled={uploading} state={draft[key]} on:change={(e) => update({ [key]: e.detail })} />
 					</div>
 				{/each}
 				<button
@@ -259,7 +273,7 @@
 					title="清除浅色和深色个人背景及全部个性化参数"
 					disabled={uploading}
 					on:click={() => save({ backgroundImageUrl: null, chatAppearance: null })}
-				>恢复默认</button>
+				>恢复全部默认</button>
 			</div>
 		</div>
 	{/if}
