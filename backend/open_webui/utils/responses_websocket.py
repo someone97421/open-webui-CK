@@ -80,19 +80,22 @@ async def close_idle_connections():
     await asyncio.gather(*(conn.close() for conn in connections))
 
 
-def _park(key, connection):
+def _park(key, connection, idle_minutes):
     if old := _idle.get(key):
         _expire(key, old)
     _idle[key] = connection
     # 空闲期继续处理 ping / close；有未认领的数据时不将它误作下一轮的响应。
     connection.reader = asyncio.create_task(connection.ws.receive())
     connection.reader.add_done_callback(lambda task: _expire(key, connection) if connection.reader is task else None)
-    connection.timer = asyncio.get_running_loop().call_later(300, _expire, key, connection)
+    if idle_minutes:
+        connection.timer = asyncio.get_running_loop().call_later(idle_minutes * 60, _expire, key, connection)
 
 
 async def _acquire(key, url, headers):
     if conn := _idle.pop(key, None):
-        conn.timer.cancel()
+        if conn.timer:
+            conn.timer.cancel()
+            conn.timer = None
         if not conn.ws.closed and not conn.reader.done():
             return conn, True
         await conn.close()
@@ -116,7 +119,8 @@ def _failure(message):
 
 
 class ResponsesTransport:
-    def __init__(self, mode, scope, chat_id, url, headers, cookies, replay):
+    def __init__(self, mode, scope, chat_id, url, headers, cookies, replay, *, idle_minutes=None):
+        self.idle_minutes = idle_minutes if type(idle_minutes) is int and idle_minutes in (0, 5, 15, 30, 60) else 30
         self.mode = mode
         self.url = url
         self.headers = CIMultiDict(headers)
@@ -240,7 +244,7 @@ class _EventStream:
                             self.conn.settings = self.settings
                             self.conn.previous = response_id
                             self.closed = True
-                            _park(self.transport.key, self.conn)
+                            _park(self.transport.key, self.conn, self.transport.idle_minutes)
                     except (TypeError, KeyError, ValueError, AttributeError) as exc:
                         log.warning('Responses 输出不可续接，下次发送完整历史：%s', type(exc).__name__)
             yield b'data: ' + _encode(event).encode() + b'\n\n', True

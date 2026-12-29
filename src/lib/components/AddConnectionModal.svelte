@@ -47,6 +47,7 @@
 	let apiVersion = '';
 	let apiType: OpenAIApiType | '' = '';
 	let responsesTransport: ResponsesTransport = 'http';
+	let responsesWsIdleMinutes: 5 | 15 | 30 | 60 | 0 = 30;
 
 	let headers = '';
 	let passthroughParams = '';
@@ -255,6 +256,10 @@
 				responses_transport:
 					!ollama && apiType === 'responses' && responsesTransport !== 'http'
 						? responsesTransport
+						: undefined,
+				responses_ws_idle_minutes:
+					!ollama && apiType === 'responses' && responsesWsIdleMinutes !== 30
+						? responsesWsIdleMinutes
 						: undefined
 			}
 		};
@@ -328,6 +333,7 @@
 		apiVersion = ollama ? '' : (config?.api_version ?? '');
 		apiType = ollama ? '' : (config?.api_type ?? '');
 		responsesTransport = config?.responses_transport ?? 'http';
+		responsesWsIdleMinutes = config?.responses_ws_idle_minutes ?? 30;
 	};
 
 	// 父级刷新连接状态时会重建 connection 对象，仅在打开窗口时重置草稿。
@@ -666,6 +672,23 @@
 										<option value="websocket">{$i18n.t('WebSocket only')}</option>
 									</select>
 								</div>
+								{#if responsesTransport === 'auto' || responsesTransport === 'websocket'}
+									<div class="flex justify-between items-center w-full mt-1">
+										<label for="responses-ws-idle" class="text-xs text-base-500">
+											{$i18n.t('WS idle timeout')}
+										</label>
+										<select
+											id="responses-ws-idle"
+											bind:value={responsesWsIdleMinutes}
+											class="bg-transparent text-xs text-gray-700 dark:text-gray-300 outline-hidden"
+										>
+											{#each [5, 15, 30, 60] as minutes}
+												<option value={minutes}>{$i18n.t('{{minutes}} minutes', { minutes })}</option>
+											{/each}
+											<option value={0}>{$i18n.t('Never close on idle')}</option>
+										</select>
+									</div>
+								{/if}
 							{/if}
 						{/if}
 

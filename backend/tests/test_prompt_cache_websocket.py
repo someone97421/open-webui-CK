@@ -45,21 +45,33 @@ class ResponsesSocketTests(unittest.IsolatedAsyncioTestCase):
         self.answer = {'type': 'message', 'role': 'assistant', 'content': [{'type': 'output_text', 'text': '好的\n'}]}
         self.next = {'role': 'user', 'content': '继续'}
 
-    def transport(self, mode='auto', user='u'):
+    def transport(self, mode='auto', user='u', idle_minutes=None):
         return self.impl.ResponsesTransport(mode, (user, 1, 'model'), 'chat', 'https://example.invalid/v1/responses',
-                                            {'Authorization': 'test'}, {}, replay)
+                                            {'Authorization': 'test'}, {}, replay, idle_minutes=idle_minutes)
 
     def frame(self, event):
         self.events.put_nowait(SimpleNamespace(type=1, data=json.dumps(event)))
 
-    async def request(self, items, output=None):
-        transport = self.transport()
+    async def request(self, items, output=None, idle_minutes=None):
+        transport = self.transport(idle_minutes=idle_minutes)
         self.frame({'type': 'response.completed', 'response': {'id': 'resp_1', 'output': output or [self.answer]}})
         result = await transport.open({'model': 'm', 'stream': True, 'input': items}, self.http)
         async for _ in result.content.iter_chunks():
             pass
         await result.close()
         return json.loads(self.ws.send_str.call_args.args[0]), transport.transfer
+
+    async def test_idle_timeout_and_reuse(self):
+        await self.request([self.image])
+        conn = self.impl._idle[self.transport().key]
+        timer = conn.timer
+        self.assertAlmostEqual(timer.when() - asyncio.get_running_loop().time(), 1800, delta=2)
+        await self.request([self.next], idle_minutes=0)
+        self.assertTrue(timer.cancelled())
+        self.assertIsNone(conn.timer)
+        _, stats = await self.request([self.next], idle_minutes=15)
+        self.assertEqual(stats['reused'], 1)
+        self.assertAlmostEqual(conn.timer.when() - asyncio.get_running_loop().time(), 900, delta=2)
 
     async def test_image_and_followup(self):
         first, stats = await self.request([self.image])

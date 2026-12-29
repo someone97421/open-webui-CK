@@ -1986,7 +1986,10 @@ async def generate_chat_completion_with_lookup(request, form_data, user, get_mod
         and not media_inference and metadata and metadata.get('chat_id') and not metadata.get('task')
         and not payload.get('previous_response_id') and not payload.get('conversation')
     ):
-        transport = ResponsesTransport(mode, scope, metadata['chat_id'], request_url, headers, cookies, _responses_replay)
+        transport = ResponsesTransport(
+            mode, scope, metadata['chat_id'], request_url, headers, cookies, _responses_replay,
+            idle_minutes=api_config.get('responses_ws_idle_minutes'),
+        )
 
     def encode(data):
         if transport:
