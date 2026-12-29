@@ -282,6 +282,13 @@ def with_empty_reply_nudge(form_data: dict, empty_replies: int) -> dict:
 
 def apply_tool_summary(messages: list[dict], previous: str | None, summary: str) -> None:
     """更新出站副本中的已知摘要，保留检查点之前的原始历史供后续轮次使用。"""
+    # 工具轮间压缩可能只留下助手调用和工具结果；只补出站副本，不改历史和调用配对。
+    for idx, message in enumerate(messages):
+        if message.get('role') == 'system':
+            continue
+        if message.get('role') == 'assistant':
+            messages.insert(idx, {'role': 'user', 'content': 'Earlier messages were summarized above.'})
+        break
     current = f'[CONVERSATION SUMMARY]\n{summary}'
     system = get_system_message(messages)
     if system and previous:
@@ -477,13 +484,13 @@ def tool_result_content(tool_result: Any) -> str:
 
 
 def append_to_text_field(item: dict, key: str, value: str) -> None:
-    # Default: keep the existing field intact until concatenation succeeds.
+    # Fallback: keep the existing field intact until concatenation succeeds.
     # Non-string values and str subclasses also use this path to preserve errors.
     if not ENABLE_CHAT_RESPONSE_STREAM_INPLACE_APPEND or type(item[key]) is not str or type(value) is not str:
         item[key] += value
         return
 
-    # Opt-in: dropping the dict's reference lets CPython extend an unshared str
+    # Dropping the dict's reference lets CPython extend an unshared str
     # in place. Only a host that is already out of memory can leave the field empty.
     text = item[key]
     item[key] = ''
@@ -2375,6 +2382,25 @@ async def apply_message_user_access(messages: list[dict], user: UserModel) -> No
                 item['output'] = await get_resolved_image_parts(item['output'], message_user)
 
 
+async def get_mentioned_skill_ids(messages: list[dict], user: UserModel, authors: dict) -> set[str]:
+    """仅解析当前上下文中的显式引用，不能以阅读者的身份激活他人的私有技能。"""
+    from open_webui.models.skills import Skills as SkillsModel
+
+    skill_ids_by_user = {}
+    for message in messages:
+        if message.get('role') == 'user' and (message.get('meta') or {}).get('internal') is not True:
+            skill_ids = extract_skill_ids_from_messages([message])
+            author = authors.get(message.get('id'), user.id)
+            skill_ids_by_user.setdefault(author, set()).update(skill_ids)
+
+    mentioned_skill_ids = skill_ids_by_user.pop(user.id, set())
+    for message_user_id, skill_ids in skill_ids_by_user.items():
+        if message_user_id and skill_ids:
+            skills = await SkillsModel.get_skills(user_id=message_user_id, ids=list(skill_ids), defer_content=True)
+            mentioned_skill_ids.update(skill.id for skill in skills)
+    return mentioned_skill_ids
+
+
 MESSAGE_REPLAY_KEYS = (
     'id',
     'role',
@@ -2488,7 +2514,9 @@ async def load_messages_from_db(
             set_last_user_message_content(skills_create['expanded_text'], [msg])
 
     return [
-        saved_replay_message(msg, viewer_id, owner_id) for msg in db_messages if not is_empty_reply(msg)
+        saved_replay_message(msg, viewer_id, owner_id)
+        for msg in db_messages
+        if msg.get('role') and not is_empty_reply(msg)
     ]
 
 
@@ -2828,6 +2856,7 @@ async def process_chat_payload(request, form_data, user, metadata, model, *, bro
     pending_assistant_message = None
     continuation_sources = []
     chat = await Chats.get_chat_payload_state(chat_id) if is_saved_chat_id(chat_id) else None
+    skill_authors = {}
     is_note_chat = bool(chat and (chat.meta or {}).get('internal') is True and (chat.meta or {}).get('type') == 'note')
     model_capabilities = model.get('info', {}).get('meta', {}).get('capabilities') or {}
     use_builtin_tools = model_capabilities.get('builtin_tools', True) and (
@@ -2864,6 +2893,7 @@ async def process_chat_payload(request, form_data, user, metadata, model, *, bro
                         return form_data, metadata, [], True
                     continuation_sources = assistant_message.get('sources') or []
                     assistant_message = saved_replay_message(assistant_message, user.id, owner_id)
+                    assistant_message['role'] = assistant_message.get('role') or 'assistant'
                     db_messages.append(assistant_message)
                     output = assistant_message.get('output')
                     output = output if isinstance(output, list) else []
@@ -2875,9 +2905,16 @@ async def process_chat_payload(request, form_data, user, metadata, model, *, bro
             if regeneration_message_id:
                 regenerated_message = await Chats.get_message_by_id_and_message_id(chat_id, regeneration_message_id)
                 if regenerated_message and (regenerated_message.get('content') or regenerated_message.get('output')):
-                    db_messages.append(saved_replay_message(regenerated_message, user.id, owner_id))
+                    regenerated_message = saved_replay_message(regenerated_message, user.id, owner_id)
+                    regenerated_message['role'] = regenerated_message.get('role') or 'assistant'
+                    db_messages.append(regenerated_message)
 
             system_message = get_system_message(form_data.get('messages', []))
+            # 后续附件处理会移除作者信息，只在本地保留需要单独判定的消息归属。
+            skill_authors = {
+                m.get('id'): m.get('user_id') for m in db_messages
+                if m.get('role') == 'user' and (m.get('user_id') != user.id or (m.get('meta') or {}).get('internal'))
+            }
             await apply_message_user_access(db_messages, user)
             form_data['messages'] = [system_message, *db_messages] if system_message else db_messages
 
@@ -2958,6 +2995,10 @@ async def process_chat_payload(request, form_data, user, metadata, model, *, bro
             compaction_messages = None
             log.exception('Context compaction failed; continuing with full chat history')
 
+    # 共享历史在转换消息格式前按作者解析；个人会话沿用过滤器处理后的正文。
+    mentioned_skill_ids = (
+        await get_mentioned_skill_ids(form_data['messages'], user, skill_authors) if skill_authors else None
+    )
 
     input_contexts = get_input_contexts(form_data.get('messages', []))
     input_user = next(
@@ -3388,9 +3429,11 @@ async def process_chat_payload(request, form_data, user, metadata, model, *, bro
     chat_context = metadata.get('chat_context') or {}
     metadata['chat_context'] = chat_context
     skill_versions = chat_context.setdefault('skill_versions', {})
-    mentioned_skill_ids = set(chat_context.get('mentioned_skill_ids') or []) | extract_skill_ids_from_messages(
-        [message for message in form_data.get('messages', []) if message.get('role') == 'user']
-    )
+    if mentioned_skill_ids is None:
+        mentioned_skill_ids = extract_skill_ids_from_messages(
+            [m for m in form_data['messages'] if m.get('role') == 'user' and not (m.get('meta') or {}).get('internal')]
+        )
+    mentioned_skill_ids |= set(chat_context.get('mentioned_skill_ids') or [])
     excluded_skill_ids = set(overrides['skills']['removed']) if overrides else set()
     mentioned_skill_ids -= excluded_skill_ids
     selected_skill_ids = resolve_attachments(
@@ -4749,6 +4792,8 @@ async def background_tasks_handler(ctx):
 
         messages = []
         for message in message_list:
+            if not message.get('role'):
+                continue
             content = message.get('content', '')
             if isinstance(content, list):
                 content = '\n'.join(
@@ -4768,7 +4813,6 @@ async def background_tasks_handler(ctx):
             messages.append(
                 {
                     **message,
-                    'role': message.get('role', 'assistant'),  # Safe fallback for missing role
                     'content': content,
                 }
             )
@@ -5063,6 +5107,7 @@ async def outlet_filter_handler(ctx):
                     **({'finish_reason': finish_reason} if finish_reason and m.get('id') == message_id else {}),
                 }
                 for m in message_list
+                if m.get('role')
             ],
             'filter_ids': metadata['enabled_filter_ids'],
             'chat_id': chat_id,
@@ -5222,15 +5267,15 @@ async def non_streaming_chat_response_handler(response, ctx):
             content = (choices[0].get('message', {}).get('content') or '') if choices else ''
             # Native tools only run on the streaming path; still finish the turn.
             tool_calls = choices[0].get('message', {}).get('tool_calls') if choices else None
+            usage = normalize_usage(response_data.get('usage', {}) or {})
+            finish_reason = choices[0].get('finish_reason') if choices else None
             if (content or tool_calls) and not response_data.get('error') and choices[0].get('finish_reason') not in (
                 'length', 'content_filter', 'failed', 'incomplete', 'interrupted',
             ):
                 await confirm_media_recovery(metadata, event_emitter)
 
-            if (continuing and 'error' not in response_data) or (
-                not continuing and choices and (content or response_output or tool_calls)
-            ):
-                if content or response_output or tool_calls or continuing:
+            if not response_data.get('error') and finish_reason != 'error':
+                if continuing or (choices and (content or response_output or tool_calls or finish_reason or usage)):
                     if not continuing:
                         await event_emitter(
                             {
@@ -5326,12 +5371,10 @@ async def non_streaming_chat_response_handler(response, ctx):
                     )
 
                     # Save message in the database
-                    usage = normalize_usage(response_data.get('usage', {}) or {})
                     if continuing:
                         usage = merge_usage(
                             (ctx.get('assistant_message') or {}).get('usage'), usage or {'incomplete': True}
                         )
-                    finish_reason = choices[0].get('finish_reason') if choices else None
 
                     if save_to_chat:
                         await Chats.upsert_message_to_chat_by_id_and_message_id(
@@ -5368,9 +5411,11 @@ async def non_streaming_chat_response_handler(response, ctx):
     choices = response_data.get('choices', [])
     output = response_data.get('output')
     content = choices[0].get('message', {}).get('content') if choices else ''
-    if ENABLE_API_OUTLET_FILTERS and (content or output):
-        usage = normalize_usage(response_data.get('usage', {}) or {})
-        finish_reason = choices[0].get('finish_reason') if choices else None
+    usage = normalize_usage(response_data.get('usage', {}) or {}) if ENABLE_API_OUTLET_FILTERS else {}
+    finish_reason = choices[0].get('finish_reason') if choices else None
+    if ENABLE_API_OUTLET_FILTERS and not response_data.get('error') and finish_reason != 'error' and (
+        content or output or finish_reason or usage or (choices and choices[0].get('message', {}).get('tool_calls'))
+    ):
         ctx['assistant_message'] = {
             **({'content': content} if content else {}),
             **({'output': output} if output else {}),
@@ -6506,6 +6551,26 @@ async def streaming_chat_response_handler(response, ctx):
 
                                         # Emit pending tool calls in real-time as Responses events.
                                         if response_tool_calls:
+                                            if (
+                                                output
+                                                and output[-1].get('type') == 'reasoning'
+                                                and output[-1].get('ended_at') is None
+                                            ):
+                                                reasoning_item = output[-1]
+                                                reasoning_item['ended_at'] = time.time()
+                                                if reasoning_item.get('started_at') is not None:
+                                                    reasoning_item['duration'] = int(
+                                                        reasoning_item['ended_at'] - reasoning_item['started_at']
+                                                    )
+                                                reasoning_item['status'] = 'completed'
+                                                await emit_response_completion_event(
+                                                    {
+                                                        'type': 'response.output_item.done',
+                                                        'output_index': len(output) - 1,
+                                                        'item': reasoning_item.copy(),
+                                                    }
+                                                )
+
                                             output_by_call_id = {
                                                 item.get('call_id'): (idx, item)
                                                 for idx, item in enumerate(output)

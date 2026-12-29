@@ -168,6 +168,22 @@ class AssemblyTests(unittest.TestCase):
         self.assertEqual(unrelated[0]['content'], '示例：[CONVERSATION SUMMARY]\n旧')
         self.assertEqual(unrelated[1]['content'], '[CONVERSATION SUMMARY]\n新')
 
+    def test_tool_summary_adds_one_user_turn_before_a_leading_tool_call(self):
+        pair = [
+            {'role': 'assistant', 'tool_calls': [{'id': 'call_1'}]},
+            {'role': 'tool', 'tool_call_id': 'call_1', 'content': '完成'},
+        ]
+        for prefix in ([], [{'role': 'system', 'content': '固定\n[CONVERSATION SUMMARY]\n旧'}]):
+            sent = copy.deepcopy(prefix + pair)
+            context.apply_tool_summary(sent, '旧', '新')
+            context.apply_tool_summary(sent, '新', '更新')
+            self.assertEqual([m['role'] for m in sent], ['system', 'user', 'assistant', 'tool'])
+            self.assertEqual(sent[-2:], pair)
+            self.assertTrue(sent[0]['content'].endswith('[CONVERSATION SUMMARY]\n更新'))
+        sent = [{'role': 'user', 'content': '问题'}, *pair]
+        context.apply_tool_summary(sent, None, '新')
+        self.assertEqual(sent[1:], [{'role': 'user', 'content': '问题'}, *pair])
+
     def test_rebuilt_context_has_stable_paired_calls_only_with_message_identity(self):
         meta = {'chat_id': 'chat', 'user_message_id': 'question'}
         def pair(result='a', metadata=meta):

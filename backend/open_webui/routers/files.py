@@ -54,7 +54,7 @@ from open_webui.routers.retrieval import ProcessFileForm, index_file, process_fi
 from open_webui.socket.main import emit_to_users
 from open_webui.storage.provider import Storage
 from open_webui.utils.audio_probe import probe_audio
-from open_webui.utils.auth import get_admin_user, get_verified_user
+from open_webui.utils.auth import get_admin_user, get_verified_user, get_verified_user_by_id
 from open_webui.utils.misc import get_audio_content_type, strict_match_mime_type
 from pydantic import BaseModel
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -803,6 +803,16 @@ async def get_file_process_status(
                         break
 
                     await asyncio.sleep(1)
+
+                    # Access can be revoked while the stream is open.
+                    refreshed_user = await get_verified_user_by_id(user.id)
+                    if not refreshed_user or not (
+                        file_owner_ids[file_id] == refreshed_user.id
+                        or refreshed_user.role == 'admin'
+                        or await has_access_to_file(file_id, 'read', refreshed_user)
+                    ):
+                        yield f'data: {JSONCodec.dumps({"status": "not_found"})}\n\n'
+                        break
 
             return StreamingResponse(
                 event_stream(id),

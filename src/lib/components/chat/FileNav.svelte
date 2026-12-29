@@ -1013,6 +1013,16 @@
 	let connectionLoaded = false;
 	let displayFileRequest: (request: any) => Promise<void> = async () => {};
 	let displayDirectoryRequest: (path: string | null) => Promise<void> = async () => {};
+	// 刷新通知由可见面板消费，后台文件标签只保留本文件的一次待刷新记录。
+	let pendingFileRefresh: { path: string; connection: string; session: string | null } | null = null;
+	$: if (pendingFileRefresh && active && directoryReady && selectedMachine && !loading && !comparison) {
+		const pending = pendingFileRefresh;
+		pendingFileRefresh = null;
+		if (pending.path === selectedFile && pending.session === chatId &&
+			pending.connection === machineConnectionKey(selectedMachine)) {
+			void displayDirectoryRequest(pending.path);
+		}
+	}
 	$: if (mounted && selectedMachine && directoryReady && !loading && manageFileRequests && active && $showFileNavPath)
 		void displayFileRequest($showFileNavPath);
 	$: if (mounted && selectedMachine && directoryReady && !loading && $showFileNavDir)
@@ -2572,8 +2582,15 @@
 		});
 
 		const unsubFileNavDir = showFileNavDir.subscribe(displayDirectoryRequest = async (filePath) => {
-			if (onSelectDirectory || !active || !filePath || !selectedMachine || !directoryReady || loading || effectiveMachineId !== $selectedMachineId) return;
-			showFileNavDir.set(null);
+			if (onSelectDirectory || !filePath || !selectedMachine || effectiveMachineId !== $selectedMachineId) return;
+			if (!active || !directoryReady || loading || comparison) {
+				if (selectedFile && selectedFile === normalizePath(filePath)) {
+					pendingFileRefresh = { path: selectedFile, connection: machineConnectionKey(selectedMachine), session: chatId };
+					if ($showFileNavDir === filePath) showFileNavDir.set(null);
+				}
+				return;
+			}
+			if ($showFileNavDir === filePath) showFileNavDir.set(null);
 			filePath = normalizePath(filePath);
 			if (!isInsideFileRoot(filePath)) {
 				filePath = fileRoot?.path ?? '/';
@@ -2584,7 +2601,6 @@
 			// '/' means a command ran, so anything shown may have changed.
 			const dirShown = filePath === '/' || dir === currentPath || expandedDirs.has(dir);
 			if (!dirShown) invalidateTreeCache(dir);
-			if (comparison) return;
 
 			if (selectedFile) {
 				if (selectedFile === filePath) {

@@ -551,6 +551,8 @@ class AutomationTable:
 
             result = await db.execute(stmt)
             rows = result.scalars().all()
+            if not rows:
+                return []
 
             from open_webui.utils.automations import schedule_next_run
             from open_webui.utils.recurrence import RecurrenceEvaluationTimeout

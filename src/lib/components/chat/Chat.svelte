@@ -1846,21 +1846,24 @@
 		const attachment = history.messages[message?.parentId]?.files?.find(
 			(file: any) => file.type === 'filesystem'
 		);
-		if (attachment) {
-			if (machineIdOf(attachment) && machineIdOf(attachment) !== $selectedMachineId) return;
-			if (machineEventName(type) === 'display_file' && machineContext?.file?.path === data.path)
-				showFileNavDir.set(data.path);
-			return;
-		}
 		const event = machineEventName(type);
+		if (attachment) {
+			const machineId = machineIdOf(attachment);
+			if (machineId && machineId !== $selectedMachineId) return;
+			if (attachment.session_id && attachment.session_id !== $chatId) return;
+		}
 		if (event === 'display_file') {
 			if (!data?.path) return;
+			if (attachment) {
+				if (machineContext?.file?.path === data.path) showFileNavDir.set(data.path);
+				return;
+			}
 			if ($settings?.terminalFileDisplay !== 'sidebar') return;
 			displayFileHandler(data.path, { showTabs, showFileNavPath }, { page: data?.page });
 		} else if (event === 'write_file' || event === 'replace_file_content') {
 			if (!data?.path) return;
 			showFileNavDir.set(data.path);
-		} else if (event === 'run_command' && !machineContext?.file) {
+		} else if (event === 'run_command' && !attachment && !machineContext?.file) {
 			showFileNavDir.set('/');
 		}
 	};
@@ -2061,7 +2064,7 @@
 		}
 		if ((!currentId || follow) && incoming.currentId && next[incoming.currentId]) {
 			history.currentId = incoming.currentId;
-			autoScrollToBottom();
+			if (shouldAutoScrollResponse()) scrollToBottom();
 		}
 		history = history;
 	};
@@ -2331,7 +2334,7 @@
 						history.messages[data.checkpoint_message_id].contextSummaryReplyId =
 							data.context_summary_reply_id;
 					}
-					autoScrollToBottom();
+					if (shouldAutoScrollResponse()) scrollToBottom();
 				} else if (type === 'chat:active') {
 					if (!data?.active) {
 						runIds = null;
@@ -2792,6 +2795,10 @@
 				chatId.set('');
 				chatTitle.set('');
 
+				pendingScrollTick = false;
+				cancelAnimationFrame(scrollRAF);
+				clearTimeout(contentsRAF);
+
 				window.removeEventListener('message', onMessageHandler);
 				$socket?.off('events', chatEventHandler);
 				$socket?.off('chat:project', chatProjectHandler);
@@ -3032,12 +3039,15 @@
 
 	const onHistoryChange = (history) => {
 		if (history) {
-			clearTimeout(contentsRAF);
-			contentsRAF = setTimeout(() => {
-				getContents();
-				contentsRAF = null;
-			}, 0);
+			if (!contentsRAF) {
+				contentsRAF = setTimeout(() => {
+					contentsRAF = null;
+					getContents();
+				}, 250);
+			}
 		} else {
+			clearTimeout(contentsRAF);
+			contentsRAF = null;
 			previews.set([]);
 		}
 	};
@@ -3810,15 +3820,25 @@
 
 	let scrollRAF = null;
 	let contentsRAF = null;
+	let pendingScrollTick: boolean = false;
 	const autoScrollToBottom = () => {
-		if (!shouldAutoScrollResponse()) return;
+		if (!shouldAutoScrollResponse() || pendingScrollTick || scrollRAF !== null) return;
 
-		if (!scrollRAF) {
-			scrollRAF = requestAnimationFrame(async () => {
+		pendingScrollTick = true;
+		// 等 Svelte 更新后再排帧，让 Markdown 和消息组件先完成渲染。
+		tick().then(() => {
+			if (!pendingScrollTick) return;
+			pendingScrollTick = false;
+			if (!shouldAutoScrollResponse()) return;
+			scrollRAF = requestAnimationFrame(() => {
 				scrollRAF = null;
-				if (shouldAutoScrollResponse()) await scrollToBottom();
+				if (!shouldAutoScrollResponse() || !messagesContainerElement) return;
+				const { scrollHeight, scrollTop, clientHeight } = messagesContainerElement;
+				if (scrollHeight - scrollTop <= clientHeight + 1) return;
+				messagesContainerElement.scrollTop = scrollHeight;
+				lastScrollTop = messagesContainerElement.scrollTop;
 			});
-		}
+		});
 	};
 
 	let processingQueueChats = new Set<string>();

@@ -1679,9 +1679,9 @@ async def compact_chat_by_id(
         await get_all_models(request, user=user)
 
     history = (chat.chat or {}).get('history') or {}
-    messages_map = await Chats.get_messages_map_by_chat_id(id)
+    messages_map = history.get('messages') or {}
     current_message_id = chat.current_message_id or history.get('currentId')
-    message_list = get_message_list(messages_map or history.get('messages') or {}, current_message_id)
+    message_list = get_message_list(messages_map, current_message_id)
     model_id = (form_data.model if form_data else None) or next(
         (message.get('model') for message in reversed(message_list) if message.get('model')),
         None,
@@ -1841,7 +1841,7 @@ async def update_chat_by_id(
     db: AsyncSession = Depends(get_async_session),
 ):
     normalize_machine_id(form_data.chat)
-    chat = await Chats.get_chat_by_id(id, db=db)
+    chat = await Chats.get_chat_metadata_by_id(id, db=db)
     if chat and chat.user_id != user.id:
         if form_data.variables is not None or form_data.folder_id is not None:
             raise HTTPException(status_code=status.HTTP_401_UNAUTHORIZED, detail=ERROR_MESSAGES.ACCESS_PROHIBITED)
@@ -1875,15 +1875,14 @@ async def update_chat_by_id(
         touch = 'history' in form_data.chat or 'messages' in form_data.chat
         chat = await Chats.update_chat_by_id(id, form_data.chat, db=db, touch=touch)
         if form_data.variables is not None:
-            chat = (
-                await Chats.update_chat_variables_by_id(
-                    id,
-                    form_data.variables,
-                    db=db,
-                    touch=False,
-                )
-                or chat
+            updated_chat = await Chats.update_chat_variables_by_id(
+                id,
+                form_data.variables,
+                db=db,
+                touch=False,
             )
+            if updated_chat is not None:
+                chat = chat.model_copy(update={'variables': updated_chat.variables}) if chat else updated_chat
         if chat is not None and 'history' not in chat.chat:
             # Clients replace their chat with this response, so it carries the messages too.
             chat = await Chats.get_chat_by_id(id) or chat
@@ -1987,7 +1986,7 @@ async def update_chat_message_by_id(
     user=Depends(get_verified_user),
     db: AsyncSession = Depends(get_async_session),
 ):
-    chat = await Chats.get_chat_by_id(id, db=db)
+    chat = await Chats.get_chat_metadata_by_id(id, db=db)
 
     if not chat:
         raise HTTPException(
@@ -2101,7 +2100,7 @@ async def send_chat_message_event_by_id(
     user=Depends(get_verified_user),
     db: AsyncSession = Depends(get_async_session),
 ):
-    chat = await Chats.get_chat_by_id(id, db=db)
+    chat = await Chats.get_chat_metadata_by_id(id, db=db)
 
     if not chat:
         raise HTTPException(
@@ -2180,7 +2179,7 @@ async def delete_chat_by_id(
     # Authorize before any side effect: cancelling a chat's in-flight tasks must
     # not be reachable for a chat the caller may not delete.
     if user.role == 'admin':
-        chat = await Chats.get_chat_by_id(id, db=db)
+        chat = await Chats.get_chat_metadata_by_id(id, db=db)
         if chat and chat.user_id != user.id and not ENABLE_ADMIN_CHAT_ACCESS:
             chat = None
     else:
@@ -2189,7 +2188,9 @@ async def delete_chat_by_id(
                 status_code=status.HTTP_401_UNAUTHORIZED,
                 detail=ERROR_MESSAGES.ACCESS_PROHIBITED,
             )
-        chat = await Chats.get_chat_by_id_and_user_id(id, user.id, db=db)
+        chat = await Chats.get_chat_metadata_by_id(id, db=db)
+        if chat and chat.user_id != user.id:
+            chat = None
 
     if not chat:
         raise HTTPException(
@@ -2296,10 +2297,7 @@ async def fork_chat_by_id(
         )
 
     history = (chat.chat or {}).get('history') or {}
-    # A share token grants access to its snapshot, not later messages in the original chat.
     messages_map = history.get('messages') or {}
-    if not is_snapshot:
-        messages_map = await Chats.get_messages_map_by_chat_id(chat.id) or messages_map
 
     source_message_id = (
         (form_data.message_id if form_data else None) or chat.current_message_id or history.get('currentId')
@@ -2381,7 +2379,7 @@ async def fork_chat_by_id(
     fork = await Chats.insert_new_chat(
         str(uuid4()),
         user.id,
-        ChatForm(chat=updated_chat, folder_id=folder_id),
+        ChatForm(chat=updated_chat, variables=chat.variables if is_owner else None, folder_id=folder_id),
         db=db,
         internal_meta=meta,
     )
@@ -2391,16 +2389,13 @@ async def fork_chat_by_id(
         tag_ids = [tag['id'] for tag in tags.get(chat.id, [])]
         await Tags.add_tags_to_resources('chat', {fork.id: tag_ids}, user.id, db=db)
 
-    if fork and is_owner and chat.variables:
-        fork = await Chats.update_chat_variables_by_id(fork.id, chat.variables, db=db, touch=False) or fork
-
     if not fork:
         raise HTTPException(status_code=status.HTTP_500_INTERNAL_SERVER_ERROR, detail=ERROR_MESSAGES.DEFAULT())
 
     if is_owner and chat.pinned:
-        fork = await Chats.toggle_chat_pinned_by_id(fork.id, db=db) or fork
-    if 'history' not in fork.chat:
-        fork = await Chats.get_chat_by_id(fork.id) or fork
+        pinned_fork = await Chats.toggle_chat_pinned_by_id(fork.id, db=db)
+        if pinned_fork:
+            fork = fork.model_copy(update={'pinned': pinned_fork.pinned})
 
     await publish_event(
         request,
@@ -2565,8 +2560,8 @@ async def archive_chat_by_id(
     user=Depends(get_verified_user),
     db: AsyncSession = Depends(get_async_session),
 ):
-    chat = await Chats.get_chat_by_id_and_user_id(id, user.id, db=db)
-    if chat:
+    chat = await Chats.get_chat_metadata_by_id(id, db=db)
+    if chat and chat.user_id == user.id:
         if chat.folder_id and await get_project_for_folder(chat.folder_id):
             now = int(time.time())
             await db.execute(
@@ -2613,8 +2608,8 @@ async def share_chat_by_id(
     if user.role != 'admin' and not await has_permission(user.id, 'chat.share', await Config.get('user.permissions')):
         raise HTTPException(status.HTTP_401_UNAUTHORIZED, detail=ERROR_MESSAGES.ACCESS_PROHIBITED)
 
-    chat = await Chats.get_chat_by_id_and_user_id(id, user.id, db=db)
-    if not chat:
+    chat = await Chats.get_chat_metadata_by_id(id, db=db)
+    if not chat or chat.user_id != user.id:
         raise HTTPException(status.HTTP_401_UNAUTHORIZED, detail=ERROR_MESSAGES.ACCESS_PROHIBITED)
 
     if await get_source_project(chat, db):
@@ -2660,8 +2655,8 @@ async def share_chat_by_id(
 async def delete_shared_chat_by_id(
     request: Request, id: str, user=Depends(get_verified_user), db: AsyncSession = Depends(get_async_session)
 ):
-    chat = await Chats.get_chat_by_id_and_user_id(id, user.id, db=db)
-    if not chat:
+    chat = await Chats.get_chat_metadata_by_id(id, db=db)
+    if not chat or chat.user_id != user.id:
         raise HTTPException(status.HTTP_401_UNAUTHORIZED, detail=ERROR_MESSAGES.ACCESS_PROHIBITED)
 
     await SharedChats.delete_by_chat_id(id, db=db)
@@ -2738,11 +2733,8 @@ async def get_shared_chat_access_by_id(
     user=Depends(get_verified_user),
     db: AsyncSession = Depends(get_async_session),
 ):
-    if user.role == 'admin' and ENABLE_ADMIN_CHAT_ACCESS:
-        chat = await Chats.get_chat_by_id(id, db=db)
-    else:
-        chat = await Chats.get_chat_by_id_and_user_id(id, user.id, db=db)
-    if not chat:
+    chat = await Chats.get_chat_metadata_by_id(id, db=db)
+    if not chat or (chat.user_id != user.id and not (user.role == 'admin' and ENABLE_ADMIN_CHAT_ACCESS)):
         raise HTTPException(
             status_code=status.HTTP_404_NOT_FOUND,
             detail=ERROR_MESSAGES.NOT_FOUND,
@@ -3004,7 +2996,7 @@ async def update_chat_folder_id_by_id(
 
 
 async def _move_chat_folder(request, id, form_data, user, db):
-    chat = await Chats.get_chat_by_id(id, db=db)
+    chat = await Chats.get_chat_metadata_by_id(id, db=db)
     if chat and chat.user_id != user.id:
         if not await has_folder_move_access(user.id, chat.folder_id, form_data.folder_id, db=db):
             source_folder = (
@@ -3058,13 +3050,7 @@ async def _move_chat_folder(request, id, form_data, user, db):
 
 @router.get('/{id}/tags', response_model=list[TagModel])
 async def get_chat_tags_by_id(id: str, user=Depends(get_verified_user), db: AsyncSession = Depends(get_async_session)):
-    chat = await Chats.get_accessible_chat_by_id(
-        id,
-        user,
-        db=db,
-    )
-
-    if chat:
+    if await Chats.has_chat_access(id, user, db=db):
         return await Tags.get_tags_by_resource('chat', id, db=db)
     else:
         raise HTTPException(status_code=status.HTTP_401_UNAUTHORIZED, detail=ERROR_MESSAGES.NOT_FOUND)
@@ -3078,15 +3064,12 @@ async def get_chat_with_tag_access(id: str, user, db: AsyncSession):
 
     Tags are the chat owner's records, so a folder editor's change is made in the owner's tags.
     """
-    chat = await Chats.get_chat_by_id_and_user_id(id, user.id, db=db)
-    if chat:
+    chat = await Chats.get_chat_metadata_by_id(id, db=db)
+    if not chat:
+        return None
+    if chat.user_id == user.id:
         return chat
-    chat = await Chats.get_chat_by_id(id, db=db)
-    if (
-        chat
-        and chat.folder_id
-        and (user.role == 'admin' or await has_folder_write_access(user.id, chat.folder_id, db=db))
-    ):
+    if chat.folder_id and (user.role == 'admin' or await has_folder_write_access(user.id, chat.folder_id, db=db)):
         return chat
     return None
 

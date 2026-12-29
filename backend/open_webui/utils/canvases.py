@@ -1218,7 +1218,9 @@ async def view_canvas(canvas: CanvasModel, user, view_key: str | None = None) ->
     from open_webui.models.users import Users
 
     data = await read_canvas_data(canvas)
-    nodes, edges = data['nodes'], data['edges']
+    node_fields, edge_fields = (*NODE_FIELDS, *STAMP_FIELDS), (*EDGE_FIELDS, *STAMP_FIELDS)
+    nodes = {id: {k: v for k, v in node.items() if k in node_fields} for id, node in data['nodes'].items()}
+    edges = {id: {k: v for k, v in edge.items() if k in edge_fields} for id, edge in data['edges'].items()}
     refs = await resolve_refs(nodes, user)
 
     def shown_node(id, node):
@@ -1243,7 +1245,12 @@ async def view_canvas(canvas: CanvasModel, user, view_key: str | None = None) ->
     previous = views.get(view_key)
     changes = None
     if previous is not None:
-        seen = previous.get('elements') or {}
+        # 旧视图可能含有画布未使用的字段，变化和删除记录也不能把它们传给助手。
+        snapshot_fields = (NODE_FIELDS.keys() | EDGE_FIELDS.keys()) - {'route', 'on'}
+        seen = {
+            id: {k: v for k, v in element.items() if k in snapshot_fields}
+            for id, element in (previous.get('elements') or {}).items()
+        }
         names = {}
 
         async def who(element):

@@ -237,9 +237,10 @@ export const getFileCount = (token: string = '') => getFileCountByPath('count', 
 export const getUserFileCount = (token: string = '') => getFileCountByPath('user/count', token);
 
 export const getFileById = async (token: string, id: string) => {
+	if (!id || id === '.' || id === '..') throw 'Not found';
 	let error = null;
 
-	const res = await fetch(`${WEBUI_API_BASE_URL}/files/${id}`, {
+	const res = await fetch(`${WEBUI_API_BASE_URL}/files/${encodeURIComponent(id)}`, {
 		method: 'GET',
 		headers: {
 			Accept: 'application/json',

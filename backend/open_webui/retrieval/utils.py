@@ -306,7 +306,7 @@ def _bm25_search(
     bm25_texts = get_enriched_texts(collection_result) if enable_enriched_texts else original_texts
     scores = bm25_scores([text.split() for text in bm25_texts], query.split())
     ranked = sorted(range(len(bm25_texts)), key=scores.__getitem__, reverse=True)[:k]
-    return [Document(page_content=bm25_texts[idx], metadata=metadatas[idx]) for idx in ranked]
+    return [Document(page_content=original_texts[idx], metadata=metadatas[idx]) for idx in ranked]
 
 
 async def _vector_search(collection_name: str, query: str, embedding_function: Any, k: int) -> list[Document]:
@@ -1620,8 +1620,9 @@ async def get_sources_from_items(
                     message_list = get_message_list(messages_map, message_id)
                     message_history = '\n'.join(
                         [
-                            f'#### {m.get("role", "user").capitalize()}\n{get_content_from_message(m) or ""}\n'
-                            for m in message_list
+                            f'#### {role.capitalize()}\n{get_content_from_message(message) or ""}\n'
+                            for message in message_list
+                            if (role := message.get('role'))
                         ]
                     )
 

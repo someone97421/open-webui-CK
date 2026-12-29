@@ -59,7 +59,12 @@ from open_webui.utils.gemini import (
     convert_gemini_stream_to_chat_completions,
     convert_gemini_to_chat_completion,
 )
-from open_webui.utils.headers import bearer_auth_header, get_headers_and_cookies, include_user_info_headers
+from open_webui.utils.headers import (
+    STRIPPED_HOST_HEADERS,
+    bearer_auth_header,
+    get_headers_and_cookies,
+    include_user_info_headers,
+)
 from open_webui.utils.json_codec import JSONCodec
 from open_webui.utils.responses_websocket import ResponsesTransport
 from open_webui.utils.misc import (
@@ -99,14 +104,16 @@ log = logging.getLogger(__name__)
 # clients to attempt decompression of an already-decoded payload, resulting
 # in ZlibError.  See https://github.com/aio-libs/aiohttp/issues/4462.
 # Also drop server and date: uvicorn adds its own and forwarding both duplicates them.
-_STRIP_PROXY_HEADERS = frozenset({'content-encoding', 'content-length', 'transfer-encoding', 'server', 'date'})
+_STRIP_PROXY_HEADERS = frozenset(
+    {'content-encoding', 'content-length', 'transfer-encoding', 'server', 'date', *STRIPPED_HOST_HEADERS}
+)
 _MODEL_LIST_TIMEOUT = aiohttp.ClientTimeout(total=AIOHTTP_CLIENT_TIMEOUT_MODEL_LIST)
 _UNSUPPORTED_OPENAI_MODEL_KEYWORDS = ('babbage', 'dall-e', 'davinci', 'embedding', 'tts', 'whisper')
 BASE_MODELS_CACHE_KEY = f'{REDIS_KEY_PREFIX}:models:base'
 
 
 def _clean_proxy_headers(raw_headers) -> dict:
-    """Return a copy of *raw_headers* without the encoding, server and date headers."""
+    """Return a copy of *raw_headers* without the _STRIP_PROXY_HEADERS entries."""
     return {k: v for k, v in raw_headers.items() if k.lower() not in _STRIP_PROXY_HEADERS}
 
 

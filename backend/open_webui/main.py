@@ -11,6 +11,7 @@ import sys
 import time
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import asynccontextmanager
+from types import SimpleNamespace
 from uuid import uuid4
 from xml.sax.saxutils import escape, quoteattr
 
@@ -298,7 +299,6 @@ from open_webui.utils.oauth import (
     OAuthClientManager,
     OAuthManager,
     apply_connection_oauth_options,
-    decrypt_data,
     encrypt_data,
     get_client_id_metadata_document,
     get_oauth_client_info_with_client_id_metadata_document,
@@ -1639,6 +1639,7 @@ async def chat_completion(
                 if run_id:
                     response_meta['run_id'] = run_id
                 message['meta'] = response_meta
+                message['role'] = message.get('role') or 'assistant'
                 message['done'] = False
                 message['error'] = None
 
@@ -2121,12 +2122,6 @@ async def generate_messages(
     """
     requested_model = form_data.get('model', '')
     set_audit_model(requested_model)
-    input_tokens = None
-    try:
-        input_tokens = await openai.count_anthropic_tokens(request, form_data, user)
-    except Exception:
-        # Counting must not turn a compatible generation request into an outage.
-        log.warning('Unable to count Anthropic input tokens for model %s', requested_model, exc_info=True)
 
     model_id = requested_model
     model_info = await get_model_info(request, model_id)
@@ -2134,6 +2129,7 @@ async def generate_messages(
         model_id = model_info.base_model_id
 
     passthrough_params = []
+    input_tokens = None
     models = request.app.state.OPENAI_MODELS
     if not models or model_id not in models:
         await openai.get_all_models(request, user=user)
@@ -2144,6 +2140,11 @@ async def generate_messages(
         if is_anthropic_messages_passthrough(url, api_config):
             return await passthrough_anthropic_messages(request, form_data, user)
         passthrough_params = api_config.get('passthrough_params') or []
+        try:
+            input_tokens = await openai.count_anthropic_tokens(request, form_data, user)
+        except Exception:
+            # Counting must not turn a compatible generation request into an outage.
+            log.warning('Unable to count Anthropic input tokens for model %s', requested_model, exc_info=True)
 
     # Translate Anthropic into OpenAI before sending it through the house plumbing.
     openai_payload = convert_anthropic_payload_to_chat_completions(form_data, passthrough_params)
@@ -2918,28 +2919,23 @@ async def register_client(request, client_id: str) -> bool:
         log.warning(f'Unable to locate MCP tool server configuration for client {client_id} during re-registration')
         return False
 
-    server_url = connection.get('url')
+    server_url = info.get('oauth_server_url') or connection.get('url')
     auth_type = connection.get('auth_type', 'none')
-    oauth_scope = (connection.get('info') or {}).get('oauth_scope') or (connection.get('config') or {}).get(
-        'oauth_scope'
-    )
+    oauth_scope = info.get('oauth_scope') or (connection.get('config') or {}).get('oauth_scope')
     oauth_server_key = (connection.get('config') or {}).get('oauth_server_key')
 
     try:
+        # 重注册优先沿用原回调地址；未记录地址的旧连接仍使用原有请求上下文。
+        saved_info = resolve_oauth_client_info(connection) if info.get('oauth_client_info') else {}
+        if redirects := saved_info.get('redirect_uris'):
+            request = SimpleNamespace(base_url=redirects[0].split('/oauth/clients/')[0])
+
         if auth_type == 'oauth_2.1_static':
-            # Static credentials: rebuild from admin-provided credentials + fresh metadata
-            info = connection.get('info') or {}
-            oauth_client_id = info.get('oauth_client_id') or ''
-            oauth_client_secret = info.get('oauth_client_secret') or ''
-            if not oauth_client_id or not oauth_client_secret:
-                # Fall back to blob for backward compatibility
-                existing_client_info = info.get('oauth_client_info', '')
-                if not existing_client_info:
-                    log.error(f'No stored OAuth client info for static client {client_id}')
-                    return False
-                existing_data = decrypt_data(existing_client_info)
-                oauth_client_id = oauth_client_id or existing_data.get('client_id', '')
-                oauth_client_secret = oauth_client_secret or existing_data.get('client_secret', '')
+            oauth_client_id = info.get('oauth_client_id') or saved_info.get('client_id', '')
+            oauth_client_secret = info.get('oauth_client_secret') or saved_info.get('client_secret', '')
+            if not saved_info and (not oauth_client_id or not oauth_client_secret):
+                log.error('No stored OAuth client credentials for static client %s', client_id)
+                return False
             oauth_client_info = await get_oauth_client_info_with_static_credentials(
                 request,
                 client_id,
@@ -2960,6 +2956,10 @@ async def register_client(request, client_id: str) -> bool:
                 oauth_server_key,
                 oauth_scope=oauth_scope,
             )
+
+        # Without a discovery document the default endpoints would replace the saved ones
+        if not oauth_client_info.issuer and saved_info.get('issuer'):
+            raise ValueError(f'Could not discover the OAuth authorization server metadata for {server_url}')
     except InvalidToken:
         log.error(
             'OAuth client re-registration failed for %s: InvalidToken. '
@@ -2990,10 +2990,6 @@ async def register_client(request, client_id: str) -> bool:
         return False
 
     oauth_client_manager.remove_client(client_id)
-    oauth_client_info = OAuthClientInformationFull(
-        **apply_connection_oauth_options(connection, oauth_client_info.model_dump(mode='json'))
-    )
-    oauth_client_manager.add_client(client_id, oauth_client_info)
     log.info('Re-registered OAuth client %s for tool server', client_id)
     return True
 
@@ -3347,6 +3343,8 @@ async def serve_cache_file(
     mime, _ = mimetypes.guess_type(file_path)
     inline_safe = mime and mime.split('/', 1)[0] in {'image', 'audio', 'video'}
     headers = {'X-Content-Type-Options': 'nosniff'}
+    if mime == 'image/svg+xml':
+        headers['Content-Security-Policy'] = 'sandbox'
     if not inline_safe:
         headers['Content-Disposition'] = f'attachment; filename="{os.path.basename(file_path)}"'
     return FileResponse(file_path, headers=headers)

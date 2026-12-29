@@ -474,8 +474,8 @@ try:
 except (ValueError, TypeError):
     UVICORN_WORKERS = 1
 
-# tiny delta-stream frames make per-frame websocket compression CPU-bound, allow opting out (true/false)
-UVICORN_WS_PER_MESSAGE_DEFLATE = os.getenv('UVICORN_WS_PER_MESSAGE_DEFLATE', 'True').lower() == 'true'
+# tiny delta-stream frames make per-frame websocket compression CPU-bound, allow opting in (true/false)
+UVICORN_WS_PER_MESSAGE_DEFLATE = os.getenv('UVICORN_WS_PER_MESSAGE_DEFLATE', 'False').lower() == 'true'
 
 # Websocket support
 
@@ -1107,11 +1107,9 @@ ENABLE_CHAT_RESPONSE_BASE64_IMAGE_URL_CONVERSION = (
 )
 ENABLE_API_OUTLET_FILTERS = os.getenv('ENABLE_API_OUTLET_FILTERS', 'True').lower() == 'true'
 
-# Opt in to CPython's in-place string append optimization for streamed responses.
-# Off by default for a staged rollout. Only a host already out of memory can lose
-# text here; the default path (a full copy per chunk) raises there too.
+# Use CPython's in-place string append optimization for streamed responses.
 ENABLE_CHAT_RESPONSE_STREAM_INPLACE_APPEND = (
-    os.getenv('ENABLE_CHAT_RESPONSE_STREAM_INPLACE_APPEND', 'False').lower() == 'true'
+    os.getenv('ENABLE_CHAT_RESPONSE_STREAM_INPLACE_APPEND', 'True').lower() == 'true'
 )
 
 # When enabled, uses a hardcoded extension-to-MIME dictionary as a last-resort

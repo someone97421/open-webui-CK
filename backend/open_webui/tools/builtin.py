@@ -77,6 +77,7 @@ from open_webui.tools.knowledge_fs import kb_exec  # noqa: F401 — re-exported
 from open_webui.utils.access_control.files import has_access_to_note_files
 from open_webui.utils.access_control.folders import has_folder_write_access
 from open_webui.utils.access_control.notes import has_note_access
+from open_webui.utils.artifacts import ArtifactOperation
 from open_webui.utils.chat_id import is_saved_chat_id, is_temporary_chat_id
 from open_webui.utils.json_codec import JSONCodec
 from open_webui.utils.memory import get_chat_search_condition
@@ -1899,7 +1900,7 @@ async def manage_artifact(
     method: Literal['view', 'create', 'update', 'delete'],
     id: Optional[str] = None,
     title: Optional[str] = None,
-    operations: Optional[list[dict]] = None,
+    operations: Optional[list[ArtifactOperation]] = None,
     tools: Optional[list[str]] = None,
     state: Optional[dict] = None,
     path: Optional[str] = None,
@@ -2338,6 +2339,9 @@ async def send_message(
 
     try:
         settings = await build_tool_approval_resume_payload(chat_id, chat.current_message_id, chat=chat)
+        reply = chat.chat['history']['messages'][chat.current_message_id]
+        if (reply.get('user_id') or chat.user_id) != user.id:
+            settings['skill_ids'] = None
         defaults = await _resolve_model_defaults(__request__.app, settings['model'])
         ui = ((await Users.get_user_by_id(user.id)).settings or UserSettings()).ui or {}
         settings['params'] = {**(ui.get('params') or {}), **(chat.chat.get('params') or {})}
@@ -4388,7 +4392,7 @@ async def search_tools(
         return JSONCodec.dumps(
             {'tools': [], 'message': 'No matching tools found. Try different keywords or the exact tool name.'}
         )
-    return JSONCodec.dumps({'tools': [candidates[name] for name in matches]})
+    return JSONCodec.dumps({'tools': [candidates[name] for name in matches]}, ensure_ascii=False)
 
 
 # To-do tools

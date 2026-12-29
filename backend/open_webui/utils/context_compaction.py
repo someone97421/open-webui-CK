@@ -45,7 +45,13 @@ OUTPUT_METADATA_KEYS = {
     'duration',
 }
 
-DEFAULT_CONTEXT_COMPACTION_PROMPT = """### Task:
+DEFAULT_CONTEXT_COMPACTION_PROMPT = """### Previous Summary:
+{{PREVIOUS_SUMMARY}}
+
+### Messages Being Compacted:
+{{COMPACTED_MESSAGES}}
+
+### Task:
 Summarize the conversation history that will be compacted out of the active chat context.
 
 ### Instructions:
@@ -53,16 +59,7 @@ Summarize the conversation history that will be compacted out of the active chat
 - Preserve files, artifacts, tool results, and code changes that matter going forward.
 - Preserve the current task state, unresolved questions, and next steps.
 - Be factual and specific. Do not invent details.
-- Keep the summary concise, but complete enough for the assistant to continue without the removed messages.
-
-### Previous Summary:
-{{PREVIOUS_SUMMARY}}
-
-### Messages Being Compacted:
-{{COMPACTED_MESSAGES}}
-
-### Recent Messages Kept In Context:
-{{RECENT_MESSAGES}}"""
+- Keep the summary concise, but complete enough for the assistant to continue without the removed messages."""
 
 
 @dataclass(frozen=True)
@@ -193,17 +190,24 @@ async def compact_chat_branch(request, user, chat: Any, model_id: str, models: d
     if not current_id:
         return {'ok': True, 'compacted': False, 'reason': 'empty'}
 
-    messages_map = await Chats.get_messages_map_by_chat_id(chat.id)
-    if not messages_map:
-        messages_map = history.get('messages') or {}
+    messages_map = history.get('messages') or await Chats.get_messages_map_by_chat_id(chat.id) or {}
 
-    # A summary on an empty reply would be left out of the next request along with the reply.
-    while current_id and is_empty_reply(messages_map.get(current_id) or {}):
-        current_id = messages_map[current_id].get('parentId')
-    if not current_id:
+    visited_message_ids = set()
+    # A summary on a skipped message would be left out of the next request along with it.
+    while (
+        current_id
+        and current_id not in visited_message_ids
+        and (current_message := messages_map.get(current_id))
+        and (not current_message.get('role') or is_empty_reply(current_message))
+    ):
+        visited_message_ids.add(current_id)
+        current_id = current_message.get('parentId')
+    if not current_id or current_id in visited_message_ids:
         return {'ok': True, 'compacted': False, 'reason': 'empty'}
 
-    history, summary = _apply_latest_summary_checkpoint(get_message_list(messages_map, current_id))
+    history, summary = _apply_latest_summary_checkpoint(
+        [message for message in get_message_list(messages_map, current_id) if message.get('role')]
+    )
     compacted, messages = history[:-1], history[-1:]
     if not compacted:
         return {'ok': True, 'compacted': False, 'reason': 'too_short'}
@@ -219,9 +223,11 @@ async def compact_chat_branch(request, user, chat: Any, model_id: str, models: d
         summary,
         config['prompt_template'],
     )
-    await Chats.upsert_message_to_chat_by_id_and_message_id(
+    if await Chats.upsert_message_to_chat_by_id_and_message_id(
         chat.id, current_id, {'contextSummary': new_summary, 'contextSummaryReplyId': None}, touch=False
-    )
+    ):
+        messages_map[current_id]['contextSummary'] = new_summary
+        messages_map[current_id]['contextSummaryReplyId'] = None
 
     return {
         'ok': True,
@@ -302,8 +308,11 @@ async def get_chat_context_usage(chat: Any, model_id: str | None = None) -> dict
         current_id = chat_data['messages'][-1].get('id')
 
     # A chat created for an upload has no messages yet; its threshold is still needed.
-    messages_map = await Chats.get_messages_map_by_chat_id(chat.id)
-    messages = get_message_list(messages_map or history.get('messages') or {}, current_id)
+    if not current_id:
+        messages = []
+    else:
+        messages_map = history.get('messages') or await Chats.get_messages_map_by_chat_id(chat.id) or {}
+        messages = [message for message in get_message_list(messages_map, current_id) if message.get('role')]
 
     params = ((chat.chat or {}).get('params') or {}).copy()
     if model_id:
@@ -520,31 +529,28 @@ async def _generate_summary(
         'task': 'context_compaction',
     }
 
-    # Replaying the chat request unchanged lets the provider read the history from its prompt cache.
+    # Replaying the compacted prefix lets the provider read the history from its prompt cache.
     # A repeated or transformed boundary cannot safely identify the history to discard.
-    if (
-        form_data
-        and compaction_model_id == model_id
-        and has_unique_prefix
-        and sum(_message_prefix(message) == boundary_prefix for message in form_data['messages']) == 1
-    ):
+    replay_messages = []
+    if form_data and compaction_model_id == model_id and has_unique_prefix:
+        boundaries = [
+            idx
+            for idx, message in enumerate(form_data['messages'])
+            if message.get('role') == messages[0].get('role') and _message_prefix(message) == boundary_prefix
+        ]
+        if len(boundaries) == 1:
+            replay_messages = form_data['messages'][: boundaries[0]]
+
+    if any(message.get('role') != 'system' for message in replay_messages):
         prompt = await render_prompt(
             prompt_variables_template(
                 summary_prompt_template,
-                {
-                    '{{COMPACTED_MESSAGES}}': (
-                        'Every non-system message above before (excluding) the message beginning with '
-                        f'"{boundary_prefix}".'
-                    ),
-                    '{{RECENT_MESSAGES}}': (
-                        f'The message above beginning with "{boundary_prefix}" and every message after it.'
-                    ),
-                },
+                {'{{COMPACTED_MESSAGES}}': 'Every non-system message above.'},
             )
         )
         payload = {
             'model': compaction_model_id,
-            'messages': [*copy.deepcopy(form_data['messages']), {'role': 'user', 'content': prompt}],
+            'messages': [*copy.deepcopy(replay_messages), {'role': 'user', 'content': prompt}],
             'stream': False,
             'metadata': metadata,
         }
