@@ -490,6 +490,7 @@ def convert_output_to_messages(
     flatten_tool_images: bool = False,
     *,
     context_tools: dict[str, str] | None = None,
+    pending_response: bool = False,
 ) -> list[dict]:
     """
     Convert OR-aligned output items to OpenAI Chat Completion-format messages.
@@ -837,7 +838,8 @@ def convert_output_to_messages(
     flush_tool_images()
     flush_pending()
 
-    return reconcile_tool_pairs(messages)
+    # 构建刚完成的 WS 回复前缀时，工具结果要到下一次请求才会出现。
+    return messages if pending_response else reconcile_tool_pairs(messages)
 
 
 def get_last_user_message(messages: list[dict]) -> str | None:

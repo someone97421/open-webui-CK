@@ -22,7 +22,7 @@
 	import XMark from '$lib/components/icons/XMark.svelte';
 	import Textarea from './common/Textarea.svelte';
 	import { normalizeTags } from '$lib/utils/tags';
-	import type { ApiConnection, OpenAIApiType } from '$lib/types/connections';
+	import type { ApiConnection, OpenAIApiType, ResponsesTransport } from '$lib/types/connections';
 
 	export let onSubmit: (connection: ApiConnection) => void | Promise<void> = () => {};
 	export let onDelete: Function = () => {};
@@ -46,6 +46,7 @@
 	let enable = true;
 	let apiVersion = '';
 	let apiType: OpenAIApiType | '' = '';
+	let responsesTransport: ResponsesTransport = 'http';
 
 	let headers = '';
 	let passthroughParams = '';
@@ -250,7 +251,11 @@
 				provider: !ollama && provider ? provider : undefined,
 				azure: !ollama && azure ? true : undefined,
 				api_version: !ollama && azure ? apiVersion : undefined,
-				api_type: !ollama && apiType ? apiType : undefined
+				api_type: !ollama && apiType ? apiType : undefined,
+				responses_transport:
+					!ollama && apiType === 'responses' && responsesTransport !== 'http'
+						? responsesTransport
+						: undefined
 			}
 		};
 
@@ -322,6 +327,7 @@
 		provider = ollama ? '' : (config?.provider ?? (config?.azure ? 'azure' : ''));
 		apiVersion = ollama ? '' : (config?.api_version ?? '');
 		apiType = ollama ? '' : (config?.api_type ?? '');
+		responsesTransport = config?.responses_transport ?? 'http';
 	};
 
 	// 父级刷新连接状态时会重建 connection 对象，仅在打开窗口时重置草稿。
@@ -640,6 +646,27 @@
 									</select>
 								</div>
 							</div>
+
+							{#if apiType === 'responses'}
+								<div class="flex justify-between items-center w-full mt-1">
+									<Tooltip
+										content={$i18n.t('Auto falls back to HTTP only if the WebSocket handshake fails before the request is sent.')}
+									>
+										<label for="responses-transport" class="text-xs text-base-500">
+											{$i18n.t('Main chat transport')}
+										</label>
+									</Tooltip>
+									<select
+										id="responses-transport"
+										bind:value={responsesTransport}
+										class="bg-transparent text-xs text-gray-700 dark:text-gray-300 outline-hidden"
+									>
+										<option value="http">HTTP SSE</option>
+										<option value="auto">{$i18n.t('Auto')}</option>
+										<option value="websocket">{$i18n.t('WebSocket only')}</option>
+									</select>
+								</div>
+							{/if}
 						{/if}
 
 						<div class="flex items-center justify-between">

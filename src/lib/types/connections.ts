@@ -1,6 +1,7 @@
 import type { Tag } from '$lib/utils/tags';
 
 export type OpenAIApiType = 'responses' | 'messages' | 'gemini';
+export type ResponsesTransport = 'http' | 'auto' | 'websocket';
 
 export type ApiConnectionConfig = {
 	name?: string;
@@ -13,6 +14,7 @@ export type ApiConnectionConfig = {
 	azure?: boolean;
 	api_version?: string;
 	api_type?: OpenAIApiType;
+	responses_transport?: ResponsesTransport;
 	headers?: Record<string, string>;
 	passthrough_params?: string[] | string;
 	prefix_id?: string;

@@ -152,6 +152,11 @@ def merge_usage(current: dict | None, incoming: dict | None) -> dict:
                 *(value if isinstance(value, dict) else {} for value in details)
             )
 
+    if 'responses_transfer' in current_usage or 'responses_transfer' in incoming_usage:
+        result['responses_transfer'] = _merge_numeric_usage_map(
+            current_usage.get('responses_transfer'), incoming_usage.get('responses_transfer')
+        )
+
     # Aliases keep the latest call's size, which context compaction reads; their details follow them.
     for alias, canonical in (('prompt_tokens', 'input_tokens'), ('completion_tokens', 'output_tokens')):
         if canonical in incoming_usage:

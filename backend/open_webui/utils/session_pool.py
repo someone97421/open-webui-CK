@@ -36,6 +36,7 @@ from open_webui.env import (
 )
 from open_webui.utils.aws import sign_aws_request
 from open_webui.utils.misc import stream_chunks_handler
+from open_webui.utils.responses_websocket import close_idle_connections
 
 log = logging.getLogger(__name__)
 
@@ -89,6 +90,7 @@ async def get_session() -> aiohttp.ClientSession:
 async def close_session():
     """Close the shared session.  Called during application shutdown."""
     global _session
+    await close_idle_connections()
     if _session and not _session.closed:
         await _session.close()
         log.info('Closed shared aiohttp session pool')

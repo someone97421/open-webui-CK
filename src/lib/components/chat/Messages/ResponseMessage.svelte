@@ -114,6 +114,17 @@
 				files?: { name: string; url: string }[];
 			};
 		}[];
+		usage?: {
+			[key: string]: unknown;
+			responses_transfer?: {
+				full_bytes: number;
+				sent_bytes: number;
+				full: number;
+				incremental: number;
+				reused: number;
+				fallback: number;
+			};
+		};
 		info?: {
 			openai?: boolean;
 			prompt_tokens?: number;
@@ -130,6 +141,27 @@
 		annotation?: { type: string; rating: number };
 		meta?: { response_started_at?: number; response_ended_at?: number };
 	}
+
+	const usageDetails = ({ responses_transfer: transfer, ...usage }: MessageType['usage'] = {}) => {
+		if (!transfer) return usage;
+		const { full_bytes, sent_bytes, full, incremental, reused, fallback } = transfer;
+		const savings = full_bytes ? (full_bytes - sent_bytes) / full_bytes : 0;
+		return {
+			...usage,
+			[$i18n.t('Responses transfer')]: {
+				[$i18n.t('Payload savings')]: savings.toLocaleString($i18n.language, {
+					style: 'percent',
+					maximumFractionDigits: 1
+				}),
+				[$i18n.t('Full payload (bytes)')]: full_bytes,
+				[$i18n.t('Sent payload (bytes)')]: sent_bytes,
+				[$i18n.t('Full requests')]: full,
+				[$i18n.t('Incremental requests')]: incremental,
+				[$i18n.t('Connection reuses')]: reused,
+				[$i18n.t('HTTP fallbacks')]: fallback
+			}
+		};
+	};
 
 	export let chatId = '';
 	export let history;
@@ -1057,7 +1089,7 @@
 								</Tooltip>
 
 								{#if Object.keys(message.usage ?? {}).some((key) => key !== 'incomplete') && $visibleControls['chat.usage']}
-									{@const usage = JSON.stringify(message.usage, null, 2)
+									{@const usage = JSON.stringify(usageDetails(message.usage), null, 2)
 										.replace(/"([^(")"]+)":/g, '$1:')
 										.slice(1, -1)
 										.split('\n')

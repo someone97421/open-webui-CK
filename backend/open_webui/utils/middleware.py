@@ -6292,10 +6292,17 @@ async def streaming_chat_response_handler(response, ctx):
 
                                     # Merge metadata without 'done'; the outer middleware signals completion after tool calls.
                                     if response_metadata:
+                                        transport = getattr(response, 'responses_transport', None)
                                         if ENABLE_RESPONSES_API_STATEFUL:
+                                            # WS 自行比较完整历史，不能再由旧的 HTTP 续接逻辑裁去工具调用。
                                             response_id = response_metadata.pop('response_id', None)
-                                            if response_id:
-                                                last_response_id = response_id
+                                            if transport or response_id:
+                                                last_response_id = None if transport else response_id
+                                        if transport and response_metadata.get('done'):
+                                            response_metadata['usage'] = {
+                                                **(response_metadata.get('usage') or {}),
+                                                'responses_transfer': transport.transfer.copy(),
+                                            }
 
                                         # Normalize and capture usage for DB persistence
                                         if response_metadata.get('usage'):
@@ -7110,13 +7117,15 @@ async def streaming_chat_response_handler(response, ctx):
                             return None, None
 
                         tool_calls.clear()
-                        if budget.can_retry():
+                        transport = getattr(res, 'responses_transport', None)
+                        can_retry = budget.can_retry() and not (transport and transport.sent)
+                        if can_retry:
                             output = copy.deepcopy(initial_output)
                             content_parts[:] = content_snapshot
                         else:
                             output = [item for item in output if item.get('type') != 'function_call']
                         await emit_output_snapshot(flush=True)
-                        if not budget.can_retry():
+                        if not can_retry:
                             return None, notice
                         await budget.wait('Model round', reason, get_retry_after_seconds(res))
                         res = None

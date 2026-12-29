@@ -10,6 +10,7 @@ from urllib.parse import quote, urlparse
 from uuid import NAMESPACE_URL, uuid5
 
 import aiohttp
+from starlette.background import BackgroundTask
 from fastapi import APIRouter, Depends, HTTPException, Request, status
 from fastapi.responses import (
     JSONResponse,
@@ -60,8 +61,10 @@ from open_webui.utils.gemini import (
 )
 from open_webui.utils.headers import bearer_auth_header, get_headers_and_cookies, include_user_info_headers
 from open_webui.utils.json_codec import JSONCodec
+from open_webui.utils.responses_websocket import ResponsesTransport
 from open_webui.utils.misc import (
     convert_logit_bias_input_to_json,
+    convert_output_to_messages,
     get_provider_function,
     get_reasoning_details,
     get_replayable_responses_reasoning,
@@ -1462,6 +1465,21 @@ def convert_to_responses_payload(payload: dict, *, omit_reasoning: bool = False)
     return responses_payload
 
 
+def _responses_replay(output: list[dict]) -> list[dict]:
+    # 对齐 stream_body_handler 保存的末段文本，不更改给前端的原始事件。
+    for item in output:
+        if item.get('type') not in ('message', 'function_call', 'reasoning'):
+            return []
+        if item['type'] == 'function_call' and (item.get('status') != 'completed' or not item.get('call_id')):
+            return []
+    if output and output[-1]['type'] == 'message' and (parts := output[-1].get('content')):
+        if parts[-1].get('type') == 'output_text':
+            last = {**parts[-1], 'text': parts[-1]['text'].strip()}
+            output = [*output[:-1], {**output[-1], 'content': [*parts[:-1], last]}]
+    messages = convert_output_to_messages(output, raw=True, pending_response=True)
+    return convert_to_responses_payload({'messages': messages})['input']
+
+
 def convert_responses_result(response: dict) -> dict:
     """
     Convert non-streaming Responses API result to Chat Completions format.
@@ -1961,7 +1979,18 @@ async def generate_chat_completion_with_lookup(request, form_data, user, get_mod
     if not media_inference:
         payload, _ = media_recovery.prepare(payload, protocol, scope, metadata or {})
 
+    transport = None
+    mode = api_config.get('responses_transport')
+    if (
+        is_responses and mode in ('auto', 'websocket') and is_streaming_request
+        and not media_inference and metadata and metadata.get('chat_id') and not metadata.get('task')
+        and not payload.get('previous_response_id') and not payload.get('conversation')
+    ):
+        transport = ResponsesTransport(mode, scope, metadata['chat_id'], request_url, headers, cookies, _responses_replay)
+
     def encode(data):
+        if transport:
+            return data
         return gemini_transport.encode_request(data, gemini_limit) if is_gemini else JSONCodec.dumps(data)
 
     body = encode(payload)
@@ -1973,11 +2002,14 @@ async def generate_chat_completion_with_lookup(request, form_data, user, get_mod
     try:
         session = session or await get_session()
 
-        async def post(data):
+        async def post_http(data):
             return await session.request(
                 method='POST', url=request_url, data=data, headers=headers, cookies=cookies,
                 ssl=AIOHTTP_CLIENT_SESSION_SSL, timeout=get_client_timeout(stream=is_streaming_request),
             )
+
+        async def post(data):
+            return await transport.open(data, post_http) if transport else await post_http(data)
 
         r = await post(body)
         retry_stream = None
@@ -2043,11 +2075,15 @@ async def generate_chat_completion_with_lookup(request, form_data, user, get_mod
             else:
                 iterator = stream_wrapper(r, relay)
             streaming = True
-            return StreamingResponse(
+            result = StreamingResponse(
                 iterator,
                 status_code=r.status,
                 headers=_clean_proxy_headers(r.headers),
             )
+            if transport:
+                result.responses_transport = transport
+                result.background = BackgroundTask(cleanup_response, r)
+            return result
         else:
             try:
                 response = await r.json(loads=JSONCodec.loads)
