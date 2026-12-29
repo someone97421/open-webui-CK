@@ -7117,8 +7117,7 @@ async def streaming_chat_response_handler(response, ctx):
                             return None, None
 
                         tool_calls.clear()
-                        transport = getattr(res, 'responses_transport', None)
-                        can_retry = budget.can_retry() and not (transport and transport.sent)
+                        can_retry = budget.can_retry()
                         if can_retry:
                             output = copy.deepcopy(initial_output)
                             content_parts[:] = content_snapshot

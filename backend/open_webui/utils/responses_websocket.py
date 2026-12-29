@@ -14,6 +14,7 @@ from yarl import URL
 from open_webui.env import AIOHTTP_CLIENT_SESSION_SSL, AIOHTTP_CLIENT_STREAM_IDLE_TIMEOUT
 from open_webui.utils.aws import sign_aws_request
 from open_webui.utils.json_codec import JSONCodec
+from open_webui.utils.upstream_retry import is_retryable_status
 
 log = logging.getLogger(__name__)
 
@@ -54,9 +55,12 @@ class _Connection:
             frame = await (read or self.ws.receive())
         if frame.type not in (aiohttp.WSMsgType.TEXT, aiohttp.WSMsgType.BINARY):
             raise ConnectionError('Responses WebSocket closed')
-        event = JSONCodec.loads(frame.data)
+        try:
+            event = JSONCodec.loads(frame.data)
+        except (ValueError, TypeError):
+            return _failure('Responses WebSocket 事件无效')
         if not isinstance(event, dict) or not isinstance(event.get('type'), str):
-            raise ValueError('Invalid Responses WebSocket event')
+            return _failure('Responses WebSocket 事件无效')
         if event['type'] == 'response.done':
             event['type'] = 'response.' + (event.get('response') or {}).get('status', 'completed')
         if event['type'] == 'response.cancelled':
@@ -134,7 +138,6 @@ class ResponsesTransport:
         self.key, _ = _fingerprint([scope, chat_id, url, sorted(self.headers.items())])
         self.replay = replay
         self.transfer = dict(full_bytes=0, sent_bytes=0, full=0, incremental=0, reused=0, fallback=0)
-        self.sent = False
 
     async def open(self, payload, http):
         try:
@@ -143,7 +146,9 @@ class ResponsesTransport:
             if self.mode != 'auto':
                 status = getattr(exc, 'status', None)
                 detail = f'HTTP {status}' if status else type(exc).__name__
-                raise HTTPException(400, f'Responses WebSocket 握手失败：{detail}') from exc
+                # 保留上游拒绝状态；无 HTTP 响应的断线按网关故障交给通用重试。
+                code = status if status and status >= 400 else 400 if status else 502
+                raise HTTPException(code, f'Responses WebSocket 握手失败：{detail}') from exc
             body = JSONCodec.dumps(payload)
             self.transfer['fallback'] += 1
             size = len(body.encode())
@@ -155,19 +160,17 @@ class ResponsesTransport:
         response = _EventStream(self, conn)
         try:
             await response.start(payload)
-            if response.first['type'] == 'error' and response.first.get('status') == 429:
-                raise HTTPException(429, response.first.get('error') or response.first.get('message') or '限流')
+            first = response.first
+            if first['type'] in ('error', 'response.failed'):
+                error = first.get('error') or (first.get('response') or {}).get('error')
+                status = first.get('status') or (error.get('status') if isinstance(error, dict) else None)
+                if isinstance(status, int) and is_retryable_status(status):
+                    raise HTTPException(status, error or first.get('message') or 'Responses WebSocket 请求失败')
             return response
-        except (asyncio.CancelledError, HTTPException):
+        except BaseException:
+            # 发送后的断线交给本轮共享预算，不能在传输层直接补发 HTTP。
             await response.close()
             raise
-        except Exception as exc:
-            await response.close()
-            if not self.sent:
-                raise
-            # 发送后未收到明确拒绝，不能让 HTTP 5xx 或断流重试逻辑再次提交。
-            response.first = _failure(f'Responses WebSocket 中断（{type(exc).__name__}），结果未知，未自动重发')
-            return response
 
 
 class _EventStream:
@@ -189,7 +192,6 @@ class _EventStream:
 
     async def _send(self, data, incremental):
         transfer = self.transport.transfer
-        self.transport.sent = True
         transfer['incremental' if incremental else 'full'] += 1
         transfer['sent_bytes'] += len(data.encode())
         async with asyncio.timeout(AIOHTTP_CLIENT_STREAM_IDLE_TIMEOUT or None):
@@ -250,7 +252,4 @@ class _EventStream:
             yield b'data: ' + _encode(event).encode() + b'\n\n', True
             if terminal:
                 return
-            try:
-                event = await self.conn.receive()
-            except (aiohttp.ClientError, TimeoutError, ConnectionError, ValueError, TypeError) as exc:
-                event = _failure(f'Responses WebSocket 中断（{type(exc).__name__}），结果未知，未自动重发')
+            event = await self.conn.receive()

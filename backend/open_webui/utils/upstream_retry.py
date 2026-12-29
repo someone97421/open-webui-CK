@@ -55,26 +55,29 @@ class RetryBudget:
     """Attempt budget for one model round, shared by request failures, broken streams and empty replies."""
 
     def __init__(self, max_attempts: Optional[int] = None):
-        self.max_attempts = max(1, max_attempts if max_attempts is not None else UPSTREAM_MAX_ATTEMPTS)
+        # 0 表示不限次数；负值仍按一次处理。
+        attempts = UPSTREAM_MAX_ATTEMPTS if max_attempts is None else max_attempts
+        self.max_attempts = attempts if attempts >= 0 else 1
+        self.delay = min(UPSTREAM_RETRY_MAX_DELAY, UPSTREAM_RETRY_BASE_DELAY)
         self.attempt = 1
 
     def can_retry(self) -> bool:
-        return self.attempt < self.max_attempts
+        return self.max_attempts == 0 or self.attempt < self.max_attempts
 
     async def wait(self, label: str, reason: str, retry_after: Optional[float] = None) -> None:
-        delay = min(UPSTREAM_RETRY_MAX_DELAY, UPSTREAM_RETRY_BASE_DELAY * 2 ** (self.attempt - 1))
-        delay *= random.uniform(0.8, 1.2)
+        delay = self.delay * random.uniform(0.8, 1.2)
         if retry_after is not None:
             delay = max(delay, retry_after)
         log.warning(
-            '%s failed (%s); retrying %d/%d in %.1fs',
+            '%s failed (%s); retrying %d/%s in %.1fs',
             label,
             reason,
             self.attempt,
-            self.max_attempts - 1,
+            self.max_attempts - 1 if self.max_attempts else '∞',
             delay,
         )
         await asyncio.sleep(delay)
+        self.delay = min(UPSTREAM_RETRY_MAX_DELAY, self.delay * 2)
         self.attempt += 1
 
 

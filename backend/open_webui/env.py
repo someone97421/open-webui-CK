@@ -1156,7 +1156,7 @@ if CHAT_RESPONSE_MAX_TOOL_CALL_ITERATIONS == -1:
 # Attempts per model round for transient upstream failures (connection errors, timeouts,
 # retryable HTTP statuses, broken streams and empty replies), with exponential backoff.
 try:
-    UPSTREAM_MAX_ATTEMPTS = max(1, int(os.getenv('UPSTREAM_MAX_ATTEMPTS', '5')))
+    UPSTREAM_MAX_ATTEMPTS = int(os.getenv('UPSTREAM_MAX_ATTEMPTS', '5'))
 except ValueError:
     UPSTREAM_MAX_ATTEMPTS = 5
 

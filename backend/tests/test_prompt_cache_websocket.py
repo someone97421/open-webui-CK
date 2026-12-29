@@ -5,6 +5,7 @@ import hashlib
 import json
 import unittest
 from dataclasses import dataclass
+from typing import Any, Awaitable, Callable, Optional
 from types import SimpleNamespace
 from unittest.mock import AsyncMock
 
@@ -35,6 +36,7 @@ class ResponsesSocketTests(unittest.IsolatedAsyncioTestCase):
             '_encode _fingerprint _Connection _idle _expire close_idle_connections _park _acquire _failure '
             'ResponsesTransport _EventStream',
             asyncio=asyncio, aiohttp=aiohttp, hashlib=hashlib, dataclass=dataclass, sign_aws_request=None,
+            is_retryable_status=_load('utils/upstream_retry.py', 'RETRYABLE_STATUS_CODES is_retryable_status', Any=Any).is_retryable_status,
             AIOHTTP_CLIENT_SESSION_SSL=True, AIOHTTP_CLIENT_STREAM_IDLE_TIMEOUT=1, CIMultiDict=Headers,
             HTTPException=Rejected, URL=lambda url: SimpleNamespace(scheme='https', with_scheme=lambda _: url),
         )
@@ -106,22 +108,78 @@ class ResponsesSocketTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual((stats['full'], stats['incremental'], stats['reused']), (1, 1, 1))
         self.http.assert_not_awaited()
 
+    async def test_retryable_first_event_status(self):
+        for status, event in [
+            (503, {'type': 'error', 'status': 503, 'error': {'message': 'busy'}}),
+            (429, {'type': 'error', 'error': {'status': 429}}),
+            (502, {'type': 'response.failed', 'response': {'error': {'status': 502}}}),
+        ]:
+            self.frame(event)
+            with self.assertRaises(Rejected) as caught:
+                await self.transport().open({'input': [self.image]}, self.http)
+            self.assertEqual(caught.exception.args[0], status)
+        self.http.assert_not_awaited()
+
     async def test_handshake_only_fallback(self):
         self.session.ws_connect.side_effect = ConnectionError()
         payload = {'input': [self.image], 'stream': True}
         await self.transport().open(payload, self.http)
-        with self.assertRaises(Rejected):
+        with self.assertRaises(Rejected) as caught:
             await self.transport('websocket').open(payload, self.http)
+        self.assertEqual(caught.exception.args[0], 502)
+        self.session.ws_connect.side_effect.status = 401
+        with self.assertRaises(Rejected) as caught:
+            await self.transport('websocket').open(payload, self.http)
+        self.assertEqual(caught.exception.args[0], 401)
         self.http.assert_awaited_once_with(json.dumps(payload))
 
-    async def test_disconnect_is_terminal(self):
+    async def test_disconnect_uses_round_budget(self):
+        retry = _load(
+            'utils/upstream_retry.py',
+            'RETRYABLE_STATUS_CODES is_retryable_status is_retryable_error describe_error RetryBudget request_with_retry',
+            Any=Any, Callable=Callable, Awaitable=Awaitable, Optional=Optional, Response=Rejected, HTTPException=Rejected,
+            aiohttp=SimpleNamespace(ClientError=ConnectionError), UPSTREAM_RETRY_BASE_DELAY=1.0,
+            UPSTREAM_RETRY_MAX_DELAY=30.0, UPSTREAM_MAX_ATTEMPTS=3, random=SimpleNamespace(uniform=lambda *_: 1),
+            log=SimpleNamespace(warning=lambda *_: None),
+            asyncio=SimpleNamespace(sleep=AsyncMock(), CancelledError=asyncio.CancelledError, TimeoutError=TimeoutError),
+        )
+        payload = {'input': [self.image]}
+
+        async def generate():
+            return await self.transport('websocket').open(payload, self.http)
+
         self.ws.receive.side_effect = ConnectionError()
-        result = await self.transport().open({'input': [self.image]}, self.http)
-        frames = [line async for line, _ in result.iter_chunks()]
-        self.assertIn(b'response.failed', frames[0])
-        self.ws.send_str.assert_awaited_once()
+        with self.assertRaises(ConnectionError):
+            await retry.request_with_retry(generate, retry.RetryBudget(), 'WS')
+        self.assertEqual(self.ws.send_str.await_count, 3)
+        self.assertEqual(self.session.close.await_count, 3)
+        self.ws.receive.side_effect = [TimeoutError(), asyncio.CancelledError()]
+        unlimited = retry.RetryBudget(0)
+        unlimited.attempt = 1100
+        with self.assertRaises(asyncio.CancelledError):
+            await retry.request_with_retry(generate, unlimited, 'WS')
+        self.assertEqual(self.ws.send_str.await_count, 5)
+        self.assertEqual(self.session.close.await_count, 5)
         self.http.assert_not_awaited()
-        self.session.close.assert_awaited_once()
+
+    async def test_midstream_disconnect_replays_tool_result_on_new_connection(self):
+        call = {'type': 'function_call', 'name': 'read', 'call_id': 'call_1', 'arguments': '{}', 'status': 'completed'}
+        await self.request([self.image], [call])
+        result = {'type': 'function_call_output', 'call_id': 'call_1', 'output': 'ok'}
+        items = [self.image, *replay([call]), result]
+        self.frame({'type': 'response.created', 'response': {'id': 'resp_2'}})
+        self.events.put_nowait(SimpleNamespace(type=8))
+        stream = await self.transport().open({'model': 'm', 'input': items}, self.http)
+        with self.assertRaises(ConnectionError):
+            async for _ in stream.iter_chunks():
+                pass
+        await stream.close()
+        self.assertEqual(self.ws.send_str.await_count, 2)
+        self.assertFalse(self.impl._idle)
+        full, stats = await self.request(items)
+        self.assertEqual(full['input'], items)
+        self.assertEqual(stats['reused'], 0)
+        self.http.assert_not_awaited()
 
 
 class Headers(dict):
